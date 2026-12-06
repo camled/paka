@@ -31,13 +31,6 @@ use crate::module::Text;
 const ITEM_COUNT: u32 = u32::MAX;
 /// The longest path Windows accepts.
 const MAXIMUM_PATH: usize = 32_768;
-/// The offset of the one command in the submenu, from the first identifier the
-/// Explorer gives.
-const COMMAND_OFFSET: u32 = 0;
-/// The offset of the submenu itself.
-const SUBMENU_OFFSET: u32 = 1;
-/// How many identifiers the menu takes.
-const IDENTIFIERS_USED: u32 = 2;
 
 /// The number of objects of this library alive; it may be unloaded at zero.
 pub static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
@@ -51,9 +44,10 @@ pub enum Gesture {
 	Drop,
 }
 
-/// What the user chose the menu for: the action and the items it works on.
+/// What the menu offers: the actions, in the order of their items, and the items
+/// the user chose the menu for.
 struct Choice {
-	action: Action,
+	actions: Vec<Action>,
 	items: Vec<PathBuf>,
 }
 
@@ -90,14 +84,14 @@ impl IShellExtInit_Impl for PakaMenu_Impl {
 		_class_key: HKEY,
 	) -> Result<()> {
 		let items = dropped_items(data.ok()?)?;
-		let action = match self.gesture {
+		let actions = match self.gesture {
 			Gesture::Selection => Action::for_selection(&items),
 			// SAFETY: the Explorer passes the folder the items were dropped in.
-			Gesture::Drop => {
-				unsafe { folder_path(folder) }.and_then(|folder| Action::for_drop(&items, &folder))
-			}
+			Gesture::Drop => unsafe { folder_path(folder) }
+				.map(|folder| Action::for_drop(&items, &folder))
+				.unwrap_or_default(),
 		};
-		let choice = action.map(|action| Choice { action, items });
+		let choice = (!actions.is_empty()).then_some(Choice { actions, items });
 		*self.choice.lock().map_err(|_| E_FAIL)? = choice;
 		Ok(())
 	}
@@ -122,14 +116,13 @@ impl IContextMenu_Impl for PakaMenu_Impl {
 	fn InvokeCommand(&self, invocation: *const CMINVOKECOMMANDINFO) -> Result<()> {
 		// SAFETY: the Explorer passes a valid structure.
 		let invocation = unsafe { invocation.as_ref() }.ok_or(E_INVALIDARG)?;
-		// A verb given by its offset has no address, only the low word.
+		// A verb given by its offset, the position of the action, has no address,
+		// only the low word; a verb given by name matches no action.
 		let offset = invocation.lpVerb.0 as usize;
-		if offset != COMMAND_OFFSET as usize {
-			return Err(E_INVALIDARG.into());
-		}
 		let choice = self.choice.lock().map_err(|_| E_FAIL)?;
 		let choice = choice.as_ref().ok_or(E_FAIL)?;
-		if let Err(error) = launch::run(&choice.action, &choice.items) {
+		let action = choice.actions.get(offset).ok_or(E_INVALIDARG)?;
+		if let Err(error) = launch::run(action, &choice.items) {
 			report_failure(invocation.hwnd, &error.to_string());
 		}
 		Ok(())
@@ -148,8 +141,9 @@ impl IContextMenu_Impl for PakaMenu_Impl {
 }
 
 impl PakaMenu_Impl {
-	/// Inserts the submenu with the command for the choice; returns how many
-	/// identifiers it took.
+	/// Inserts the submenu with an item for each action of the choice; returns
+	/// how many identifiers it took. The items take the identifiers from the
+	/// first one in the order of the actions, the submenu the one after them.
 	fn add_submenu(
 		&self,
 		menu: HMENU,
@@ -159,17 +153,16 @@ impl PakaMenu_Impl {
 		flags: u32,
 	) -> Result<u32> {
 		let choice = self.choice.lock().map_err(|_| E_FAIL)?;
-		let fits = first_identifier
-			.checked_add(SUBMENU_OFFSET)
-			.is_some_and(|last_used| last_used <= last_identifier);
-		let Some(choice) = choice
-			.as_ref()
-			.filter(|_| fits && flags & CMF_DEFAULTONLY == 0)
+		let Some(choice) = choice.as_ref().filter(|_| flags & CMF_DEFAULTONLY == 0) else {
+			return Ok(0);
+		};
+		let count = u32::try_from(choice.actions.len()).map_err(|_| E_FAIL)?;
+		let Some(submenu_identifier) = first_identifier
+			.checked_add(count)
+			.filter(|&identifier| identifier <= last_identifier)
 		else {
 			return Ok(0);
 		};
-		let mut command_text = choice.action.text().load();
-		command_text.push(0);
 		let mut submenu_text = Text::Submenu.load();
 		submenu_text.push(0);
 		let icon = MenuBitmap::new().ok();
@@ -177,23 +170,22 @@ impl PakaMenu_Impl {
 		// the icon is kept in this object, which outlives the menu.
 		unsafe {
 			let submenu = CreatePopupMenu()?;
-			let command = MENUITEMINFOW {
-				cbSize: size_of::<MENUITEMINFOW>() as u32,
-				fMask: MIIM_STRING | MIIM_ID,
-				wID: first_identifier.wrapping_add(COMMAND_OFFSET),
-				dwTypeData: PWSTR(command_text.as_mut_ptr()),
-				..Default::default()
-			};
 			let parent = MENUITEMINFOW {
 				cbSize: size_of::<MENUITEMINFOW>() as u32,
 				fMask: MIIM_STRING | MIIM_ID | MIIM_SUBMENU | MIIM_BITMAP,
-				wID: first_identifier.wrapping_add(SUBMENU_OFFSET),
+				wID: submenu_identifier,
 				hSubMenu: submenu,
 				dwTypeData: PWSTR(submenu_text.as_mut_ptr()),
 				hbmpItem: icon.as_ref().map(MenuBitmap::handle).unwrap_or_default(),
 				..Default::default()
 			};
-			let inserted = InsertMenuItemW(submenu, 0, true, &command)
+			let inserted = (0..count)
+				.zip(&choice.actions)
+				.try_for_each(|(offset, action)| {
+					// Cannot wrap: the identifier of the submenu, after these, fits.
+					let identifier = first_identifier.wrapping_add(offset);
+					insert_command(submenu, offset, identifier, action.label(&choice.items))
+				})
 				.and_then(|()| InsertMenuItemW(menu, position, true, &parent));
 			if let Err(error) = inserted {
 				let _destroyed = DestroyMenu(submenu);
@@ -201,8 +193,32 @@ impl PakaMenu_Impl {
 			}
 		}
 		*self.icon.lock().map_err(|_| E_FAIL)? = icon;
-		Ok(IDENTIFIERS_USED)
+		// The submenu takes one identifier more than its items.
+		Ok(count.saturating_add(1))
 	}
+}
+
+/// Inserts an item with the label and the identifier at the position in the menu.
+///
+/// # Safety
+///
+/// `menu` must be live.
+unsafe fn insert_command(
+	menu: HMENU,
+	position: u32,
+	identifier: u32,
+	mut label: Vec<u16>,
+) -> Result<()> {
+	label.push(0);
+	let command = MENUITEMINFOW {
+		cbSize: size_of::<MENUITEMINFOW>() as u32,
+		fMask: MIIM_STRING | MIIM_ID,
+		wID: identifier,
+		dwTypeData: PWSTR(label.as_mut_ptr()),
+		..Default::default()
+	};
+	// SAFETY: guaranteed by the caller; the label outlives the call, which copies it.
+	unsafe { InsertMenuItemW(menu, position, true, &command) }
 }
 
 /// The paths of the items in the data the Explorer passes.

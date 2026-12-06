@@ -1,7 +1,7 @@
 //! The library itself: its handle, its folder and the texts in its resources.
 
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
@@ -14,6 +14,8 @@ use windows::core::PWSTR;
 const READ_ONLY_POINTER: i32 = 0;
 /// The longest path Windows accepts.
 const MAXIMUM_PATH: usize = 32_768;
+/// The place of the argument in a text: `%1`.
+const PLACEHOLDER: &[u16] = &[b'%' as u16, b'1' as u16];
 
 /// The handle of this library, stored when it is loaded.
 static MODULE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
@@ -26,6 +28,8 @@ pub enum Text {
 	Add = 2,
 	Extract = 3,
 	ExtractHere = 4,
+	/// "%1" stands for the name of the folder.
+	ExtractIntoFolders = 5,
 }
 
 /// Remembers the handle of this library; called when it is loaded.
@@ -58,6 +62,19 @@ impl Text {
 				_ => Vec::new(),
 			}
 		}
+	}
+
+	/// The text with `argument` in place of its `%1`.
+	pub fn format(self, argument: &OsStr) -> Vec<u16> {
+		let mut text = self.load();
+		if let Some(start) = text
+			.windows(PLACEHOLDER.len())
+			.position(|part| part == PLACEHOLDER)
+		{
+			let end = start.saturating_add(PLACEHOLDER.len());
+			text.splice(start..end, argument.encode_wide());
+		}
+		text
 	}
 }
 
