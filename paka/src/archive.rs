@@ -51,10 +51,18 @@ pub enum PackedSize {
 }
 
 /// The part of an archive to extract.
+#[derive(Clone)]
 pub struct Selection {
 	/// File numbers, ascending and unique.
 	pub(crate) files: Vec<u32>,
 	pub(crate) empty_directories: Vec<u32>,
+}
+
+impl Selection {
+	/// Number of the selected files.
+	pub fn file_count(&self) -> u64 {
+		self.files.len() as u64
+	}
 }
 
 impl Archive {
