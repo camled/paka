@@ -25,8 +25,11 @@ pub enum Launch {
 	/// `paka-gui extract <list>`: the window that extracts the listed archives.
 	Extract { list: PathBuf },
 	/// `paka-gui extract-here <folder> <list>`: extracting the listed archives
-	/// into the folder at once.
+	/// straight into the folder at once.
 	ExtractHere { folder: PathBuf, list: PathBuf },
+	/// `paka-gui extract-into-folders <folder> <list>`: extracting each listed
+	/// archive into a folder named after it in the folder at once.
+	ExtractIntoFolders { folder: PathBuf, list: PathBuf },
 }
 
 /// Reads the arguments that follow the name of the program.
@@ -45,6 +48,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Launch> {
 			list: arguments.next()?,
 		},
 		"extract-here" => Launch::ExtractHere {
+			folder: arguments.next()?,
+			list: arguments.next()?,
+		},
+		"extract-into-folders" => Launch::ExtractIntoFolders {
 			folder: arguments.next()?,
 			list: arguments.next()?,
 		},
@@ -111,6 +118,18 @@ mod tests {
 		};
 		assert_eq!(
 			launch(&["extract-here", r"C:\out", r"C:\list"]),
+			Some(expected)
+		);
+	}
+
+	#[test]
+	fn extract_into_folders_takes_the_folder_and_the_list() {
+		let expected = Launch::ExtractIntoFolders {
+			folder: PathBuf::from(r"C:\out"),
+			list: PathBuf::from(r"C:\list"),
+		};
+		assert_eq!(
+			launch(&["extract-into-folders", r"C:\out", r"C:\list"]),
 			Some(expected)
 		);
 	}

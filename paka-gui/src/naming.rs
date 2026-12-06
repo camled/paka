@@ -39,17 +39,23 @@ fn archive_file_name(name: &OsStr) -> OsString {
 	file_name
 }
 
-/// The folder suggested for extracting archives: for one archive, a folder named
-/// after it next to it; for several, the folder the first one is in.
+/// The folder suggested for extracting archives: the [`named_destination`] in
+/// the folder the first one is in.
 pub fn suggested_destination(archives: &[PathBuf]) -> PathBuf {
-	let first = archives
+	let folder = archives
 		.first()
-		.map(PathBuf::as_path)
+		.and_then(|first| first.parent())
 		.unwrap_or(Path::new(""));
-	let folder = first.parent().unwrap_or(Path::new("")).to_owned();
-	match (archives.len(), first.file_stem()) {
-		(1, Some(stem)) => folder.join(stem),
-		_ => folder,
+	named_destination(folder, archives)
+}
+
+/// The destination in `folder` that [`extraction_targets`] turns into a folder
+/// named after each archive: for one archive, a folder named after it; for
+/// several, `folder` itself.
+pub fn named_destination(folder: &Path, archives: &[PathBuf]) -> PathBuf {
+	match archives {
+		[archive] => folder.join(archive.file_stem().unwrap_or_default()),
+		_ => folder.to_owned(),
 	}
 }
 
@@ -63,6 +69,14 @@ pub fn extraction_targets(destination: &Path, archives: &[PathBuf]) -> Vec<(Path
 	archives
 		.iter()
 		.map(|archive| (archive.clone(), target(archive)))
+		.collect()
+}
+
+/// Where each archive is extracted to when all go straight into `destination`.
+pub fn shared_targets(destination: &Path, archives: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+	archives
+		.iter()
+		.map(|archive| (archive.clone(), destination.to_owned()))
 		.collect()
 }
 
@@ -132,6 +146,29 @@ mod tests {
 		let expected = [
 			(PathBuf::from(r"C:\a.paka"), PathBuf::from(r"E:\x\a")),
 			(PathBuf::from(r"C:\b.paka"), PathBuf::from(r"E:\x\b")),
+		];
+		assert_eq!(targets, expected);
+	}
+
+	#[test]
+	fn one_archive_is_named_a_destination_after_it() {
+		let destination = named_destination(Path::new(r"E:\x"), &paths(&[r"C:\down\a.paka"]));
+		assert_eq!(destination, PathBuf::from(r"E:\x\a"));
+	}
+
+	#[test]
+	fn several_archives_are_named_the_folder_itself() {
+		let archives = paths(&[r"C:\a.paka", r"C:\b.paka"]);
+		let destination = named_destination(Path::new(r"E:\x"), &archives);
+		assert_eq!(destination, PathBuf::from(r"E:\x"));
+	}
+
+	#[test]
+	fn shared_targets_put_every_archive_straight_into_the_destination() {
+		let targets = shared_targets(Path::new(r"E:\x"), &paths(&[r"C:\a.paka", r"C:\b.paka"]));
+		let expected = [
+			(PathBuf::from(r"C:\a.paka"), PathBuf::from(r"E:\x")),
+			(PathBuf::from(r"C:\b.paka"), PathBuf::from(r"E:\x")),
 		];
 		assert_eq!(targets, expected);
 	}

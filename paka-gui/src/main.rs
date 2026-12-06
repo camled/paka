@@ -83,6 +83,9 @@ fn open_window() -> Result<HWND, Box<dyn Error>> {
 		Launch::ExtractHere { folder, list } => {
 			extract_window::extract_here(&folder, take_list(&list)?)?
 		}
+		Launch::ExtractIntoFolders { folder, list } => {
+			extract_window::extract_into_folders(&folder, take_list(&list)?)?
+		}
 	};
 	Ok(window)
 }
