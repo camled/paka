@@ -1,17 +1,18 @@
 //! A small window that runs what its form describes: OK starts the tasks one
 //! after another and shows their progress; when they end, the window shows
-//! their summary until the user closes it.
+//! their summary until the user closes it. The priority picked in the window
+//! is given to the process when the tasks start and whenever it is changed.
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::Task;
+use paka::{Priority, Task};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BM_SETSTYLE, BN_CLICKED, BS_DEFPUSHBUTTON, DestroyWindow, IDCANCEL, IDOK, PostMessageW,
-	WM_CLOSE, WM_COMMAND, WM_SIZE, WM_TIMER,
+	BM_SETSTYLE, BN_CLICKED, BS_DEFPUSHBUTTON, CBN_SELCHANGE, DestroyWindow, IDCANCEL, IDOK,
+	PostMessageW, WM_CLOSE, WM_COMMAND, WM_SIZE, WM_TIMER,
 };
 
 use crate::controls::{Control, Fonts, Scale};
@@ -28,6 +29,12 @@ use crate::top_window::{self, Blueprint, Handler};
 const BAR_HEIGHT: i32 = 12;
 /// `BM_SETSTYLE` redraws the button when told so.
 const REDRAW: isize = 1;
+/// Width of the priority list at the design resolution.
+const PRIORITY_WIDTH: i32 = 180;
+/// The identifier of the priority list; the forms use identifiers from 100.
+const ID_PRIORITY: u16 = 90;
+/// The priorities to pick from, in the order of the list; the default first.
+const PRIORITIES: [Priority; 2] = [Priority::Low, Priority::Normal];
 
 /// The tasks a form describes, created as they are run.
 pub type Tasks = Box<dyn Iterator<Item = Result<Arc<dyn Task>, paka::Error>>>;
@@ -82,6 +89,7 @@ struct TaskWindow<F> {
 	form: F,
 	ok: Control,
 	cancel: Control,
+	priority: Control,
 	progress: ProgressView,
 	/// The tasks not started yet, from OK until the last of them ends.
 	tasks: RefCell<Option<Tasks>>,
@@ -120,6 +128,7 @@ impl<F: Form> TaskWindow<F> {
 			form,
 			ok: Control::default_button(window, &Text::Ok.load(), IDOK.0 as u16),
 			cancel: Control::button(window, &Text::Cancel.load(), IDCANCEL.0 as u16),
+			priority: Control::choice(window, ID_PRIORITY, &PRIORITIES.map(priority_name)),
 			progress: ProgressView::new(window),
 			tasks: RefCell::default(),
 			is_finished: Cell::new(false),
@@ -128,6 +137,7 @@ impl<F: Form> TaskWindow<F> {
 		task_window.form.set_fonts(fonts);
 		task_window.ok.set_font(fonts.text);
 		task_window.cancel.set_font(fonts.text);
+		task_window.priority.set_font(fonts.text);
 		task_window.progress.set_fonts(fonts);
 		task_window.progress.show(&task_window.form.plan());
 		task_window
@@ -141,6 +151,7 @@ impl<F: Form> TaskWindow<F> {
 				self.cancel_or_close();
 				Ok(())
 			}
+			(id, CBN_SELCHANGE) if id == i32::from(ID_PRIORITY) => self.apply_priority(),
 			_ => {
 				self.form.run_command(id, notification)?;
 				self.progress.show(&self.form.plan());
@@ -151,7 +162,13 @@ impl<F: Form> TaskWindow<F> {
 
 	fn start_tasks(&self) -> Handled {
 		self.tasks.replace(Some(self.form.tasks()?));
+		self.apply_priority()?;
 		self.start_next_task()
+	}
+
+	fn apply_priority(&self) -> Handled {
+		PRIORITIES[self.priority.picked()].apply()?;
+		Ok(())
 	}
 
 	/// Starts the next task, or shows the summary when there is none.
@@ -185,6 +202,7 @@ impl<F: Form> TaskWindow<F> {
 		self.is_finished.set(true);
 		self.progress.show_summary(ending);
 		self.form.set_enabled(false);
+		self.priority.set_enabled(false);
 		self.ok.set_visible(false);
 		self.cancel.set_text(&Text::Close.load());
 		self.cancel
@@ -219,9 +237,29 @@ impl<F: Form> TaskWindow<F> {
 		let table_top = bar_top + bar + gap;
 		let buttons_top = frame.bottom - row;
 		frame.buttons_at_right(buttons_top, &[self.ok, self.cancel]);
+		let priority_width = frame.pixels(PRIORITY_WIDTH);
+		self.priority
+			.place_choice(frame.cell(frame.left, buttons_top, priority_width));
 		self.progress.place(
 			frame.span(bar_top, bar),
 			frame.span(table_top, buttons_top - section_gap - table_top),
 		);
+	}
+}
+
+fn priority_name(priority: Priority) -> String {
+	match priority {
+		Priority::Low => Text::LowPriority.load(),
+		Priority::Normal => Text::NormalPriority.load(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn the_priority_list_starts_with_the_default_priority() {
+		assert_eq!(PRIORITIES[0], Priority::default());
 	}
 }

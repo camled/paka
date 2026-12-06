@@ -12,15 +12,18 @@ use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
 	EM_SETCUEBANNER, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW,
 	LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_LISTVIEWW,
+	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_COMBOBOXW,
+	WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-	BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA,
-	GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow,
-	SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
-	WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE,
+	BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_SETCURSEL,
+	CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA,
+	GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU,
+	MoveWindow, SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+	WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
+	WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -33,6 +36,8 @@ const LONGEST_FACE_NAME: usize = 32;
 const ID_NONE: u16 = 0;
 /// The identifier of the labels drawn in the muted text colour.
 pub const MUTED_LABEL_ID: u16 = 1;
+/// The item a drop-down list means by -1: its box, which shows the choice picked.
+const SELECTION_FIELD: usize = usize::MAX;
 /// A progress bar counts in thousandths of the work.
 pub const PROGRESS_RANGE: isize = 1000;
 
@@ -267,6 +272,31 @@ impl Control {
 		)
 	}
 
+	/// A drop-down list to pick one of `choices` from, the first of them picked.
+	pub fn choice(parent: HWND, id: u16, choices: &[String]) -> Self {
+		let choice = Self::create(
+			parent,
+			&Recipe {
+				class: WC_COMBOBOXW,
+				text: "",
+				style: WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32,
+				ex_style: WINDOW_EX_STYLE::default(),
+				id,
+			},
+		);
+		for text in choices {
+			let text = HSTRING::from(text);
+			choice.send(CB_ADDSTRING, 0, text.as_ptr() as isize);
+		}
+		choice.send(CB_SETCURSEL, 0, 0);
+		choice
+	}
+
+	/// The position of the choice picked in a drop-down list.
+	pub fn picked(self) -> usize {
+		self.send(CB_GETCURSEL, 0, 0) as usize
+	}
+
 	/// A list view that asks its parent for the text of each row it draws.
 	pub fn virtual_list(parent: HWND, id: u16, columns: &[Column]) -> Self {
 		let style = LVS_OWNERDATA | LVS_SHOWSELALWAYS;
@@ -375,6 +405,22 @@ impl Control {
 		let measured = unsafe { GetClientRect(self.0, &mut client) };
 		measured.expect("a live control can be measured");
 		client.right
+	}
+
+	/// Places a drop-down list; its box takes the height of the rectangle.
+	pub fn place_choice(self, rectangle: Rectangle) {
+		self.place(rectangle);
+		let border = self.window_height() - self.send(CB_GETITEMHEIGHT, SELECTION_FIELD, 0) as i32;
+		let item_height = (rectangle.height - border) as isize;
+		self.send(CB_SETITEMHEIGHT, SELECTION_FIELD, item_height);
+	}
+
+	fn window_height(self) -> i32 {
+		let mut area = RECT::default();
+		// SAFETY: the structure outlives the call.
+		let measured = unsafe { GetWindowRect(self.0, &mut area) };
+		measured.expect("a live control can be measured");
+		area.bottom - area.top
 	}
 
 	pub fn place(self, rectangle: Rectangle) {

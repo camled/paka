@@ -75,6 +75,8 @@ BEGIN
 	66, "Archive file"
 	67, "Left out when packing"
 	68, "%1 of %2 files · %3 · packed %4 (%5)"
+	69, "Low priority"
+	70, "Normal priority"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -144,4 +146,6 @@ BEGIN
 	66, "Plik archiwum"
 	67, "Pominięte przy pakowaniu"
 	68, "%1 z %2 plików · %3 · spakowane %4 (%5)"
+	69, "Niski priorytet"
+	70, "Normalny priorytet"
 END

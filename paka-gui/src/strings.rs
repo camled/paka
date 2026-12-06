@@ -89,6 +89,8 @@ pub enum Text {
 	/// `%1` is the files listed, `%2` all the files, `%3` their size, `%4` their
 	/// packed size, `%5` its percent of their size.
 	StatusLine = 68,
+	LowPriority = 69,
+	NormalPriority = 70,
 }
 
 impl Text {

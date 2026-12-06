@@ -332,8 +332,8 @@ unsafe extern "system" fn apply_to_control(control: HWND, theme: LPARAM) -> BOOL
 				variant(w!("ItemsView"), w!("DarkMode_ItemsView")),
 				None,
 			),
-			"Edit" if dark => SetWindowTheme(control, w!("DarkMode_CFD"), None),
-			"Edit" => SetWindowTheme(control, None, None),
+			"Edit" | "ComboBox" if dark => SetWindowTheme(control, w!("DarkMode_CFD"), None),
+			"Edit" | "ComboBox" => SetWindowTheme(control, None, None),
 			_ => Ok(()),
 		};
 	}
