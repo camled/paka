@@ -12,11 +12,14 @@ use crate::format::{FOOTER_LEN, Footer, HEADER, Index, NO_BLOCK};
 use crate::positional::read_exact_at;
 use crate::progress::Progress;
 use crate::search::FoldedPaths;
+use crate::statistics::{self, Statistics};
 
 /// An archive opened for listing, searching and extracting.
 pub struct Archive {
 	pub(crate) file: File,
 	pub(crate) index: Index,
+	/// Size of the archive file in bytes.
+	len: u64,
 	/// Built on the first search.
 	folded_paths: OnceLock<FoldedPaths>,
 }
@@ -37,6 +40,16 @@ pub struct Entry<'a> {
 	pub is_stored: bool,
 }
 
+/// How many bytes of an archive hold the data of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackedSize {
+	/// The file has blocks of its own, or no data in the archive: what they take.
+	Exact(u64),
+	/// The file shares a block with other files: its share of the block in
+	/// proportion to its size.
+	Estimated(u64),
+}
+
 /// The part of an archive to extract.
 pub struct Selection {
 	/// File numbers, ascending and unique.
@@ -48,10 +61,13 @@ impl Archive {
 	/// Opens an archive and loads its index.
 	pub fn open(path: &Path) -> Result<Self, Error> {
 		let file = File::open(path).map_err(|error| cannot_read(path, error))?;
-		let index = IndexLoader { file: &file, path }.load()?;
+		let loader = IndexLoader { file: &file, path };
+		let len = loader.len()?;
+		let index = loader.load(len)?;
 		Ok(Archive {
 			file,
 			index,
+			len,
 			folded_paths: OnceLock::new(),
 		})
 	}
@@ -75,6 +91,33 @@ impl Archive {
 			attributes: self.index.attributes[position],
 			is_stored: self.index.file_block[position] != NO_BLOCK,
 		}
+	}
+
+	/// How many bytes of the archive hold the data of a file.
+	///
+	/// # Panics
+	///
+	/// If `file` is not below [`Archive::file_count`].
+	pub fn packed_size(&self, file: u32) -> PackedSize {
+		let index = &self.index;
+		let block = index.file_block[file as usize];
+		if block == NO_BLOCK {
+			return PackedSize::Exact(0);
+		}
+		if index.is_chunked(file) {
+			let blocks = block as usize..(block + index.chunk_count(file)) as usize;
+			let packed = index.block_packed[blocks].iter().copied().map(u64::from);
+			return PackedSize::Exact(packed.sum());
+		}
+		let share = u128::from(index.block_packed[block as usize])
+			* u128::from(index.lengths[file as usize])
+			/ u128::from(index.block_raw[block as usize]);
+		PackedSize::Estimated(share as u64)
+	}
+
+	/// Figures about the whole archive.
+	pub fn statistics(&self) -> Statistics {
+		statistics::of(&self.index, self.len)
 	}
 
 	/// Numbers of the files whose path contains the fragment, ignoring case, ascending.
@@ -204,14 +247,28 @@ fn not_an_archive() -> Error {
 	Error::Corrupt("this is not a Paka archive of a supported version".into())
 }
 
+fn footer_position(len: u64) -> Result<u64, Error> {
+	len.checked_sub(FOOTER_LEN as u64)
+		.filter(|&position| position >= HEADER.len() as u64)
+		.ok_or_else(not_an_archive)
+}
+
 struct IndexLoader<'a> {
 	file: &'a File,
 	path: &'a Path,
 }
 
 impl IndexLoader<'_> {
-	fn load(&self) -> Result<Index, Error> {
-		let footer_position = self.footer_position()?;
+	/// Size of the archive file in bytes.
+	fn len(&self) -> Result<u64, Error> {
+		let metadata = self.file.metadata();
+		Ok(metadata
+			.map_err(|error| cannot_read(self.path, error))?
+			.len())
+	}
+
+	fn load(&self, len: u64) -> Result<Index, Error> {
+		let footer_position = footer_position(len)?;
 		if self.read(0, HEADER.len())? != HEADER {
 			return Err(not_an_archive());
 		}
@@ -231,16 +288,6 @@ impl IndexLoader<'_> {
 			.and_then(|mut decompressor| decompressor.decompress_to_buffer(&packed, &mut raw))
 			.map_err(|error| Error::Corrupt(format!("the index cannot be read: {error}")))?;
 		Index::decode(&raw, footer.index_position)
-	}
-
-	fn footer_position(&self) -> Result<u64, Error> {
-		let metadata = self.file.metadata();
-		let size = metadata
-			.map_err(|error| cannot_read(self.path, error))?
-			.len();
-		size.checked_sub(FOOTER_LEN as u64)
-			.filter(|&position| position >= HEADER.len() as u64)
-			.ok_or_else(not_an_archive)
 	}
 
 	fn read(&self, position: u64, len: usize) -> Result<Vec<u8>, Error> {

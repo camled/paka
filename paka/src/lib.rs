@@ -20,18 +20,20 @@ mod progress;
 pub mod report;
 mod scan;
 mod search;
+mod statistics;
 mod task;
 mod win32;
 
 use std::thread;
 
-pub use archive::{Archive, Entry, Selection};
+pub use archive::{Archive, Entry, PackedSize, Selection};
 pub use error::{Error, Failure};
 pub use extract::ExtractOptions;
 pub use pack::{BLOCK_SIZES, BlockSizes, DEFAULT_LEVEL, LEVELS, PackOptions, PackSummary};
 pub use priority::Priority;
 pub use progress::{Counters, Progress, Stage};
 pub use scan::{Scan, SourceFile, scan};
+pub use statistics::Statistics;
 pub use task::{ExtractTask, Outcome, PackTask, Task};
 
 /// Default number of worker threads: one per logical processor.

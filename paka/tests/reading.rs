@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::time::{Duration, SystemTime};
 
 use common::{Fixture, KIBIBYTE, MEBIBYTE, data};
-use paka::Archive;
+use paka::{Archive, PackedSize, Statistics};
 
 /// Seconds between 1601-01-01, where FILETIME starts, and the Unix epoch.
 const FILETIME_EPOCH_OFFSET: u64 = 11_644_473_600;
@@ -257,4 +257,56 @@ fn selecting_a_path_that_is_not_archived_is_an_error() {
 	let selection = archive.select_paths(&["source\\missing.txt"]);
 
 	assert!(matches!(selection, Err(paka::Error::Invalid(_))));
+}
+
+#[test]
+fn a_file_with_blocks_of_its_own_has_an_exact_packed_size() {
+	let fixture = Fixture::new();
+	fixture.write("source\\large.bin", &data(5 * MEBIBYTE, 1));
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	let packed = archive.statistics().packed;
+	assert_eq!(archive.packed_size(0), PackedSize::Exact(packed));
+}
+
+#[test]
+fn files_sharing_a_block_have_packed_sizes_estimated_in_proportion_to_their_sizes() {
+	let fixture = Fixture::new();
+	fixture.write("source\\a.bin", &data(30 * KIBIBYTE, 1));
+	fixture.write("source\\b.bin", &data(10 * KIBIBYTE, 2));
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	let packed = archive.statistics().packed;
+	assert_eq!(
+		archive.packed_size(0),
+		PackedSize::Estimated(packed * 3 / 4)
+	);
+	assert_eq!(archive.packed_size(1), PackedSize::Estimated(packed / 4));
+}
+
+#[test]
+fn statistics_count_the_files_the_directories_and_their_sizes() {
+	let fixture = Fixture::new();
+	fixture.write("source\\a\\b\\x.bin", &data(3 * KIBIBYTE, 1));
+	fixture.write("source\\y.bin", &data(KIBIBYTE, 2));
+	fixture.create_directory("source\\c\\d");
+	fixture.pack();
+
+	let archive = fixture.open();
+	let statistics = archive.statistics();
+
+	let expected = Statistics {
+		files: 2,
+		directories: 5,
+		size: 4 * KIBIBYTE as u64,
+		packed: statistics.packed,
+		blocks: 1,
+		unstored: 0,
+		archive_size: fs::metadata(fixture.archive()).unwrap().len(),
+	};
+	assert_eq!(statistics, expected);
 }

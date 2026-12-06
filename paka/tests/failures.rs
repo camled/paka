@@ -7,7 +7,7 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::time::{Duration, SystemTime};
 
 use common::{Fixture, KIBIBYTE, MEBIBYTE, data, failed_paths};
-use paka::{Archive, BlockSizes, Error, PackOptions, Progress, default_threads};
+use paka::{Archive, BlockSizes, Error, PackOptions, PackedSize, Progress, default_threads};
 
 const SHARE_WITH_NO_ONE: u32 = 0;
 /// A position inside the first block: just past the archive header.
@@ -46,6 +46,20 @@ fn a_file_that_cannot_be_read_is_left_out_and_reported() {
 	let archive = fixture.open();
 	assert!(!archive.entry(0).is_stored);
 	assert!(archive.entry(1).is_stored);
+}
+
+#[test]
+fn a_file_left_out_takes_nothing_and_is_counted_as_unstored() {
+	let fixture = Fixture::new();
+	fixture.write("source\\locked.txt", &data(KIBIBYTE, 1));
+	let lock = lock(&fixture, "source\\locked.txt");
+	fixture.pack();
+	drop(lock);
+
+	let archive = fixture.open();
+
+	assert_eq!(archive.packed_size(0), PackedSize::Exact(0));
+	assert_eq!(archive.statistics().unstored, 1);
 }
 
 #[test]
