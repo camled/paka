@@ -27,16 +27,27 @@ const HEIGHT: i32 = 380;
 
 /// Opens the window for packing `sources`, suggesting an archive in `folder`.
 pub fn open(folder: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
+	let archive = naming::archive_suggestion(folder, &sources);
+	open_for(&archive, sources)
+}
+
+/// Packs `sources` into `archive` without asking, in the window that shows how.
+pub fn pack_into(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
+	let window = open_for(archive, sources)?;
+	task_window::confirm(window)?;
+	Ok(window)
+}
+
+fn open_for(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let blueprint = Blueprint {
 		class: w!("PakaAddWindow"),
 		title: &Text::AddTitle.load(),
 		width: WIDTH,
 		height: HEIGHT,
 	};
-	let archive = naming::archive_suggestion(folder, &sources);
 	task_window::open(&blueprint, |window| AddForm {
 		window,
-		archive: PathField::new(window, Text::ArchiveLabel, &archive, ID_BROWSE),
+		archive: PathField::new(window, Text::ArchiveLabel, archive, ID_BROWSE),
 		level: NumberField::new(window, Text::Level, &DEFAULT_LEVEL.to_string()),
 		threads: NumberField::new(window, Text::Threads, &default_threads().to_string()),
 		sources,

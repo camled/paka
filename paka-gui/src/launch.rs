@@ -22,6 +22,9 @@ pub enum Launch {
 	/// `paka-gui add <folder> <list>`: the window that packs the listed paths,
 	/// suggesting an archive in the folder.
 	Add { folder: PathBuf, list: PathBuf },
+	/// `paka-gui add-to <archive> <list>`: packing the listed paths into the
+	/// archive at once.
+	AddTo { archive: PathBuf, list: PathBuf },
 	/// `paka-gui extract <list>`: the window that extracts the listed archives.
 	Extract { list: PathBuf },
 	/// `paka-gui extract-here <folder> <list>`: extracting the listed archives
@@ -42,6 +45,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Launch> {
 	let launch = match name.as_str() {
 		"add" => Launch::Add {
 			folder: arguments.next()?,
+			list: arguments.next()?,
+		},
+		"add-to" => Launch::AddTo {
+			archive: arguments.next()?,
 			list: arguments.next()?,
 		},
 		"extract" => Launch::Extract {
@@ -108,6 +115,18 @@ mod tests {
 			list: PathBuf::from(r"C:\list"),
 		};
 		assert_eq!(launch(&["add", r"C:\out", r"C:\list"]), Some(expected));
+	}
+
+	#[test]
+	fn add_to_takes_the_archive_and_the_list() {
+		let expected = Launch::AddTo {
+			archive: PathBuf::from(r"C:\out\a.paka"),
+			list: PathBuf::from(r"C:\list"),
+		};
+		assert_eq!(
+			launch(&["add-to", r"C:\out\a.paka", r"C:\list"]),
+			Some(expected)
+		);
 	}
 
 	#[test]

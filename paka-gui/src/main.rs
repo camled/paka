@@ -79,6 +79,7 @@ fn open_window() -> Result<HWND, Box<dyn Error>> {
 		Launch::Window => window::open()?,
 		Launch::Archive(archive) => window::open_with_archive(&archive)?,
 		Launch::Add { folder, list } => add_window::open(&folder, take_list(&list)?)?,
+		Launch::AddTo { archive, list } => add_window::pack_into(&archive, take_list(&list)?)?,
 		Launch::Extract { list } => extract_window::open(take_list(&list)?)?,
 		Launch::ExtractHere { folder, list } => {
 			extract_window::extract_here(&folder, take_list(&list)?)?
