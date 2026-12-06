@@ -1,0 +1,38 @@
+//! Paka — a file and directory archiver built for speed.
+//!
+//! Packing: [`scan`] enumerates the sources, [`Scan::pack`] writes the archive.
+//! Reading: [`Archive::open`], then searching ([`Archive::find`]) and extracting
+//! ([`Archive::extract`]). Every operation reports its course through [`Progress`].
+//!
+//! A front end runs whole operations as a [`Task`] and shows them with [`report`].
+
+mod archive;
+mod duplicates;
+mod error;
+mod extract;
+mod format;
+mod lanes;
+mod layout;
+mod pack;
+mod positional;
+mod progress;
+pub mod report;
+mod scan;
+mod search;
+mod task;
+mod win32;
+
+use std::thread;
+
+pub use archive::{Archive, Entry, Selection};
+pub use error::{Error, Failure};
+pub use extract::ExtractOptions;
+pub use pack::{BLOCK_SIZES, BlockSizes, DEFAULT_LEVEL, LEVELS, PackOptions, PackSummary};
+pub use progress::{Counters, Progress, Stage};
+pub use scan::{Scan, SourceFile, scan};
+pub use task::{ExtractTask, Outcome, PackTask, Task};
+
+/// Default number of worker threads: one per logical processor.
+pub fn default_threads() -> usize {
+	thread::available_parallelism().map_or(1, usize::from)
+}

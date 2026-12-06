@@ -1,0 +1,5 @@
+# The zstd library is compiled for processors with AVX2 and BMI2, which makes it
+# about 7% faster at decompressing and 3% at compressing. The price: the programs
+# do not run on processors without these instructions.
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "/arch:AVX2"

@@ -1,0 +1,252 @@
+use std::fs::File;
+use std::io::ErrorKind;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use zstd::bulk::Decompressor;
+
+use crate::error::{Error, Failure};
+use crate::extract::{self, ExtractOptions};
+use crate::format::{FOOTER_LEN, Footer, HEADER, Index, NO_BLOCK};
+use crate::positional::read_exact_at;
+use crate::progress::Progress;
+use crate::search::FoldedPaths;
+
+/// An archive opened for listing, searching and extracting.
+pub struct Archive {
+	pub(crate) file: File,
+	pub(crate) index: Index,
+	/// Built on the first search.
+	folded_paths: OnceLock<FoldedPaths>,
+}
+
+/// One file of an archive.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry<'a> {
+	/// Path inside the archive, with `\` separators.
+	pub path: &'a str,
+	/// Size in bytes.
+	pub size: u64,
+	/// Modification time in FILETIME units.
+	pub modified: u64,
+	/// Windows file attributes.
+	pub attributes: u32,
+	/// Whether the archive holds the data; false for a file that could not be read
+	/// when packing.
+	pub is_stored: bool,
+}
+
+/// The part of an archive to extract.
+pub struct Selection {
+	/// File numbers, ascending and unique.
+	pub(crate) files: Vec<u32>,
+	pub(crate) empty_directories: Vec<u32>,
+}
+
+impl Archive {
+	/// Opens an archive and loads its index.
+	pub fn open(path: &Path) -> Result<Self, Error> {
+		let file = File::open(path).map_err(|error| cannot_read(path, error))?;
+		let index = IndexLoader { file: &file, path }.load()?;
+		Ok(Archive {
+			file,
+			index,
+			folded_paths: OnceLock::new(),
+		})
+	}
+
+	/// Number of files in the archive. Files are numbered from zero in path order.
+	pub fn file_count(&self) -> u32 {
+		self.index.file_count()
+	}
+
+	/// Describes a file.
+	///
+	/// # Panics
+	///
+	/// If `file` is not below [`Archive::file_count`].
+	pub fn entry(&self, file: u32) -> Entry<'_> {
+		let position = file as usize;
+		Entry {
+			path: self.index.paths.get(position),
+			size: self.index.lengths[position],
+			modified: self.index.modified[position],
+			attributes: self.index.attributes[position],
+			is_stored: self.index.file_block[position] != NO_BLOCK,
+		}
+	}
+
+	/// Numbers of the files whose path contains the fragment, ignoring case, ascending.
+	pub fn find(&self, fragment: &str) -> impl Iterator<Item = u32> {
+		self.folded_paths
+			.get_or_init(|| FoldedPaths::new(&self.index.paths))
+			.find(fragment)
+	}
+
+	/// The files below a directory, at any depth.
+	pub fn directory(&self, directory: &str) -> Range<u32> {
+		let prefix = format!("{}\\", normalized(directory));
+		let start = self.first_file_not(|path| path < prefix.as_str());
+		let end = self.first_file_not(|path| path < prefix.as_str() || path.starts_with(&prefix));
+		start..end
+	}
+
+	/// Selects everything.
+	pub fn select_all(&self) -> Selection {
+		Selection {
+			files: (0..self.file_count()).collect(),
+			empty_directories: (0..self.index.empty_directories.len() as u32).collect(),
+		}
+	}
+
+	/// Selects the files with the given numbers.
+	///
+	/// # Panics
+	///
+	/// If a number is not below [`Archive::file_count`].
+	pub fn select_files(&self, files: impl IntoIterator<Item = u32>) -> Selection {
+		let mut files: Vec<u32> = files.into_iter().collect();
+		files.sort_unstable();
+		files.dedup();
+		assert!(
+			files.last().is_none_or(|&last| last < self.file_count()),
+			"a selected file is not in the archive"
+		);
+		Selection {
+			files,
+			empty_directories: Vec::new(),
+		}
+	}
+
+	/// Selects the named files and directories; a directory brings everything below it.
+	/// Paths are matched exactly, including case.
+	pub fn select_paths(&self, paths: &[impl AsRef<str>]) -> Result<Selection, Error> {
+		let mut selection = Selection {
+			files: Vec::new(),
+			empty_directories: Vec::new(),
+		};
+		for path in paths {
+			let path = normalized(path.as_ref());
+			let selected_before = selection.files.len() + selection.empty_directories.len();
+			selection.files.extend(self.file(&path));
+			selection.files.extend(self.directory(&path));
+			selection
+				.empty_directories
+				.extend(self.empty_directories_at(&path));
+			if selection.files.len() + selection.empty_directories.len() == selected_before {
+				return Err(Error::Invalid(format!("{path} is not in the archive")));
+			}
+		}
+		selection.files.sort_unstable();
+		selection.files.dedup();
+		selection.empty_directories.sort_unstable();
+		selection.empty_directories.dedup();
+		Ok(selection)
+	}
+
+	/// Writes the selected files below the destination directory.
+	///
+	/// Existing files are never overwritten. Returns the files that could not be
+	/// written, and why; everything else has been extracted.
+	pub fn extract(
+		&self,
+		selection: &Selection,
+		options: &ExtractOptions,
+		progress: &Progress,
+	) -> Result<Vec<Failure>, Error> {
+		extract::extract(self, selection, options, progress)
+	}
+
+	fn file(&self, path: &str) -> Option<u32> {
+		let file = self.first_file_not(|candidate| candidate < path);
+		(file < self.file_count() && self.index.paths.get(file as usize) == path).then_some(file)
+	}
+
+	/// Empty directories at the path or below it.
+	fn empty_directories_at(&self, path: &str) -> impl Iterator<Item = u32> {
+		let directories = self.index.empty_directories.iter().zip(0..);
+		directories
+			.filter(move |(directory, _)| {
+				directory
+					.strip_prefix(path)
+					.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+			})
+			.map(|(_, number)| number)
+	}
+
+	/// Number of the first file whose path does not satisfy a predicate that holds
+	/// for a leading part of the sorted paths.
+	fn first_file_not(&self, is_before: impl Fn(&str) -> bool) -> u32 {
+		let (mut low, mut high) = (0, self.file_count());
+		while low < high {
+			let middle = low + (high - low) / 2;
+			if is_before(self.index.paths.get(middle as usize)) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		low
+	}
+}
+
+/// An archive path as stored: `\` separators, none trailing.
+fn normalized(path: &str) -> String {
+	path.replace('/', "\\").trim_end_matches('\\').to_owned()
+}
+
+fn cannot_read(path: &Path, error: std::io::Error) -> Error {
+	Error::io(format!("Cannot read {}", path.display()), error)
+}
+
+fn not_an_archive() -> Error {
+	Error::Corrupt("this is not a Paka archive of a supported version".into())
+}
+
+struct IndexLoader<'a> {
+	file: &'a File,
+	path: &'a Path,
+}
+
+impl IndexLoader<'_> {
+	fn load(&self) -> Result<Index, Error> {
+		let footer_position = self.footer_position()?;
+		if self.read(0, HEADER.len())? != HEADER {
+			return Err(not_an_archive());
+		}
+		let footer = self.read(footer_position, FOOTER_LEN)?;
+		let footer = Footer::decode(footer.as_slice().try_into().expect("read fills the buffer"))?;
+		let index_end = footer
+			.index_position
+			.checked_add(u64::from(footer.index_packed_len));
+		if index_end != Some(footer_position) {
+			return Err(Error::Corrupt("the index is misplaced".into()));
+		}
+		let packed = self.read(footer.index_position, footer.index_packed_len as usize)?;
+		let mut raw = Vec::new();
+		raw.try_reserve_exact(footer.index_raw_len as usize)
+			.map_err(|_| cannot_read(self.path, ErrorKind::OutOfMemory.into()))?;
+		Decompressor::new()
+			.and_then(|mut decompressor| decompressor.decompress_to_buffer(&packed, &mut raw))
+			.map_err(|error| Error::Corrupt(format!("the index cannot be read: {error}")))?;
+		Index::decode(&raw, footer.index_position)
+	}
+
+	fn footer_position(&self) -> Result<u64, Error> {
+		let metadata = self.file.metadata();
+		let size = metadata
+			.map_err(|error| cannot_read(self.path, error))?
+			.len();
+		size.checked_sub(FOOTER_LEN as u64)
+			.filter(|&position| position >= HEADER.len() as u64)
+			.ok_or_else(not_an_archive)
+	}
+
+	fn read(&self, position: u64, len: usize) -> Result<Vec<u8>, Error> {
+		let mut bytes = vec![0; len];
+		read_exact_at(self.file, position, &mut bytes)
+			.map_err(|error| cannot_read(self.path, error))?;
+		Ok(bytes)
+	}
+}

@@ -1,0 +1,185 @@
+//! What each command of the command line does.
+
+use std::io::{self, BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use paka::report;
+use paka::{
+	Archive, BLOCK_SIZES, BlockSizes, DEFAULT_LEVEL, Error, ExtractOptions, ExtractTask, LEVELS,
+	PackTask, Selection, Task,
+};
+
+use crate::panel::watch;
+
+/// Whether a command that ran to its end did all of its work.
+pub enum Completion {
+	/// Everything was done.
+	Whole,
+	/// Some files were skipped; they have been reported.
+	WithSkippedFiles,
+}
+
+/// A command given on the command line.
+pub trait Command {
+	/// Runs the command. Data goes to the standard output; statistics, skipped
+	/// files and the summary go to the standard error stream.
+	fn run(&self) -> Result<Completion, Error>;
+}
+
+/// Describes the command line.
+pub fn usage() -> String {
+	let blocks = BlockSizes::default();
+	format!(
+		"\
+Paka — a file and directory archiver built for speed
+
+Usage:
+  paka pack    <archive> <source>... [options]
+  paka list    <archive> [directory]
+  paka find    <archive> <fragment>
+  paka extract <archive> <destination> [path]... [--threads N]
+
+Options:
+  -t, --threads N          worker threads; default: one per logical processor
+  -h, --help               show this text
+
+Options of pack:
+  -l, --level N            compression level from {} (fastest) to {} (strongest);
+                           default {DEFAULT_LEVEL}
+  -s, --small-block SIZE   files shorter than SIZE share blocks of up to SIZE; smaller
+                           blocks make one file faster to extract, larger ones
+                           compress better; default {}
+  -b, --large-block SIZE   block size of the other files; default {}
+  SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G;
+  from {} to {}
+
+Exit codes: 0 done, 1 done but some files were skipped, 2 failed",
+		LEVELS.start(),
+		LEVELS.end(),
+		report::bytes(u64::from(blocks.small)),
+		report::bytes(u64::from(blocks.large)),
+		report::bytes(u64::from(*BLOCK_SIZES.start())),
+		report::bytes(u64::from(*BLOCK_SIZES.end())),
+	)
+}
+
+/// `paka --help`
+pub struct Help;
+
+impl Command for Help {
+	fn run(&self) -> Result<Completion, Error> {
+		println!("{}", usage());
+		Ok(Completion::Whole)
+	}
+}
+
+/// `paka pack`
+pub struct Pack(pub PackTask);
+
+impl Command for Pack {
+	fn run(&self) -> Result<Completion, Error> {
+		run_watched(&self.0)
+	}
+}
+
+/// `paka list`
+pub struct List {
+	pub archive: PathBuf,
+	pub directory: Option<String>,
+}
+
+impl Command for List {
+	fn run(&self) -> Result<Completion, Error> {
+		let started = Instant::now();
+		let archive = Archive::open(&self.archive)?;
+		let files = match &self.directory {
+			Some(directory) => archive.directory(directory),
+			None => 0..archive.file_count(),
+		};
+		print_entries(&archive, files, started)
+	}
+}
+
+/// `paka find`
+pub struct Find {
+	pub archive: PathBuf,
+	pub fragment: String,
+}
+
+impl Command for Find {
+	fn run(&self) -> Result<Completion, Error> {
+		let started = Instant::now();
+		let archive = Archive::open(&self.archive)?;
+		print_entries(&archive, archive.find(&self.fragment), started)
+	}
+}
+
+/// `paka extract`
+pub struct Extract {
+	pub archive: PathBuf,
+	pub options: ExtractOptions,
+	/// Files and directories to extract; all of the archive when empty.
+	pub paths: Vec<String>,
+}
+
+impl Extract {
+	fn selection(&self, archive: &Archive) -> Result<Selection, Error> {
+		if self.paths.is_empty() {
+			Ok(archive.select_all())
+		} else {
+			archive.select_paths(&self.paths)
+		}
+	}
+}
+
+impl Command for Extract {
+	fn run(&self) -> Result<Completion, Error> {
+		let archive = Arc::new(Archive::open(&self.archive)?);
+		let selection = self.selection(&archive)?;
+		run_watched(&ExtractTask::new(archive, selection, self.options.clone()))
+	}
+}
+
+/// Runs a task under the live statistics, then prints its summary and what it skipped.
+fn run_watched(task: &dyn Task) -> Result<Completion, Error> {
+	let outcome = watch(task)?;
+	for row in &outcome.summary {
+		eprintln!("{}", report::line(row));
+	}
+	for failure in &outcome.failures {
+		eprintln!("{failure}");
+	}
+	Ok(match outcome.failures.is_empty() {
+		true => Completion::Whole,
+		false => Completion::WithSkippedFiles,
+	})
+}
+
+/// Writes one line per file — size, modification time and path, separated by tabs —
+/// and then how many there were.
+fn print_entries(
+	archive: &Archive,
+	files: impl Iterator<Item = u32>,
+	started: Instant,
+) -> Result<Completion, Error> {
+	let cannot_write = |source| Error::Io {
+		context: "Cannot write the list".into(),
+		source,
+	};
+	let mut output = BufWriter::new(io::stdout().lock());
+	let mut listed = 0;
+	for entry in files.map(|file| archive.entry(file)) {
+		let modified = report::timestamp(entry.modified);
+		writeln!(output, "{}\t{modified}\t{}", entry.size, entry.path).map_err(cannot_write)?;
+		listed += 1;
+	}
+	output.flush().map_err(cannot_write)?;
+	eprintln!(
+		"{} files in {}",
+		report::count(listed),
+		report::seconds(started.elapsed())
+	);
+	Ok(Completion::Whole)
+}

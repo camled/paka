@@ -1,0 +1,139 @@
+//! Whole operations, from the first step to the summary, the way every front end
+//! runs and shows them.
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use crate::archive::{Archive, Selection};
+use crate::error::{Error, Failure};
+use crate::extract::ExtractOptions;
+use crate::pack::PackOptions;
+use crate::progress::Progress;
+use crate::report::{ExtractReport, PackReport, Row};
+use crate::scan::{Scan, SourceFile, scan};
+
+/// What a completed task has to show.
+pub struct Outcome {
+	/// The figures of the operation.
+	pub summary: Vec<Row>,
+	/// The files and directories that were skipped.
+	pub failures: Vec<Failure>,
+}
+
+/// An operation that one thread runs while another shows its progress.
+pub trait Task: Send + Sync {
+	/// The counters of the operation and its cancellation flag.
+	fn progress(&self) -> &Progress;
+
+	/// Path of the file the counters refer to by this number; empty while unknown.
+	fn path(&self, file: u32) -> &str;
+
+	/// Runs the operation. A task runs once.
+	fn run(&self) -> Result<Outcome, Error>;
+}
+
+/// Scans the sources and packs them into a new archive.
+pub struct PackTask {
+	archive: PathBuf,
+	sources: Vec<PathBuf>,
+	options: PackOptions,
+	progress: Progress,
+	/// Set once the sources are scanned.
+	scan: OnceLock<Scan>,
+}
+
+impl PackTask {
+	/// A task that will pack the sources into the archive.
+	pub fn new(archive: PathBuf, sources: Vec<PathBuf>, options: PackOptions) -> Self {
+		PackTask {
+			archive,
+			sources,
+			options,
+			progress: Progress::new(),
+			scan: OnceLock::new(),
+		}
+	}
+}
+
+impl Task for PackTask {
+	fn progress(&self) -> &Progress {
+		&self.progress
+	}
+
+	fn path(&self, file: u32) -> &str {
+		let files = self.scan.get().map_or(&[][..], Scan::files);
+		files.get(file as usize).map_or("", SourceFile::path)
+	}
+
+	fn run(&self) -> Result<Outcome, Error> {
+		let scan_started = Instant::now();
+		let scanned = scan(&self.sources, self.options.threads, &self.progress)?;
+		let scan = self.scan.get_or_init(|| scanned);
+		let scan_time = scan_started.elapsed();
+		let pack_started = Instant::now();
+		let summary = scan.pack(&self.archive, &self.options, &self.progress)?;
+		let report = PackReport {
+			summary: &summary,
+			counters: self.progress.counters(),
+			options: self.options,
+			scan_time,
+			pack_time: pack_started.elapsed(),
+		};
+		let rows = report.rows();
+		let mut failures = scan.failures().to_vec();
+		failures.extend(summary.failures);
+		Ok(Outcome {
+			summary: rows,
+			failures,
+		})
+	}
+}
+
+/// Extracts a part of an archive.
+pub struct ExtractTask {
+	archive: Arc<Archive>,
+	selection: Selection,
+	options: ExtractOptions,
+	progress: Progress,
+}
+
+impl ExtractTask {
+	/// A task that will extract the selection as the options say.
+	pub fn new(archive: Arc<Archive>, selection: Selection, options: ExtractOptions) -> Self {
+		ExtractTask {
+			archive,
+			selection,
+			options,
+			progress: Progress::new(),
+		}
+	}
+}
+
+impl Task for ExtractTask {
+	fn progress(&self) -> &Progress {
+		&self.progress
+	}
+
+	fn path(&self, file: u32) -> &str {
+		match file < self.archive.file_count() {
+			true => self.archive.entry(file).path,
+			false => "",
+		}
+	}
+
+	fn run(&self) -> Result<Outcome, Error> {
+		let started = Instant::now();
+		let failures = self
+			.archive
+			.extract(&self.selection, &self.options, &self.progress)?;
+		let report = ExtractReport {
+			counters: self.progress.counters(),
+			time: started.elapsed(),
+		};
+		Ok(Outcome {
+			summary: report.rows(),
+			failures,
+		})
+	}
+}

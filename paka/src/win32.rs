@@ -1,0 +1,222 @@
+//! The only place in the library that calls Win32 directly.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::{self, Component, Path, PathBuf, Prefix};
+use std::ptr;
+
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+	FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+};
+use windows_sys::Win32::Foundation::{
+	FILETIME, GENERIC_WRITE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, SYSTEMTIME,
+	UNICODE_STRING,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+	DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+	FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+	FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_WRITE,
+	FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+	FileBasicInfo, FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+pub(crate) use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+const RESTORED_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
+	| FILE_ATTRIBUTE_HIDDEN
+	| FILE_ATTRIBUTE_SYSTEM
+	| FILE_ATTRIBUTE_ARCHIVE
+	| FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+const DELETE_ON_CLOSE: FILE_DISPOSITION_INFO = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+const KEEP_ON_CLOSE: FILE_DISPOSITION_INFO = FILE_DISPOSITION_INFO { DeleteFile: 0 };
+/// The longest name NTFS gives a file, in UTF-16 units.
+const MAX_NAME_LEN: usize = 255;
+
+/// Creates a new file that the system deletes when its handle is closed — even if
+/// the process is killed — until it is committed with [`keep`].
+pub(crate) fn create_pending(path: &Path) -> io::Result<File> {
+	let file = OpenOptions::new()
+		.write(true)
+		.create_new(true)
+		.access_mode(GENERIC_WRITE | DELETE)
+		.open(path)?;
+	if let Err(error) = set_information(&file, FileDispositionInfo, &DELETE_ON_CLOSE) {
+		drop(file);
+		// The file is new and empty; unmarked, it would stay behind.
+		fs::remove_file(path)?;
+		return Err(error);
+	}
+	Ok(file)
+}
+
+/// The absolute form of a path that Win32 takes literally. Below an ordinary path
+/// it would open a device instead of a file named like one (`nul`, `con`).
+pub(crate) fn literal_path(path: &Path) -> io::Result<PathBuf> {
+	const LITERAL: &str = r"\\?\";
+	const LITERAL_SHARE: &str = r"\\?\UNC\";
+	let absolute = path::absolute(path)?;
+	let mut components = absolute.components();
+	let Some(Component::Prefix(prefix)) = components.next() else {
+		return Ok(absolute);
+	};
+	let parts = match prefix.kind() {
+		Prefix::Disk(_) => vec![LITERAL.as_ref(), absolute.as_os_str()],
+		Prefix::UNC(server, share) => {
+			let below_share = components.as_path().as_os_str();
+			vec![
+				LITERAL_SHARE.as_ref(),
+				server,
+				r"\".as_ref(),
+				share,
+				below_share,
+			]
+		}
+		_ => return Ok(absolute),
+	};
+	Ok(PathBuf::from(parts.into_iter().collect::<OsString>()))
+}
+
+/// Commits a file created with [`create_pending`]: it stays on disk.
+pub(crate) fn keep(file: &File) -> io::Result<()> {
+	set_information(file, FileDispositionInfo, &KEEP_ON_CLOSE)
+}
+
+/// Gives the file its modification time (in FILETIME units) and attributes in one call.
+pub(crate) fn stamp(file: &File, modified: u64, attributes: u32) -> io::Result<()> {
+	let restored = attributes & RESTORED_ATTRIBUTES;
+	let information = FILE_BASIC_INFO {
+		CreationTime: 0,
+		LastAccessTime: 0,
+		LastWriteTime: modified as i64,
+		ChangeTime: 0,
+		FileAttributes: if restored == 0 {
+			FILE_ATTRIBUTE_NORMAL
+		} else {
+			restored
+		},
+	};
+	set_information(file, FileBasicInfo, &information)
+}
+
+/// A FILETIME value as local time, `YYYY-MM-DD hh:mm:ss`.
+pub(crate) fn local_timestamp(filetime: u64) -> Option<String> {
+	let utc = FILETIME {
+		dwLowDateTime: filetime as u32,
+		dwHighDateTime: (filetime >> 32) as u32,
+	};
+	let mut system = SYSTEMTIME::default();
+	let mut local = SYSTEMTIME::default();
+	// SAFETY: every pointer refers to a valid, live structure on the stack; a null
+	// time-zone pointer means the current time zone.
+	let converted = unsafe {
+		FileTimeToSystemTime(&utc, &mut system) != 0
+			&& SystemTimeToTzSpecificLocalTime(ptr::null(), &system, &mut local) != 0
+	};
+	converted.then(|| {
+		format!(
+			"{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+			local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+		)
+	})
+}
+
+fn set_information<T>(
+	file: &File,
+	class: FILE_INFO_BY_HANDLE_CLASS,
+	information: &T,
+) -> io::Result<()> {
+	// SAFETY: the handle is valid for the lifetime of `file`, and `information` points
+	// to a structure of the size passed in the call; both callers pass the class that
+	// matches the structure type.
+	let succeeded = unsafe {
+		SetFileInformationByHandle(
+			file.as_raw_handle(),
+			class,
+			ptr::from_ref(information).cast(),
+			size_of::<T>() as u32,
+		)
+	};
+	if succeeded == 0 {
+		Err(io::Error::last_os_error())
+	} else {
+		Ok(())
+	}
+}
+
+/// Opens a directory so that files can be created in it with [`create_pending_in`].
+pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
+	OpenOptions::new()
+		.access_mode(FILE_TRAVERSE | SYNCHRONIZE)
+		.custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+		.open(path)
+}
+
+/// Creates a new file of the given length in an open directory; like the files of
+/// [`create_pending`], it is deleted on closing until it is committed with [`keep`].
+/// The name is taken literally, so it must be a single component that Win32 would
+/// not rewrite.
+pub(crate) fn create_pending_in(directory: &File, name: &str, len: u64) -> io::Result<File> {
+	let file = create_in(directory, name, len)?;
+	set_information(&file, FileDispositionInfo, &DELETE_ON_CLOSE)?;
+	Ok(file)
+}
+
+fn create_in(directory: &File, name: &str, len: u64) -> io::Result<File> {
+	let mut wide_name = [0; MAX_NAME_LEN];
+	let mut units = 0;
+	for unit in name.encode_utf16() {
+		*wide_name
+			.get_mut(units)
+			.ok_or(io::ErrorKind::InvalidFilename)? = unit;
+		units += 1;
+	}
+	let name_bytes = (units * size_of::<u16>()) as u16;
+	let name = UNICODE_STRING {
+		Length: name_bytes,
+		MaximumLength: name_bytes,
+		Buffer: wide_name.as_mut_ptr(),
+	};
+	let object = OBJECT_ATTRIBUTES {
+		Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+		RootDirectory: directory.as_raw_handle(),
+		ObjectName: &name,
+		Attributes: OBJ_CASE_INSENSITIVE,
+		SecurityDescriptor: ptr::null(),
+		SecurityQualityOfService: ptr::null(),
+	};
+	let mut handle = ptr::null_mut();
+	let mut status_block = IO_STATUS_BLOCK::default();
+	// Reserving the space while creating the file saves extending it on the write.
+	let allocation = len as i64;
+	// SAFETY: every pointer refers to a live structure on the stack, the name
+	// structure describes the initialized part of its buffer, and the directory
+	// handle is valid for the lifetime of `directory`.
+	let status = unsafe {
+		NtCreateFile(
+			&mut handle,
+			FILE_GENERIC_WRITE | DELETE,
+			&object,
+			&mut status_block,
+			&allocation,
+			FILE_ATTRIBUTE_NORMAL,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			FILE_CREATE,
+			FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+			ptr::null(),
+			0,
+		)
+	};
+	if status < 0 {
+		// SAFETY: the function only translates the number.
+		let code = unsafe { RtlNtStatusToDosError(status) };
+		return Err(io::Error::from_raw_os_error(code as i32));
+	}
+	// SAFETY: the call succeeded, so the handle is an open file that nothing else owns.
+	Ok(unsafe { File::from_raw_handle(handle) })
+}

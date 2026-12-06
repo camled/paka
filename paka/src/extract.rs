@@ -1,0 +1,494 @@
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use zstd::bulk::Decompressor;
+
+use crate::archive::{Archive, Selection};
+use crate::error::{Error, Failure};
+use crate::format::{Index, NO_BLOCK};
+use crate::lanes::{Lanes, even_starts};
+use crate::positional::read_exact_at;
+use crate::progress::{BlockReport, Progress, Stage};
+use crate::win32;
+
+const POISONED: &str = "an extracting thread panicked while holding a lock";
+/// How often a thread waiting to write its chunk checks whether the work was stopped.
+const TURN_POLL: Duration = Duration::from_millis(100);
+
+/// Where and how to extract.
+#[derive(Clone, Debug)]
+pub struct ExtractOptions {
+	/// Directory below which the files are written; created if missing.
+	pub destination: PathBuf,
+	/// Number of worker threads, at least one.
+	pub threads: usize,
+}
+
+pub(crate) fn extract(
+	archive: &Archive,
+	selection: &Selection,
+	options: &ExtractOptions,
+	progress: &Progress,
+) -> Result<Vec<Failure>, Error> {
+	if options.threads == 0 {
+		return Err(Error::Invalid("At least one thread is needed".into()));
+	}
+	let cannot_create = |error| {
+		let destination = options.destination.display();
+		Error::io(format!("Cannot create {destination}"), error)
+	};
+	let destination = win32::literal_path(&options.destination).map_err(cannot_create)?;
+	fs::create_dir_all(&destination).map_err(cannot_create)?;
+	let plan = Plan::new(&archive.index, &selection.files);
+	let workers = options.threads.min(plan.jobs.len());
+	progress.set_threads(options.threads);
+	progress.set_totals(plan.files.len() as u64, plan.bytes);
+	progress.enter(Stage::Extracting);
+	let extractor = Extractor {
+		archive,
+		destination: &destination,
+		progress,
+		lanes: Lanes::new(&plan.lane_starts(workers), plan.jobs.len()),
+		plan,
+		has_failed: AtomicBool::new(false),
+		failures: Mutex::default(),
+	};
+	extractor.report_unstored_files();
+	extractor.create_empty_directories(&selection.empty_directories);
+	extractor.run(workers)?;
+	Ok(extractor.failures.into_inner().expect(POISONED))
+}
+
+/// A unit of work for one thread.
+enum Job {
+	/// Decompress a shared block and write the selected files it holds, given as a
+	/// range of [`Plan::files`].
+	Shared { block: u32, files: Range<usize> },
+	/// Decompress one block of the files that a sink writes.
+	Chunk { sink: usize, chunk: u32 },
+}
+
+/// The files written from one run of blocks, given as a range of [`Plan::files`]:
+/// a file that has blocks of its own, and the selected files with the same contents.
+/// The blocks are decompressed in parallel and written in order, because writing
+/// past the end of the valid data would make NTFS zero-fill the gap.
+struct Sink {
+	files: Range<usize>,
+	state: Mutex<SinkState>,
+	turn: Condvar,
+}
+
+#[derive(Default)]
+struct SinkState {
+	next_chunk: u32,
+	/// The open file of every file of the sink; `None` once it could not be written.
+	outputs: Vec<Option<File>>,
+}
+
+/// The jobs that extract a selection.
+struct Plan {
+	/// The selected files that have data, ordered by the block the data begins in.
+	/// The files of one block are in path order, so that those of one directory
+	/// follow one another.
+	files: Vec<u32>,
+	jobs: Vec<Job>,
+	sinks: Vec<Sink>,
+	bytes: u64,
+	/// Selected files that have no data in the archive.
+	unstored: Vec<u32>,
+}
+
+impl Plan {
+	fn new(index: &Index, selected: &[u32]) -> Self {
+		let is_stored = |file: &u32| index.file_block[*file as usize] != NO_BLOCK;
+		let (mut files, unstored): (Vec<u32>, Vec<u32>) =
+			selected.iter().copied().partition(is_stored);
+		files.sort_unstable_by_key(|&file| (data_place(index, file), file));
+		let mut plan = Plan {
+			bytes: files.iter().map(|&file| index.lengths[file as usize]).sum(),
+			jobs: Vec::new(),
+			sinks: Vec::new(),
+			unstored,
+			files: Vec::new(),
+		};
+		let mut start = 0;
+		for group in files.chunk_by(|&a, &b| data_place(index, a) == data_place(index, b)) {
+			plan.add(index, group[0], start..start + group.len());
+			start += group.len();
+		}
+		plan.files = files;
+		plan
+	}
+
+	/// Adds the jobs for files that are written from the same blocks; `file` is one
+	/// of them.
+	fn add(&mut self, index: &Index, file: u32, files: Range<usize>) {
+		if !index.is_chunked(file) {
+			let block = index.file_block[file as usize];
+			return self.jobs.push(Job::Shared { block, files });
+		}
+		let sink = self.sinks.len();
+		self.sinks.push(Sink {
+			files,
+			state: Mutex::default(),
+			turn: Condvar::new(),
+		});
+		let chunks = 0..index.chunk_count(file);
+		self.jobs
+			.extend(chunks.map(|chunk| Job::Chunk { sink, chunk }));
+	}
+
+	/// Where the lanes of the given number of workers begin: evenly spread, but never
+	/// inside a sink, because its chunks are written in the order in which one lane
+	/// hands them out.
+	fn lane_starts(&self, workers: usize) -> Vec<usize> {
+		let starts = even_starts(workers, self.jobs.len()).map(|even| {
+			let rest_of_sink = self.jobs[even..]
+				.iter()
+				.take_while(|job| matches!(job, Job::Chunk { chunk: 1.., .. }));
+			even + rest_of_sink.count()
+		});
+		starts.collect()
+	}
+}
+
+/// What the files written from the same blocks have in common: the first block of
+/// their data and whether the blocks are their own.
+fn data_place(index: &Index, file: u32) -> (u32, bool) {
+	(index.file_block[file as usize], index.is_chunked(file))
+}
+
+/// State shared by the extracting threads.
+struct Extractor<'a> {
+	archive: &'a Archive,
+	destination: &'a Path,
+	progress: &'a Progress,
+	plan: Plan,
+	lanes: Lanes,
+	has_failed: AtomicBool,
+	failures: Mutex<Vec<Failure>>,
+}
+
+impl Extractor<'_> {
+	fn report_unstored_files(&self) {
+		for &file in &self.plan.unstored {
+			self.fail(
+				self.path(file),
+				"it could not be read when the archive was made",
+			);
+		}
+	}
+
+	fn create_empty_directories(&self, directories: &[u32]) {
+		let paths = &self.archive.index.empty_directories;
+		for path in directories.iter().map(|&number| paths.get(number as usize)) {
+			if let Err(error) = fs::create_dir_all(self.destination.join(path)) {
+				self.fail(path, &error.to_string());
+			}
+		}
+	}
+
+	fn run(&self, workers: usize) -> Result<(), Error> {
+		thread::scope(|scope| {
+			// Collected so that every worker is started before the first is joined.
+			let handles: Vec<_> = (0..workers)
+				.map(|worker| scope.spawn(move || self.work(worker)))
+				.collect();
+			handles
+				.into_iter()
+				.try_for_each(|handle| handle.join().expect("an extracting thread panicked"))
+		})?;
+		if self.progress.is_cancelled() {
+			return Err(Error::Cancelled);
+		}
+		Ok(())
+	}
+
+	fn work(&self, worker: usize) -> Result<(), Error> {
+		let extract_blocks = || {
+			let mut extractor = BlockExtractor::new(self)?;
+			while let Some(job) = self.claim_job(worker) {
+				extractor.run(job)?;
+			}
+			Ok(())
+		};
+		extract_blocks().inspect_err(|_| self.has_failed.store(true, Relaxed))
+	}
+
+	/// Takes the next job for a worker; `None` when the work is over or has been
+	/// stopped.
+	fn claim_job(&self, worker: usize) -> Option<&Job> {
+		if self.is_stopped() {
+			return None;
+		}
+		self.lanes.claim(worker).map(|job| &self.plan.jobs[job])
+	}
+
+	fn is_stopped(&self) -> bool {
+		self.has_failed.load(Relaxed) || self.progress.is_cancelled()
+	}
+
+	fn fail(&self, path: &str, reason: &str) {
+		self.progress.file_skipped();
+		self.failures.lock().expect(POISONED).push(Failure {
+			path: path.to_owned(),
+			reason: reason.to_owned(),
+		});
+	}
+
+	fn path(&self, file: u32) -> &str {
+		self.archive.index.paths.get(file as usize)
+	}
+
+	fn target_path(&self, file: u32) -> PathBuf {
+		self.destination.join(self.path(file))
+	}
+
+	fn write_file(&self, directory: &mut LastDirectory, file: u32, data: &[u8]) -> io::Result<()> {
+		let path = self.path(file);
+		let (parent, name) = path.rsplit_once('\\').unwrap_or(("", path));
+		let directory = directory.at(self.destination, parent)?;
+		let mut output = win32::create_pending_in(directory, name, data.len() as u64)?;
+		output.write_all(data)?;
+		self.commit(&output, file)
+	}
+
+	/// Gives a written file its time and attributes and makes it permanent; a file
+	/// that cannot be given them is not kept.
+	fn commit(&self, output: &File, file: u32) -> io::Result<()> {
+		let index = &self.archive.index;
+		win32::stamp(
+			output,
+			index.modified[file as usize],
+			index.attributes[file as usize],
+		)?;
+		win32::keep(output)
+	}
+
+	/// Blocks until it is the chunk's turn to be written; `None` if the work was
+	/// stopped before that.
+	fn wait_for_turn<'s>(&self, sink: &'s Sink, chunk: u32) -> Option<MutexGuard<'s, SinkState>> {
+		let mut state = sink.state.lock().expect(POISONED);
+		while state.next_chunk != chunk {
+			if self.is_stopped() {
+				return None;
+			}
+			state = sink.turn.wait_timeout(state, TURN_POLL).expect(POISONED).0;
+		}
+		Some(state)
+	}
+
+	/// Creates the file of every file of a sink.
+	fn create_outputs(&self, files: &[u32]) -> Vec<Option<File>> {
+		let create = |&file: &u32| {
+			let created = self.create_chunked(file);
+			created
+				.inspect_err(|error| self.fail(self.path(file), &error.to_string()))
+				.ok()
+		};
+		files.iter().map(create).collect()
+	}
+
+	fn create_chunked(&self, file: u32) -> io::Result<File> {
+		let path = self.target_path(file);
+		let parent = path.parent().expect("a file path has a parent");
+		let created = open_in(parent, || win32::create_pending(&path))?;
+		created.set_len(self.archive.index.lengths[file as usize])?;
+		Ok(created)
+	}
+
+	/// Does something to the open file of every file of a sink; a file for which it
+	/// fails is reported and no longer written.
+	fn for_each_output(
+		&self,
+		outputs: &mut [Option<File>],
+		files: &[u32],
+		action: impl Fn(&File, u32) -> io::Result<()>,
+	) {
+		for (output, &file) in outputs.iter_mut().zip(files) {
+			let result = output.as_ref().map_or(Ok(()), |open| action(open, file));
+			if let Err(error) = result {
+				*output = None;
+				self.fail(self.path(file), &error.to_string());
+			}
+		}
+	}
+
+	/// Makes the written files of a sink permanent and returns how many there are.
+	fn commit_outputs(&self, outputs: &mut Vec<Option<File>>, files: &[u32]) -> u64 {
+		self.for_each_output(outputs, files, |output, file| self.commit(output, file));
+		outputs.drain(..).flatten().count() as u64
+	}
+}
+
+/// Opens something that needs a directory to exist, creating the directory if it
+/// turns out to be missing. Trying first costs nothing extra in the common case.
+fn open_in(directory: &Path, open: impl Fn() -> io::Result<File>) -> io::Result<File> {
+	match open() {
+		Err(error) if error.kind() == io::ErrorKind::NotFound => {
+			fs::create_dir_all(directory)?;
+			open()
+		}
+		result => result,
+	}
+}
+
+/// The directory a thread last wrote a file into, kept open so that the next file
+/// is created by its name alone. Creating a file by its full path makes the file
+/// system walk through every directory above it, where it waits for the threads
+/// that are creating files there.
+#[derive(Default)]
+struct LastDirectory(Option<OpenDirectory>);
+
+struct OpenDirectory {
+	/// Path of the directory in the archive; empty for the destination itself.
+	path: String,
+	handle: File,
+}
+
+impl LastDirectory {
+	/// The open directory with the given archive path below the destination; it is
+	/// created if missing.
+	fn at(&mut self, destination: &Path, path: &str) -> io::Result<&File> {
+		if self.0.as_ref().is_none_or(|open| open.path != path) {
+			let target = destination.join(path);
+			self.0 = Some(OpenDirectory {
+				path: path.to_owned(),
+				handle: open_in(&target, || win32::open_directory(&target))?,
+			});
+		}
+		Ok(&self.0.as_ref().expect("opened above").handle)
+	}
+}
+
+/// The first `len` bytes of a buffer, which grows to hold them. The buffers follow
+/// the blocks that a thread meets, so extracting a small file takes little memory
+/// whatever else the archive holds.
+fn sized(buffer: &mut Vec<u8>, len: u32) -> Result<&mut [u8], Error> {
+	let len = len as usize;
+	if let Some(missing) = len.checked_sub(buffer.len()) {
+		let out_of_memory =
+			|_| Error::io("Cannot extract a block", io::ErrorKind::OutOfMemory.into());
+		buffer.try_reserve_exact(missing).map_err(out_of_memory)?;
+		buffer.resize(len, 0);
+	}
+	Ok(&mut buffer[..len])
+}
+
+/// One extracting thread: its decompressor and buffers live for the whole run.
+struct BlockExtractor<'a> {
+	extractor: &'a Extractor<'a>,
+	decompressor: Decompressor<'static>,
+	packed: Vec<u8>,
+	raw: Vec<u8>,
+	directory: LastDirectory,
+}
+
+impl<'a> BlockExtractor<'a> {
+	fn new(extractor: &'a Extractor<'a>) -> Result<Self, Error> {
+		Ok(BlockExtractor {
+			extractor,
+			decompressor: Decompressor::new()
+				.map_err(|error| Error::io("Cannot start the decompressor", error))?,
+			packed: Vec::new(),
+			raw: Vec::new(),
+			directory: LastDirectory::default(),
+		})
+	}
+
+	fn run(&mut self, job: &Job) -> Result<(), Error> {
+		match *job {
+			Job::Shared { block, ref files } => {
+				self.extract_shared(block, &self.extractor.plan.files[files.clone()])
+			}
+			Job::Chunk { sink, chunk } => self.extract_chunk(sink, chunk),
+		}
+	}
+
+	/// Reads a block from the archive and decompresses it into the raw buffer.
+	/// The returned report covers the reading and the decompression.
+	fn load(&mut self, block: u32) -> Result<BlockReport, Error> {
+		let archive = self.extractor.archive;
+		let packed = sized(&mut self.packed, archive.index.block_packed[block as usize])?;
+		let raw = sized(&mut self.raw, archive.index.block_raw[block as usize])?;
+		let read_started = Instant::now();
+		read_exact_at(
+			&archive.file,
+			archive.index.block_position[block as usize],
+			packed,
+		)
+		.map_err(|error| Error::io("Cannot read the archive", error))?;
+		let decompress_started = Instant::now();
+		let decompressed = self.decompressor.decompress_to_buffer(packed, raw);
+		if decompressed.ok() != Some(raw.len()) {
+			return Err(Error::Corrupt(format!("block {block} is damaged")));
+		}
+		Ok(BlockReport {
+			files: 0,
+			bytes: 0,
+			packed_bytes: packed.len() as u64,
+			read_time: decompress_started - read_started,
+			codec_time: decompress_started.elapsed(),
+			write_time: Duration::ZERO,
+		})
+	}
+
+	fn extract_shared(&mut self, block: u32, files: &[u32]) -> Result<(), Error> {
+		let mut report = self.load(block)?;
+		let extractor = self.extractor;
+		let index = &extractor.archive.index;
+		let write_started = Instant::now();
+		for &file in files {
+			extractor.progress.file_started(file);
+			let start = index.file_offset[file as usize] as usize;
+			let size = index.lengths[file as usize];
+			let data = &self.raw[start..start + size as usize];
+			match extractor.write_file(&mut self.directory, file, data) {
+				Ok(()) => report.files += 1,
+				Err(error) => extractor.fail(extractor.path(file), &error.to_string()),
+			}
+			report.bytes += size;
+		}
+		report.write_time = write_started.elapsed();
+		extractor.progress.block_done(&report);
+		Ok(())
+	}
+
+	fn extract_chunk(&mut self, sink: usize, chunk: u32) -> Result<(), Error> {
+		let extractor = self.extractor;
+		let index = &extractor.archive.index;
+		let sink = &extractor.plan.sinks[sink];
+		let files = &extractor.plan.files[sink.files.clone()];
+		let block = index.file_block[files[0] as usize] + chunk;
+		let mut report = self.load(block)?;
+		let data = &self.raw[..index.block_raw[block as usize] as usize];
+		extractor.progress.file_started(files[0]);
+		let write_started = Instant::now();
+		let Some(mut state) = extractor.wait_for_turn(sink, chunk) else {
+			return Ok(());
+		};
+		if chunk == 0 {
+			state.outputs = extractor.create_outputs(files);
+		}
+		extractor.for_each_output(&mut state.outputs, files, |mut output, _| {
+			output.write_all(data)
+		});
+		state.next_chunk += 1;
+		if state.next_chunk == index.chunk_count(files[0]) {
+			report.files = extractor.commit_outputs(&mut state.outputs, files);
+		}
+		drop(state);
+		sink.turn.notify_all();
+		report.bytes = (data.len() * files.len()) as u64;
+		report.write_time = write_started.elapsed();
+		extractor.progress.block_done(&report);
+		Ok(())
+	}
+}

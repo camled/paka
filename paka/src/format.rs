@@ -1,0 +1,522 @@
+//! On-disk layout of an archive:
+//!
+//! ```text
+//! [header][block][block]...[index][footer]
+//! ```
+//!
+//! Blocks and the index are independent zstd frames. The file table is sorted by
+//! path, so the files of a directory are a contiguous range of it. Where the data of
+//! a file lies is up to the packer: every file names its block and its place there.
+
+use std::mem;
+
+use crate::error::Error;
+
+pub(crate) const HEADER: [u8; 8] = *b"PAKA\x02\0\0\0";
+pub(crate) const FOOTER_LEN: usize = 24;
+/// Block number of a file whose data is not in the archive.
+pub(crate) const NO_BLOCK: u32 = u32::MAX;
+
+/// Stands for the owner of a block that no file has claimed.
+const NO_FILE: u32 = u32::MAX;
+const FOOTER_MAGIC: [u8; 8] = *b"\0\0\0\x01AKAP";
+/// The longest block an archive may have, before compression.
+pub(crate) const MAX_BLOCK_LEN: u32 = 1 << 30;
+/// Encoded sizes of the fixed-width parts of the index.
+const COUNTS_LEN: usize = 7 * 4;
+const FILE_RECORD_LEN: usize = 4 + 8 + 8 + 4 + 4 + 4;
+const BLOCK_RECORD_LEN: usize = 8 + 4 + 4;
+const DIRECTORY_RECORD_LEN: usize = 4;
+
+/// Fixed-size trailer locating the index.
+pub(crate) struct Footer {
+	pub index_position: u64,
+	pub index_packed_len: u32,
+	pub index_raw_len: u32,
+}
+
+impl Footer {
+	pub fn encode(&self) -> [u8; FOOTER_LEN] {
+		let mut bytes = [0; FOOTER_LEN];
+		bytes[..8].copy_from_slice(&self.index_position.to_le_bytes());
+		bytes[8..12].copy_from_slice(&self.index_packed_len.to_le_bytes());
+		bytes[12..16].copy_from_slice(&self.index_raw_len.to_le_bytes());
+		bytes[16..].copy_from_slice(&FOOTER_MAGIC);
+		bytes
+	}
+
+	pub fn decode(bytes: &[u8; FOOTER_LEN]) -> Result<Self, Error> {
+		let mut reader = Reader { bytes };
+		let footer = Footer {
+			index_position: reader.number(u64::from_le_bytes)?,
+			index_packed_len: reader.number(u32::from_le_bytes)?,
+			index_raw_len: reader.number(u32::from_le_bytes)?,
+		};
+		ensure(reader.bytes == FOOTER_MAGIC, "the archive is incomplete")?;
+		Ok(footer)
+	}
+}
+
+/// Paths stored back to back in one string, addressed by their end offsets.
+#[derive(Default)]
+pub(crate) struct PathPool {
+	text: String,
+	ends: Vec<u32>,
+}
+
+impl PathPool {
+	pub fn push(&mut self, path: &str) -> Result<(), Error> {
+		self.text.push_str(path);
+		let end = u32::try_from(self.text.len())
+			.map_err(|_| Error::Invalid("The paths of the archive exceed 4 GiB".into()))?;
+		self.ends.push(end);
+		Ok(())
+	}
+
+	pub fn len(&self) -> usize {
+		self.ends.len()
+	}
+
+	pub fn get(&self, index: usize) -> &str {
+		let start = match index {
+			0 => 0,
+			_ => self.ends[index - 1] as usize,
+		};
+		&self.text[start..self.ends[index] as usize]
+	}
+
+	pub fn iter(&self) -> impl Iterator<Item = &str> {
+		(0..self.len()).map(|index| self.get(index))
+	}
+
+	fn validate(&self) -> Result<(), Error> {
+		let mut previous = 0;
+		for &end in &self.ends {
+			ensure(
+				end >= previous && self.text.is_char_boundary(end as usize),
+				"invalid path offsets",
+			)?;
+			previous = end;
+		}
+		ensure(previous as usize == self.text.len(), "invalid path offsets")?;
+		ensure(self.iter().all(is_safe_path), "unsafe path")
+	}
+
+	fn is_strictly_sorted(&self) -> bool {
+		self.iter().zip(self.iter().skip(1)).all(|(a, b)| a < b)
+	}
+}
+
+/// Whether a name can be one component of an archive path. Names that Win32 would
+/// normalize into something else (`.`, `..`, trailing dots and spaces) are refused,
+/// so no archive path can lead outside the extraction directory.
+pub(crate) fn is_safe_component(name: &str) -> bool {
+	!name.is_empty() && !name.ends_with(['.', ' ']) && !name.contains(['\\', '/', ':', '\0'])
+}
+
+fn is_safe_path(path: &str) -> bool {
+	path.split('\\').all(is_safe_component)
+}
+
+/// The table of contents of an archive, stored as fixed-width columns.
+pub(crate) struct Index {
+	/// Files at least this long get blocks of their own.
+	pub shared_limit: u32,
+	/// Length of every block of such a file except the last.
+	pub chunk_len: u32,
+	pub paths: PathPool,
+	pub lengths: Vec<u64>,
+	/// Modification times in FILETIME units.
+	pub modified: Vec<u64>,
+	pub attributes: Vec<u32>,
+	/// First block of each file, or [`NO_BLOCK`].
+	pub file_block: Vec<u32>,
+	/// Position of each file's data within its shared block.
+	pub file_offset: Vec<u32>,
+	pub block_position: Vec<u64>,
+	pub block_packed: Vec<u32>,
+	pub block_raw: Vec<u32>,
+	pub empty_directories: PathPool,
+}
+
+impl Index {
+	pub fn new(shared_limit: u32, chunk_len: u32) -> Self {
+		Index {
+			shared_limit,
+			chunk_len,
+			paths: PathPool::default(),
+			lengths: Vec::new(),
+			modified: Vec::new(),
+			attributes: Vec::new(),
+			file_block: Vec::new(),
+			file_offset: Vec::new(),
+			block_position: Vec::new(),
+			block_packed: Vec::new(),
+			block_raw: Vec::new(),
+			empty_directories: PathPool::default(),
+		}
+	}
+
+	pub fn file_count(&self) -> u32 {
+		self.lengths.len() as u32
+	}
+
+	pub fn block_count(&self) -> u32 {
+		self.block_raw.len() as u32
+	}
+
+	/// Whether the file has blocks of its own instead of sharing one.
+	pub fn is_chunked(&self, file: u32) -> bool {
+		self.lengths[file as usize] >= u64::from(self.shared_limit)
+	}
+
+	pub fn chunk_count(&self, file: u32) -> u32 {
+		self.lengths[file as usize].div_ceil(u64::from(self.chunk_len)) as u32
+	}
+
+	pub fn encode(&self) -> Vec<u8> {
+		let mut out = Vec::with_capacity(self.encoded_len());
+		put(
+			&mut out,
+			&[
+				self.shared_limit,
+				self.chunk_len,
+				self.file_count(),
+				self.block_count(),
+				self.empty_directories.len() as u32,
+				self.paths.text.len() as u32,
+				self.empty_directories.text.len() as u32,
+			],
+			u32::to_le_bytes,
+		);
+		put(&mut out, &self.paths.ends, u32::to_le_bytes);
+		put(&mut out, &self.lengths, u64::to_le_bytes);
+		put(&mut out, &self.modified, u64::to_le_bytes);
+		put(&mut out, &self.attributes, u32::to_le_bytes);
+		put(&mut out, &self.file_block, u32::to_le_bytes);
+		put(&mut out, &self.file_offset, u32::to_le_bytes);
+		put(&mut out, &self.block_position, u64::to_le_bytes);
+		put(&mut out, &self.block_packed, u32::to_le_bytes);
+		put(&mut out, &self.block_raw, u32::to_le_bytes);
+		put(&mut out, &self.empty_directories.ends, u32::to_le_bytes);
+		out.extend_from_slice(self.paths.text.as_bytes());
+		out.extend_from_slice(self.empty_directories.text.as_bytes());
+		out
+	}
+
+	fn encoded_len(&self) -> usize {
+		COUNTS_LEN
+			+ self.lengths.len() * FILE_RECORD_LEN
+			+ self.block_raw.len() * BLOCK_RECORD_LEN
+			+ self.empty_directories.len() * DIRECTORY_RECORD_LEN
+			+ self.paths.text.len()
+			+ self.empty_directories.text.len()
+	}
+
+	/// Decodes and fully validates an index; `data_end` is where block data ends in
+	/// the archive. A decoded index can be trusted by the extraction code.
+	pub fn decode(bytes: &[u8], data_end: u64) -> Result<Self, Error> {
+		let mut reader = Reader { bytes };
+		let shared_limit = reader.number(u32::from_le_bytes)?;
+		let chunk_len = reader.number(u32::from_le_bytes)?;
+		let files = reader.number(u32::from_le_bytes)?;
+		let blocks = reader.number(u32::from_le_bytes)?;
+		let empty_directories = reader.number(u32::from_le_bytes)?;
+		let paths_len = reader.number(u32::from_le_bytes)?;
+		let empty_directories_len = reader.number(u32::from_le_bytes)?;
+		let path_ends = reader.numbers(files, u32::from_le_bytes)?;
+		let lengths = reader.numbers(files, u64::from_le_bytes)?;
+		let modified = reader.numbers(files, u64::from_le_bytes)?;
+		let attributes = reader.numbers(files, u32::from_le_bytes)?;
+		let file_block = reader.numbers(files, u32::from_le_bytes)?;
+		let file_offset = reader.numbers(files, u32::from_le_bytes)?;
+		let block_position = reader.numbers(blocks, u64::from_le_bytes)?;
+		let block_packed = reader.numbers(blocks, u32::from_le_bytes)?;
+		let block_raw = reader.numbers(blocks, u32::from_le_bytes)?;
+		let empty_directory_ends = reader.numbers(empty_directories, u32::from_le_bytes)?;
+		let index = Index {
+			shared_limit,
+			chunk_len,
+			paths: PathPool {
+				text: reader.text(paths_len)?,
+				ends: path_ends,
+			},
+			lengths,
+			modified,
+			attributes,
+			file_block,
+			file_offset,
+			block_position,
+			block_packed,
+			block_raw,
+			empty_directories: PathPool {
+				text: reader.text(empty_directories_len)?,
+				ends: empty_directory_ends,
+			},
+		};
+		ensure(reader.bytes.is_empty(), "the index has trailing data")?;
+		index.validate(data_end)?;
+		Ok(index)
+	}
+
+	fn validate(&self, data_end: u64) -> Result<(), Error> {
+		ensure(
+			self.shared_limit >= 1 && (1..=MAX_BLOCK_LEN).contains(&self.chunk_len),
+			"invalid block sizes",
+		)?;
+		self.paths.validate()?;
+		ensure(self.paths.is_strictly_sorted(), "paths are not sorted")?;
+		self.empty_directories.validate()?;
+		self.validate_blocks(data_end)?;
+		let mut chunk_owners = vec![NO_FILE; self.block_raw.len()];
+		(0..self.file_count()).try_for_each(|file| {
+			ensure(
+				self.is_file_consistent(file, &mut chunk_owners),
+				"invalid file description",
+			)
+		})
+	}
+
+	fn validate_blocks(&self, data_end: u64) -> Result<(), Error> {
+		for block in 0..self.block_raw.len() {
+			ensure(
+				self.block_raw[block] <= MAX_BLOCK_LEN,
+				"invalid block description",
+			)?;
+			ensure(
+				self.is_block_inside(block, data_end),
+				"a block lies outside the data area",
+			)?;
+		}
+		Ok(())
+	}
+
+	/// A block that was never written (its file was skipped) has no packed bytes.
+	fn is_block_inside(&self, block: usize, data_end: u64) -> bool {
+		let packed = u64::from(self.block_packed[block]);
+		let position = self.block_position[block];
+		packed == 0
+			|| (position >= HEADER.len() as u64
+				&& position
+					.checked_add(packed)
+					.is_some_and(|end| end <= data_end))
+	}
+
+	/// `chunk_owners` names, for every block, the file whose chunks were found to
+	/// begin or continue there.
+	fn is_file_consistent(&self, file: u32, chunk_owners: &mut [u32]) -> bool {
+		match self.file_block[file as usize] {
+			NO_BLOCK => true,
+			block if self.is_chunked(file) => match chunk_owners.get(block as usize) {
+				None => false,
+				Some(&NO_FILE) => self.claim_chunks(file, block, chunk_owners),
+				Some(&owner) => self.has_same_chunks(file, owner),
+			},
+			block => self.is_shared_file_consistent(file, block),
+		}
+	}
+
+	/// Whether the file can share its chunks with their owner. Checking the chunks
+	/// once, for the owner, keeps the validation linear in the size of the index.
+	fn has_same_chunks(&self, file: u32, owner: u32) -> bool {
+		self.file_block[file as usize] == self.file_block[owner as usize]
+			&& self.lengths[file as usize] == self.lengths[owner as usize]
+	}
+
+	fn is_shared_file_consistent(&self, file: u32, block: u32) -> bool {
+		block < self.block_count()
+			&& self.block_packed[block as usize] != 0
+			&& u64::from(self.file_offset[file as usize]) + self.lengths[file as usize]
+				<= u64::from(self.block_raw[block as usize])
+	}
+
+	/// Makes the file the owner of its chunks, if they are consistent and nobody
+	/// else's.
+	fn claim_chunks(&self, file: u32, first_block: u32, chunk_owners: &mut [u32]) -> bool {
+		let len = self.lengths[file as usize];
+		let chunk_len = u64::from(self.chunk_len);
+		let blocks_left = &mut chunk_owners[first_block as usize..];
+		let chunks = len.div_ceil(chunk_len);
+		if chunks > blocks_left.len() as u64 {
+			return false;
+		}
+		let owners = blocks_left[..chunks as usize].iter_mut();
+		owners
+			.zip(first_block as usize..)
+			.zip(0..)
+			.all(|((owner, block), chunk)| {
+				let is_free = mem::replace(owner, file) == NO_FILE;
+				is_free
+					&& self.block_packed[block] != 0
+					&& u64::from(self.block_raw[block]) == (len - chunk * chunk_len).min(chunk_len)
+			})
+	}
+}
+
+fn ensure(condition: bool, problem: &str) -> Result<(), Error> {
+	if condition {
+		Ok(())
+	} else {
+		Err(Error::Corrupt(problem.into()))
+	}
+}
+
+fn put<T: Copy, const N: usize>(out: &mut Vec<u8>, values: &[T], encode: fn(T) -> [u8; N]) {
+	for &value in values {
+		out.extend_from_slice(&encode(value));
+	}
+}
+
+struct Reader<'a> {
+	bytes: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+	fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
+		ensure(len <= self.bytes.len(), "the index is truncated")?;
+		let (head, tail) = self.bytes.split_at(len);
+		self.bytes = tail;
+		Ok(head)
+	}
+
+	fn number<T, const N: usize>(&mut self, decode: fn([u8; N]) -> T) -> Result<T, Error> {
+		let bytes = self.take(N)?;
+		Ok(decode(bytes.try_into().expect("take returns N bytes")))
+	}
+
+	fn numbers<T, const N: usize>(
+		&mut self,
+		count: u32,
+		decode: fn([u8; N]) -> T,
+	) -> Result<Vec<T>, Error> {
+		let (values, _) = self.take(count as usize * N)?.as_chunks::<N>();
+		Ok(values.iter().map(|&value| decode(value)).collect())
+	}
+
+	fn text(&mut self, len: u32) -> Result<String, Error> {
+		String::from_utf8(self.take(len as usize)?.to_vec())
+			.map_err(|_| Error::Corrupt("paths are not valid UTF-8".into()))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	const DATA_END: u64 = 100;
+
+	fn index_with_one_file(path: &str) -> Index {
+		let mut index = Index::new(1 << 20, 4 << 20);
+		index.paths.push(path).unwrap();
+		index.lengths.push(3);
+		index.modified.push(0);
+		index.attributes.push(0);
+		index.file_block.push(0);
+		index.file_offset.push(0);
+		index.block_raw.push(3);
+		index.block_position.push(HEADER.len() as u64);
+		index.block_packed.push(12);
+		index
+	}
+
+	const CHUNK_LEN: u32 = 2;
+
+	/// An index of files with blocks of their own, each given by its length and its
+	/// first block.
+	fn index_with_chunked_files(files: &[(u64, u32)], block_raw: &[u32]) -> Index {
+		let mut index = Index::new(1, CHUNK_LEN);
+		for (number, &(len, first_block)) in files.iter().enumerate() {
+			index.paths.push(&format!("file{number}")).unwrap();
+			index.lengths.push(len);
+			index.modified.push(0);
+			index.attributes.push(0);
+			index.file_block.push(first_block);
+			index.file_offset.push(0);
+		}
+		index.block_raw = block_raw.to_vec();
+		index.block_position = vec![HEADER.len() as u64; block_raw.len()];
+		index.block_packed = vec![12; block_raw.len()];
+		index
+	}
+
+	fn decode(index: &Index) -> Result<Index, Error> {
+		Index::decode(&index.encode(), DATA_END)
+	}
+
+	#[test]
+	fn decoding_restores_an_encoded_index() {
+		let decoded = decode(&index_with_one_file("dir\\file.txt")).unwrap();
+
+		assert_eq!(decoded.paths.get(0), "dir\\file.txt");
+		assert_eq!(decoded.lengths, [3]);
+		assert_eq!(decoded.block_packed, [12]);
+	}
+
+	#[test]
+	fn decoding_rejects_a_path_leading_outside_the_destination() {
+		for path in [
+			"..\\evil.txt",
+			"dir\\..\\..\\evil.txt",
+			"C:\\evil.txt",
+			"\\evil.txt",
+		] {
+			assert!(
+				matches!(decode(&index_with_one_file(path)), Err(Error::Corrupt(_))),
+				"{path} was accepted"
+			);
+		}
+	}
+
+	#[test]
+	fn decoding_rejects_a_block_outside_the_data_area() {
+		let mut index = index_with_one_file("file.txt");
+		index.block_position[0] = DATA_END - 5;
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_rejects_a_file_extending_past_its_block() {
+		let mut index = index_with_one_file("file.txt");
+		index.lengths[0] = 4;
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_accepts_files_that_share_their_chunks() {
+		let index = index_with_chunked_files(&[(3, 0), (3, 0)], &[2, 1]);
+
+		assert!(decode(&index).is_ok());
+	}
+
+	#[test]
+	fn decoding_rejects_a_file_with_more_chunks_than_there_are_blocks() {
+		let index = index_with_chunked_files(&[(u64::MAX, 0)], &[2]);
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_rejects_files_of_different_lengths_in_the_same_chunks() {
+		let index = index_with_chunked_files(&[(4, 0), (3, 0)], &[2, 2]);
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_rejects_a_file_that_begins_in_the_chunks_of_another() {
+		let index = index_with_chunked_files(&[(4, 0), (2, 1)], &[2, 2]);
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_rejects_a_truncated_index() {
+		let encoded = index_with_one_file("file.txt").encode();
+
+		let result = Index::decode(&encoded[..encoded.len() - 1], DATA_END);
+
+		assert!(matches!(result, Err(Error::Corrupt(_))));
+	}
+}
