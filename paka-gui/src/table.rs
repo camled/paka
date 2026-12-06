@@ -41,10 +41,7 @@ impl Table {
 
 	pub fn place(self, rectangle: Rectangle) {
 		self.list.place(rectangle);
-		let label_width = self.list.send(LVM_GETCOLUMNWIDTH, LABEL_COLUMN, 0) as i32;
-		let value_width = (self.list.client_width() - label_width).max(0);
-		self.list
-			.send(LVM_SETCOLUMNWIDTH, VALUE_COLUMN, value_width as isize);
+		self.fit_value_column();
 	}
 
 	/// Shows the rows in place of the ones shown.
@@ -64,6 +61,15 @@ impl Table {
 			self.set_cell(position, LABEL_COLUMN, label);
 			self.set_cell(position, VALUE_COLUMN, value);
 		}
+		// More rows can bring a scroll bar, which narrows the inside of the list.
+		self.fit_value_column();
+	}
+
+	fn fit_value_column(self) {
+		let label_width = self.list.send(LVM_GETCOLUMNWIDTH, LABEL_COLUMN, 0) as i32;
+		let value_width = (self.list.client_width() - label_width).max(0);
+		self.list
+			.send(LVM_SETCOLUMNWIDTH, VALUE_COLUMN, value_width as isize);
 	}
 
 	fn set_cell(self, row: usize, column: usize, text: &str) {
