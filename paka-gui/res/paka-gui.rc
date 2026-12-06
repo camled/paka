@@ -4,6 +4,10 @@
 // table would win even over Polish.
 #pragma code_page(65001)
 
+// The icon of the program and of its archives; the lowest identifier makes it
+// the icon the Explorer shows for the program. Matches APPLICATION_ICON.
+1 ICON "paka.ico"
+
 // LANG_ENGLISH, SUBLANG_ENGLISH_US
 LANGUAGE 0x09, 0x01
 STRINGTABLE

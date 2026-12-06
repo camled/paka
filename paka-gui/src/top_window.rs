@@ -6,13 +6,16 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
 	CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, IDC_ARROW,
-	LoadCursorW, RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW,
+	LoadCursorW, LoadIconW, RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW,
 	SetWindowPos, ShowWindow, WM_NCDESTROY, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
 	WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
 use crate::controls::Scale;
+
+/// The icon in res/paka-gui.rc.
+const APPLICATION_ICON: PCWSTR = PCWSTR(1 as _);
 
 /// The state of a window, which gets the messages of the window.
 pub trait Handler {
@@ -39,6 +42,7 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			cbSize: size_of::<WNDCLASSEXW>() as u32,
 			lpfnWndProc: Some(window_procedure::<H>),
 			hInstance: instance,
+			hIcon: LoadIconW(Some(instance), APPLICATION_ICON)?,
 			hCursor: LoadCursorW(None, IDC_ARROW)?,
 			hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
 			lpszClassName: blueprint.class,
