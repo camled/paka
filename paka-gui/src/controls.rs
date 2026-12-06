@@ -39,7 +39,7 @@ pub struct Rectangle {
 
 /// A column of the list view.
 pub struct Column {
-	pub title: PCWSTR,
+	pub title: String,
 	/// Width at the design resolution.
 	pub width: i32,
 	pub is_right_aligned: bool,
@@ -247,6 +247,7 @@ impl Control {
 		list.send(LVM_SETEXTENDEDLISTVIEWSTYLE, 0, row_style);
 		let scale = Scale::of(parent);
 		for (position, column) in columns.iter().enumerate() {
+			let title = HSTRING::from(&column.title);
 			let description = LVCOLUMNW {
 				mask: LVCF_TEXT | LVCF_WIDTH | LVCF_FMT,
 				fmt: match column.is_right_aligned {
@@ -254,7 +255,7 @@ impl Control {
 					false => LVCFMT_LEFT,
 				},
 				cx: scale.pixels(column.width),
-				pszText: PWSTR(column.title.0.cast_mut()),
+				pszText: PWSTR(title.as_ptr().cast_mut()),
 				..Default::default()
 			};
 			let description = &raw const description;

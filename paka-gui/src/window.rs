@@ -35,11 +35,11 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::controls::{Control, Fonts, PROGRESS_RANGE, Rectangle, Scale};
 use crate::dialogs;
 use crate::job::{Job, WM_JOB_DONE, take_result};
-use crate::listing::{COLUMNS, Listing};
+use crate::listing::{Listing, columns};
+use crate::strings::Text;
 
 const CLASS_NAME: PCWSTR = w!("PakaMainWindow");
 const TITLE: PCWSTR = w!("Paka");
-const HINT: &str = "Drop files or folders on the window to pack them, or open an archive.";
 const REFRESH_TIMER: usize = 1;
 const REFRESH_INTERVAL_MILLISECONDS: u32 = 100;
 /// `DragQueryFileW` returns the number of dropped files for this index.
@@ -188,32 +188,36 @@ impl MainWindow {
 		let main_window = MainWindow {
 			window,
 			scale,
-			sources_label: Control::label(window, "Files and folders to pack:"),
+			sources_label: Control::label(window, &Text::SourcesLabel.load()),
 			sources_list: Control::list_box(window),
-			add_files: Control::button(window, "Add files…", ID_ADD_FILES),
-			add_folder: Control::button(window, "Add folder…", ID_ADD_FOLDER),
-			clear: Control::button(window, "Clear", ID_CLEAR),
-			level_label: Control::label(window, "Level:"),
+			add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
+			add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
+			clear: Control::button(window, &Text::Clear.load(), ID_CLEAR),
+			level_label: Control::label(window, &Text::Level.load()),
 			level: Control::edit(window, &DEFAULT_LEVEL.to_string(), ID_NONE),
-			threads_label: Control::label(window, "Threads:"),
+			threads_label: Control::label(window, &Text::Threads.load()),
 			threads: Control::edit(window, &default_threads().to_string(), ID_NONE),
-			pack: Control::button(window, "Pack…", ID_PACK),
-			open: Control::button(window, "Open archive…", ID_OPEN),
-			search_label: Control::label(window, "Search:"),
+			pack: Control::button(window, &Text::Pack.load(), ID_PACK),
+			open: Control::button(window, &Text::OpenArchive.load(), ID_OPEN),
+			search_label: Control::label(window, &Text::Search.load()),
 			search: Control::edit(window, "", ID_SEARCH),
-			caption: Control::label(window, "No archive is open"),
-			files: Control::virtual_list(window, ID_FILES, &COLUMNS),
-			extract_selected: Control::button(window, "Extract selected…", ID_EXTRACT_SELECTED),
-			extract_all: Control::button(window, "Extract all…", ID_EXTRACT_ALL),
+			caption: Control::label(window, &Text::NoArchiveOpen.load()),
+			files: Control::virtual_list(window, ID_FILES, &columns()),
+			extract_selected: Control::button(
+				window,
+				&Text::ExtractSelected.load(),
+				ID_EXTRACT_SELECTED,
+			),
+			extract_all: Control::button(window, &Text::ExtractAll.load(), ID_EXTRACT_ALL),
 			bar: Control::progress_bar(window),
-			cancel: Control::button(window, "Cancel", ID_CANCEL),
+			cancel: Control::button(window, &Text::Cancel.load(), ID_CANCEL),
 			report: Control::report(window),
 			sources: RefCell::default(),
 			listing: RefCell::default(),
 			job: RefCell::default(),
 		};
 		main_window.set_fonts(Fonts::new(scale));
-		main_window.report.set_text(HINT);
+		main_window.report.set_text(&Text::Hint.load());
 		main_window.set_busy(false);
 		main_window
 	}
@@ -330,11 +334,11 @@ impl MainWindow {
 	fn pack(&self) -> Handled {
 		let sources = self.sources.borrow().clone();
 		if sources.is_empty() {
-			return Err("Add the files or folders to pack first.".into());
+			return Err(Text::NothingToPack.load().into());
 		}
 		let options = PackOptions {
-			level: number(self.level, "The compression level")?,
-			threads: number(self.threads, "The number of threads")?,
+			level: number(self.level, Text::LevelNotNumber)?,
+			threads: number(self.threads, Text::ThreadsNotNumber)?,
 			blocks: BlockSizes::default(),
 		};
 		if let Some(archive) = dialogs::choose_archive_to_create(self.window)? {
@@ -374,7 +378,7 @@ impl MainWindow {
 		});
 		match chosen {
 			Some((archive, selection)) => self.extract(archive, selection),
-			None => Err("Open an archive first.".into()),
+			None => Err(Text::OpenArchiveFirst.load().into()),
 		}
 	}
 
@@ -390,12 +394,12 @@ impl MainWindow {
 				let selection = archive.select_all();
 				self.extract(archive, selection)
 			}
-			None => Err("Open an archive first.".into()),
+			None => Err(Text::OpenArchiveFirst.load().into()),
 		}
 	}
 
 	fn extract(&self, archive: Arc<Archive>, selection: Selection) -> Handled {
-		let threads = number(self.threads, "The number of threads")?;
+		let threads = number(self.threads, Text::ThreadsNotNumber)?;
 		if let Some(destination) = dialogs::choose_folder(self.window)? {
 			let options = ExtractOptions {
 				destination,
@@ -466,7 +470,7 @@ impl MainWindow {
 				self.report
 					.set_text(&lines(&outcome.summary, &outcome.failures));
 			}
-			Err(paka::Error::Cancelled) => self.report.set_text("Cancelled"),
+			Err(paka::Error::Cancelled) => self.report.set_text(&Text::Cancelled.load()),
 			Err(error) => {
 				self.report.set_text(&error.to_string());
 				return Err(error.into());
@@ -664,9 +668,9 @@ impl Frame {
 }
 
 /// The number typed into an edit box.
-fn number<T: std::str::FromStr>(edit: Control, name: &str) -> Result<T, Box<dyn Error>> {
+fn number<T: std::str::FromStr>(edit: Control, not_number: Text) -> Result<T, Box<dyn Error>> {
 	let parsed = edit.text().trim().parse();
-	parsed.map_err(|_| format!("{name} must be a number.").into())
+	parsed.map_err(|_| not_number.load().into())
 }
 
 /// The text of the report box: the rows, then what was skipped.

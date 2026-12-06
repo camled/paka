@@ -6,6 +6,7 @@ mod controls;
 mod dialogs;
 mod job;
 mod listing;
+mod strings;
 mod window;
 
 use paka::Priority;

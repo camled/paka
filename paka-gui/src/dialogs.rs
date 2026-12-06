@@ -12,18 +12,14 @@ use windows::Win32::UI::Shell::{
 	FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog,
 	IShellItem, SIGDN_FILESYSPATH,
 };
-use windows::core::{Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
-const ARCHIVES: [COMDLG_FILTERSPEC; 1] = [COMDLG_FILTERSPEC {
-	pszName: w!("Paka archives"),
-	pszSpec: w!("*.paka"),
-}];
+use crate::strings::Text;
 
 /// Asks for an existing archive; `None` if the user changed their mind.
 pub fn choose_archive_to_open(owner: HWND) -> Result<Option<PathBuf>> {
 	let dialog = open_dialog(FOS_FORCEFILESYSTEM)?;
-	// SAFETY: the filter array is static and well formed.
-	unsafe { dialog.SetFileTypes(&ARCHIVES)? };
+	set_archive_type(&dialog)?;
 	chosen_path(&dialog, owner)
 }
 
@@ -37,10 +33,10 @@ pub fn choose_archive_to_create(owner: HWND) -> Result<Option<PathBuf>> {
 		// No overwrite prompt: an existing archive is never replaced, so the
 		// question would promise something that will not happen.
 		dialog.SetOptions((dialog.GetOptions()? | FOS_FORCEFILESYSTEM) & !FOS_OVERWRITEPROMPT)?;
-		dialog.SetFileTypes(&ARCHIVES)?;
 		dialog.SetDefaultExtension(w!("paka"))?;
 		dialog
 	};
+	set_archive_type(&dialog)?;
 	chosen_path(&dialog, owner)
 }
 
@@ -63,6 +59,17 @@ pub fn choose_files(owner: HWND) -> Result<Vec<PathBuf>> {
 			.map(|position| path(&items.GetItemAt(position)?))
 			.collect()
 	}
+}
+
+/// Lets the dialog show only archives.
+fn set_archive_type(dialog: &IFileDialog) -> Result<()> {
+	let name = HSTRING::from(Text::ArchiveFilter.load());
+	let types = [COMDLG_FILTERSPEC {
+		pszName: PCWSTR(name.as_ptr()),
+		pszSpec: w!("*.paka"),
+	}];
+	// SAFETY: the dialog copies the filter, whose strings outlive the call.
+	unsafe { dialog.SetFileTypes(&types) }
 }
 
 fn open_dialog(options: FILEOPENDIALOGOPTIONS) -> Result<IFileOpenDialog> {

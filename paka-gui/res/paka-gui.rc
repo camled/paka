@@ -1,0 +1,64 @@
+// The texts of the window. The identifiers match `Text` in src/strings.rs.
+// English is language-neutral, so the loader falls back to it for every user
+// interface language that has no table of its own.
+#pragma code_page(65001)
+
+// LANG_NEUTRAL, SUBLANG_NEUTRAL
+LANGUAGE 0x00, 0x00
+STRINGTABLE
+BEGIN
+	1, "Files and folders to pack:"
+	2, "Add files…"
+	3, "Add folder…"
+	4, "Clear"
+	5, "Level:"
+	6, "Threads:"
+	7, "Pack…"
+	8, "Open archive…"
+	9, "Search:"
+	10, "No archive is open"
+	11, "Extract selected…"
+	12, "Extract all…"
+	13, "Cancel"
+	14, "Drop files or folders on the window to pack them, or open an archive."
+	15, "Add the files or folders to pack first."
+	16, "Open an archive first."
+	17, "The compression level must be a number."
+	18, "The number of threads must be a number."
+	19, "Cancelled"
+	20, "Path"
+	21, "Size"
+	22, "Modified"
+	23, "%1 of %2 files"
+	24, "Paka archives"
+END
+
+// LANG_POLISH, SUBLANG_POLISH_POLAND
+LANGUAGE 0x15, 0x01
+STRINGTABLE
+BEGIN
+	1, "Pliki i foldery do spakowania:"
+	2, "Dodaj pliki…"
+	3, "Dodaj folder…"
+	4, "Wyczyść"
+	5, "Poziom:"
+	6, "Wątki:"
+	7, "Spakuj…"
+	8, "Otwórz archiwum…"
+	9, "Szukaj:"
+	10, "Nie otwarto archiwum"
+	11, "Wypakuj zaznaczone…"
+	12, "Wypakuj wszystko…"
+	13, "Anuluj"
+	14, "Upuść pliki lub foldery na okno, aby je spakować, albo otwórz archiwum."
+	15, "Najpierw dodaj pliki lub foldery do spakowania."
+	16, "Najpierw otwórz archiwum."
+	17, "Poziom kompresji musi być liczbą."
+	18, "Liczba wątków musi być liczbą."
+	19, "Anulowano"
+	20, "Ścieżka"
+	21, "Rozmiar"
+	22, "Zmodyfikowano"
+	23, "%1 z %2 plików"
+	24, "Archiwa Paki"
+END

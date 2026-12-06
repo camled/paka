@@ -3,29 +3,30 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use paka::{Archive, Error, report};
-use windows::core::w;
-
 use crate::controls::Column;
+use crate::strings::Text;
+use paka::{Archive, Error, report};
 
 /// The columns of the list, in display order.
-pub const COLUMNS: [Column; 3] = [
-	Column {
-		title: w!("Path"),
-		width: 520,
-		is_right_aligned: false,
-	},
-	Column {
-		title: w!("Size"),
-		width: 90,
-		is_right_aligned: true,
-	},
-	Column {
-		title: w!("Modified"),
-		width: 140,
-		is_right_aligned: false,
-	},
-];
+pub fn columns() -> [Column; 3] {
+	[
+		Column {
+			title: Text::PathColumn.load(),
+			width: 520,
+			is_right_aligned: false,
+		},
+		Column {
+			title: Text::SizeColumn.load(),
+			width: 90,
+			is_right_aligned: true,
+		},
+		Column {
+			title: Text::ModifiedColumn.load(),
+			width: 140,
+			is_right_aligned: false,
+		},
+	]
+}
 
 const PATH_COLUMN: usize = 0;
 const SIZE_COLUMN: usize = 1;
@@ -78,10 +79,8 @@ impl Listing {
 
 	/// What the window says about the list.
 	pub fn caption(&self) -> String {
-		format!(
-			"{} of {} files",
-			report::count(self.rows.len() as u64),
-			report::count(u64::from(self.archive.file_count()))
-		)
+		let shown = report::count(self.rows.len() as u64);
+		let all = report::count(u64::from(self.archive.file_count()));
+		Text::ShownFiles.format(&[&shown, &all])
 	}
 }
