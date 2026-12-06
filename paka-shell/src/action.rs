@@ -3,9 +3,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use paka_naming::is_archive;
+
 use crate::module::Text;
 
-const ARCHIVE_EXTENSION: &str = "paka";
 /// Stands for the name of each archive in the menu, as in 7-Zip.
 const EVERY_ARCHIVE: &str = "*";
 
@@ -89,10 +90,7 @@ fn extraction_folder_name(archives: &[PathBuf]) -> OsString {
 }
 
 fn are_archives(items: &[PathBuf]) -> bool {
-	items.iter().all(|item| {
-		item.extension()
-			.is_some_and(|extension| extension.eq_ignore_ascii_case(ARCHIVE_EXTENSION))
-	})
+	items.iter().all(|item| is_archive(item))
 }
 
 #[cfg(test)]

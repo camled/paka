@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["paka", "paka-gui", "paka-shell"]
+members = ["paka", "paka-gui", "paka-naming", "paka-shell"]
 
 [profile.release]
 opt-level = 3

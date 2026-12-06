@@ -8,6 +8,7 @@ description = "The Paka menus of the Windows Explorer"
 crate-type = ["cdylib"]
 
 [dependencies]
+paka-naming = { path = "../paka-naming" }
 windows = { version = "0.101.0", features = [
 	"Win32_Foundation",
 	"Win32_Graphics_Gdi",

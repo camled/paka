@@ -1,0 +1,5 @@
+[package]
+name = "paka-naming"
+version = "0.1.0"
+edition = "2024"
+description = "The names Paka gives new archives, shared by its window and its Explorer menus"

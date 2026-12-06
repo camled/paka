@@ -190,14 +190,20 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "paka",
+ "paka-naming",
  "windows",
 ]
+
+[[package]]
+name = "paka-naming"
+version = "0.1.0"
 
 [[package]]
 name = "paka-shell"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "paka-naming",
  "windows",
  "windows-core",
 ]

@@ -1,42 +1,18 @@
 //! The names the windows suggest for new archives and for extraction folders.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::strings::Text;
+use paka_naming::{archive_file_name, archive_name};
 
-const EXTENSION: &str = ".paka";
+use crate::strings::Text;
 
 /// The archive suggested for packing the sources into `folder`, with a general
 /// name when the sources give none.
 pub fn archive_suggestion(folder: &Path, sources: &[PathBuf]) -> PathBuf {
-	suggested_archive(folder, sources, Path::is_dir).unwrap_or_else(|| {
-		let name = OsString::from(Text::DefaultArchiveName.load());
-		folder.join(archive_file_name(&name))
-	})
-}
-
-/// The archive suggested for packing the sources into `folder`: named after the
-/// only source (a file without its extension), or after the folder the sources
-/// are in. `None` when that is the root of a drive, which has no name.
-fn suggested_archive(
-	folder: &Path,
-	sources: &[PathBuf],
-	is_directory: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-	let name = match sources {
-		[source] if is_directory(source) => source.file_name(),
-		[source] => source.file_stem(),
-		_ => sources.first()?.parent()?.file_name(),
-	}?;
-	Some(folder.join(archive_file_name(name)))
-}
-
-/// `name` with the extension of archives.
-fn archive_file_name(name: &OsStr) -> OsString {
-	let mut file_name = name.to_owned();
-	file_name.push(EXTENSION);
-	file_name
+	let name = archive_name(sources, Path::is_dir)
+		.unwrap_or_else(|| archive_file_name(&OsString::from(Text::DefaultArchiveName.load())));
+	folder.join(name)
 }
 
 /// The folder suggested for extracting archives: the [`named_destination`] in
@@ -86,37 +62,6 @@ mod tests {
 
 	fn paths(paths: &[&str]) -> Vec<PathBuf> {
 		paths.iter().map(PathBuf::from).collect()
-	}
-
-	#[test]
-	fn a_single_file_names_the_archive_without_its_extension() {
-		let archive =
-			suggested_archive(Path::new(r"D:\out"), &paths(&[r"C:\a\report.docx"]), |_| {
-				false
-			});
-		assert_eq!(archive, Some(PathBuf::from(r"D:\out\report.paka")));
-	}
-
-	#[test]
-	fn a_single_folder_names_the_archive_with_the_whole_name() {
-		let archive = suggested_archive(Path::new(r"D:\out"), &paths(&[r"C:\a\v1.2"]), |_| true);
-		assert_eq!(archive, Some(PathBuf::from(r"D:\out\v1.2.paka")));
-	}
-
-	#[test]
-	fn several_sources_name_the_archive_after_their_folder() {
-		let sources = paths(&[r"C:\photos\a.jpg", r"C:\photos\b.jpg"]);
-		let archive = suggested_archive(Path::new(r"C:\photos"), &sources, |_| false);
-		assert_eq!(archive, Some(PathBuf::from(r"C:\photos\photos.paka")));
-	}
-
-	#[test]
-	fn several_sources_at_the_root_of_a_drive_have_no_suggested_name() {
-		let sources = paths(&[r"C:\a.txt", r"C:\b.txt"]);
-		assert_eq!(
-			suggested_archive(Path::new(r"C:\"), &sources, |_| false),
-			None
-		);
 	}
 
 	#[test]
