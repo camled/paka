@@ -15,6 +15,8 @@ BEGIN
 	3, "Extract files..."
 	4, "Extract here"
 	5, "Extract to %1\\"
+	6, "Add to ""%1"""
+	7, "Archive"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -26,4 +28,6 @@ BEGIN
 	3, "Wypakuj pliki..."
 	4, "Wypakuj tutaj"
 	5, "Wypakuj do %1\\"
+	6, "Dodaj do ""%1"""
+	7, "Archiwum"
 END

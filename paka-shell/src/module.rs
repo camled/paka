@@ -30,6 +30,10 @@ pub enum Text {
 	ExtractHere = 4,
 	/// "%1" stands for the name of the folder.
 	ExtractIntoFolders = 5,
+	/// "%1" stands for the file name of the archive.
+	AddTo = 6,
+	/// The name of an archive whose sources give it none.
+	DefaultArchiveName = 7,
 }
 
 /// Remembers the handle of this library; called when it is loaded.

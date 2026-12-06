@@ -1,9 +1,10 @@
 //! What the Paka menu offers for the items the user selected or dragged.
 
 use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use paka_naming::is_archive;
+use paka_naming::{archive_file_name, archive_name, is_archive};
 
 use crate::module::Text;
 
@@ -15,6 +16,8 @@ const EVERY_ARCHIVE: &str = "*";
 pub enum Action {
 	/// Pack the items into an archive suggested in the folder.
 	Add { folder: PathBuf },
+	/// Pack the items into the archive at once.
+	AddTo { archive: PathBuf },
 	/// Extract the archives into a folder the user chooses.
 	Extract,
 	/// Extract the archives straight into the folder at once.
@@ -26,32 +29,35 @@ pub enum Action {
 impl Action {
 	/// For the menu of the items the user selected: extracting when all of
 	/// them are archives, packing next to them otherwise.
-	pub fn for_selection(items: &[PathBuf]) -> Vec<Self> {
+	pub fn for_selection(items: &[PathBuf], is_directory: impl Fn(&Path) -> bool) -> Vec<Self> {
 		let Some(folder) = items.first().and_then(|first| first.parent()) else {
 			return Vec::new();
 		};
 		match are_archives(items) {
 			true => vec![Action::Extract],
-			false => vec![Action::Add {
-				folder: folder.to_owned(),
-			}],
+			false => packing(folder, items, is_directory),
 		}
 	}
 
 	/// For the menu of the items the user dragged with the right mouse button
 	/// into `folder`: extracting there when all of them are archives, packing
 	/// there otherwise.
-	pub fn for_drop(items: &[PathBuf], folder: &Path) -> Vec<Self> {
-		let folder = folder.to_owned();
+	pub fn for_drop(
+		items: &[PathBuf],
+		folder: &Path,
+		is_directory: impl Fn(&Path) -> bool,
+	) -> Vec<Self> {
 		match (items.is_empty(), are_archives(items)) {
 			(true, _) => Vec::new(),
 			(false, true) => vec![
 				Action::ExtractHere {
-					folder: folder.clone(),
+					folder: folder.to_owned(),
 				},
-				Action::ExtractIntoFolders { folder },
+				Action::ExtractIntoFolders {
+					folder: folder.to_owned(),
+				},
 			],
-			(false, false) => vec![Action::Add { folder }],
+			(false, false) => packing(folder, items, is_directory),
 		}
 	}
 
@@ -59,6 +65,9 @@ impl Action {
 	pub fn label(&self, items: &[PathBuf]) -> Vec<u16> {
 		match self {
 			Action::Add { .. } => Text::Add.load(),
+			Action::AddTo { archive } => {
+				Text::AddTo.format(archive.file_name().unwrap_or_default())
+			}
 			Action::Extract => Text::Extract.load(),
 			Action::ExtractHere { .. } => Text::ExtractHere.load(),
 			Action::ExtractIntoFolders { .. } => {
@@ -71,6 +80,7 @@ impl Action {
 	pub fn arguments(&self) -> Vec<OsString> {
 		match self {
 			Action::Add { folder } => vec!["add".into(), folder.into()],
+			Action::AddTo { archive } => vec!["add-to".into(), archive.into()],
 			Action::Extract => vec!["extract".into()],
 			Action::ExtractHere { folder } => vec!["extract-here".into(), folder.into()],
 			Action::ExtractIntoFolders { folder } => {
@@ -78,6 +88,25 @@ impl Action {
 			}
 		}
 	}
+}
+
+/// Packing the items into `folder`: in the window, or at once into the archive
+/// the window would suggest.
+fn packing(folder: &Path, items: &[PathBuf], is_directory: impl Fn(&Path) -> bool) -> Vec<Action> {
+	let name = archive_name(items, is_directory).unwrap_or_else(default_archive_name);
+	vec![
+		Action::Add {
+			folder: folder.to_owned(),
+		},
+		Action::AddTo {
+			archive: folder.join(name),
+		},
+	]
+}
+
+/// The file name of an archive whose sources give it no name.
+fn default_archive_name() -> OsString {
+	archive_file_name(&OsString::from_wide(&Text::DefaultArchiveName.load()))
 }
 
 /// The name of the folder an archive is extracted into, as the menu shows it:
@@ -101,33 +130,48 @@ mod tests {
 		paths.iter().map(PathBuf::from).collect()
 	}
 
-	#[test]
-	fn selected_archives_are_extracted() {
-		let items = paths(&[r"C:\a.paka", r"C:\b.PAKA"]);
-		assert_eq!(Action::for_selection(&items), [Action::Extract]);
+	/// Packing into `folder` in the window or at once into `archive`.
+	fn packing_into(folder: &str, archive: &str) -> [Action; 2] {
+		[
+			Action::Add {
+				folder: PathBuf::from(folder),
+			},
+			Action::AddTo {
+				archive: PathBuf::from(archive),
+			},
+		]
 	}
 
 	#[test]
-	fn selected_files_are_packed_next_to_them() {
+	fn selected_archives_are_extracted() {
+		let items = paths(&[r"C:\a.paka", r"C:\b.PAKA"]);
+		assert_eq!(Action::for_selection(&items, |_| false), [Action::Extract]);
+	}
+
+	#[test]
+	fn selected_files_are_packed_next_to_them_into_an_archive_named_after_their_folder() {
 		let items = paths(&[r"C:\photos\a.jpg", r"C:\photos\b"]);
-		let expected = Action::Add {
-			folder: PathBuf::from(r"C:\photos"),
-		};
-		assert_eq!(Action::for_selection(&items), [expected]);
+		let expected = packing_into(r"C:\photos", r"C:\photos\photos.paka");
+		assert_eq!(Action::for_selection(&items, |_| false), expected);
+	}
+
+	#[test]
+	fn a_selected_folder_is_packed_into_an_archive_named_after_it() {
+		let items = paths(&[r"C:\x\v1.2"]);
+		let expected = packing_into(r"C:\x", r"C:\x\v1.2.paka");
+		assert_eq!(Action::for_selection(&items, |_| true), expected);
 	}
 
 	#[test]
 	fn archives_selected_with_other_files_are_packed() {
 		let items = paths(&[r"C:\x\a.paka", r"C:\x\b.txt"]);
-		let expected = Action::Add {
-			folder: PathBuf::from(r"C:\x"),
-		};
-		assert_eq!(Action::for_selection(&items), [expected]);
+		let expected = packing_into(r"C:\x", r"C:\x\x.paka");
+		assert_eq!(Action::for_selection(&items, |_| false), expected);
 	}
 
 	#[test]
 	fn nothing_selected_offers_nothing() {
-		assert_eq!(Action::for_selection(&[]), []);
+		assert_eq!(Action::for_selection(&[], |_| false), []);
 	}
 
 	#[test]
@@ -140,7 +184,10 @@ mod tests {
 			},
 			Action::ExtractIntoFolders { folder },
 		];
-		assert_eq!(Action::for_drop(&items, Path::new(r"D:\target")), expected);
+		assert_eq!(
+			Action::for_drop(&items, Path::new(r"D:\target"), |_| false),
+			expected
+		);
 	}
 
 	#[test]
@@ -158,12 +205,10 @@ mod tests {
 	#[test]
 	fn dropped_files_are_packed_where_they_were_dropped() {
 		let items = paths(&[r"C:\a.txt"]);
-		let expected = Action::Add {
-			folder: PathBuf::from(r"D:\target"),
-		};
+		let expected = packing_into(r"D:\target", r"D:\target\a.paka");
 		assert_eq!(
-			Action::for_drop(&items, Path::new(r"D:\target")),
-			[expected]
+			Action::for_drop(&items, Path::new(r"D:\target"), |_| false),
+			expected
 		);
 	}
 }

@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -85,10 +85,10 @@ impl IShellExtInit_Impl for PakaMenu_Impl {
 	) -> Result<()> {
 		let items = dropped_items(data.ok()?)?;
 		let actions = match self.gesture {
-			Gesture::Selection => Action::for_selection(&items),
+			Gesture::Selection => Action::for_selection(&items, Path::is_dir),
 			// SAFETY: the Explorer passes the folder the items were dropped in.
 			Gesture::Drop => unsafe { folder_path(folder) }
-				.map(|folder| Action::for_drop(&items, &folder))
+				.map(|folder| Action::for_drop(&items, &folder, Path::is_dir))
 				.unwrap_or_default(),
 		};
 		let choice = (!actions.is_empty()).then_some(Choice { actions, items });
