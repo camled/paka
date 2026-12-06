@@ -1,10 +1,11 @@
 // The texts of the window. The identifiers match `Text` in src/strings.rs.
-// English is language-neutral, so the loader falls back to it for every user
-// interface language that has no table of its own.
+// For a user interface language without a table of its own the loader takes
+// the table with the lowest language identifier: English. A language-neutral
+// table would win even over Polish.
 #pragma code_page(65001)
 
-// LANG_NEUTRAL, SUBLANG_NEUTRAL
-LANGUAGE 0x00, 0x00
+// LANG_ENGLISH, SUBLANG_ENGLISH_US
+LANGUAGE 0x09, 0x01
 STRINGTABLE
 BEGIN
 	1, "Files and folders to pack:"
@@ -31,6 +32,13 @@ BEGIN
 	22, "Modified"
 	23, "%1 of %2 files"
 	24, "Paka archives"
+	25, "Add to archive"
+	26, "Extract"
+	27, "Archive:"
+	28, "Extract to:"
+	29, "OK"
+	30, "Archive"
+	31, "The command line is not understood."
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -61,4 +69,11 @@ BEGIN
 	22, "Zmodyfikowano"
 	23, "%1 z %2 plików"
 	24, "Archiwa Paki"
+	25, "Dodaj do archiwum"
+	26, "Wypakuj"
+	27, "Archiwum:"
+	28, "Wypakuj do:"
+	29, "OK"
+	30, "Archiwum"
+	31, "Nie rozpoznano wiersza poleceń."
 END
