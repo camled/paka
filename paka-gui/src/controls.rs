@@ -14,9 +14,9 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-	BS_PUSHBUTTON, CreateWindowExW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY,
-	GetWindowTextLengthW, GetWindowTextW, HMENU, LBS_NOINTEGRALHEIGHT, MoveWindow, SendMessageW,
-	SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER, WS_CHILD,
+	BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
+	ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU, LBS_NOINTEGRALHEIGHT, MoveWindow,
+	SendMessageW, SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER, WS_CHILD,
 	WS_EX_CLIENTEDGE, WS_HSCROLL, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
@@ -164,6 +164,20 @@ impl Control {
 				class: w!("BUTTON"),
 				text,
 				style: WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
+				ex_style: WINDOW_EX_STYLE::default(),
+				id,
+			},
+		)
+	}
+
+	/// The button that Enter presses.
+	pub fn default_button(parent: HWND, text: &str, id: u16) -> Self {
+		Self::create(
+			parent,
+			&Recipe {
+				class: w!("BUTTON"),
+				text,
+				style: WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
 				ex_style: WINDOW_EX_STYLE::default(),
 				id,
 			},

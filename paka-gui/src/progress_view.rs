@@ -74,6 +74,10 @@ impl ProgressView {
 		};
 	}
 
+	pub fn is_running(&self) -> bool {
+		self.job.borrow().is_some()
+	}
+
 	/// Asks the running task to stop.
 	pub fn cancel(&self) {
 		if let Some(job) = self.job.borrow().as_ref() {

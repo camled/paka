@@ -1,0 +1,143 @@
+//! What the command line asks the program to do. Besides a bare archive, which
+//! the file type association passes, the commands come from the menus of the
+//! Explorer (paka-shell). The paths the user selected there come in a list file,
+//! because thousands of them would not fit on a command line.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+
+/// The separator of the paths in a list file: a character no path can contain.
+const LIST_SEPARATOR: u16 = b'\n' as u16;
+
+/// What the program was started for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Launch {
+	/// `paka-gui`: the main window.
+	Window,
+	/// `paka-gui <archive>`: the main window with the archive open.
+	Archive(PathBuf),
+	/// `paka-gui add <folder> <list>`: the window that packs the listed paths,
+	/// suggesting an archive in the folder.
+	Add { folder: PathBuf, list: PathBuf },
+	/// `paka-gui extract <list>`: the window that extracts the listed archives.
+	Extract { list: PathBuf },
+	/// `paka-gui extract-here <folder> <list>`: extracting the listed archives
+	/// into the folder at once.
+	ExtractHere { folder: PathBuf, list: PathBuf },
+}
+
+/// Reads the arguments that follow the name of the program.
+pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Launch> {
+	let mut arguments = arguments.into_iter().map(PathBuf::from);
+	let Some(command) = arguments.next() else {
+		return Some(Launch::Window);
+	};
+	let name = command.to_string_lossy().into_owned();
+	let launch = match name.as_str() {
+		"add" => Launch::Add {
+			folder: arguments.next()?,
+			list: arguments.next()?,
+		},
+		"extract" => Launch::Extract {
+			list: arguments.next()?,
+		},
+		"extract-here" => Launch::ExtractHere {
+			folder: arguments.next()?,
+			list: arguments.next()?,
+		},
+		_ => Launch::Archive(command),
+	};
+	arguments.next().is_none().then_some(launch)
+}
+
+/// The paths in a list file, which is deleted: UTF-16 in the byte order of the
+/// processor, separated by [`LIST_SEPARATOR`].
+pub fn take_list(list: &Path) -> io::Result<Vec<PathBuf>> {
+	let bytes = fs::read(list)?;
+	fs::remove_file(list)?;
+	let units: Vec<u16> = bytes
+		.as_chunks::<2>()
+		.0
+		.iter()
+		.map(|&pair| u16::from_ne_bytes(pair))
+		.collect();
+	let paths = units
+		.split(|&unit| unit == LIST_SEPARATOR)
+		.filter(|path| !path.is_empty())
+		.map(|path| PathBuf::from(OsString::from_wide(path)))
+		.collect();
+	Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+	use std::os::windows::ffi::OsStrExt;
+	use std::process;
+
+	use super::*;
+
+	fn launch(arguments: &[&str]) -> Option<Launch> {
+		parse(arguments.iter().map(OsString::from))
+	}
+
+	#[test]
+	fn no_arguments_open_the_main_window() {
+		assert_eq!(launch(&[]), Some(Launch::Window));
+	}
+
+	#[test]
+	fn a_path_opens_the_archive() {
+		let expected = Launch::Archive(PathBuf::from(r"C:\a.paka"));
+		assert_eq!(launch(&[r"C:\a.paka"]), Some(expected));
+	}
+
+	#[test]
+	fn add_takes_the_folder_and_the_list() {
+		let expected = Launch::Add {
+			folder: PathBuf::from(r"C:\out"),
+			list: PathBuf::from(r"C:\list"),
+		};
+		assert_eq!(launch(&["add", r"C:\out", r"C:\list"]), Some(expected));
+	}
+
+	#[test]
+	fn extract_here_takes_the_folder_and_the_list() {
+		let expected = Launch::ExtractHere {
+			folder: PathBuf::from(r"C:\out"),
+			list: PathBuf::from(r"C:\list"),
+		};
+		assert_eq!(
+			launch(&["extract-here", r"C:\out", r"C:\list"]),
+			Some(expected)
+		);
+	}
+
+	#[test]
+	fn a_command_without_its_arguments_is_rejected() {
+		assert_eq!(launch(&["add", r"C:\out"]), None);
+	}
+
+	#[test]
+	fn extra_arguments_are_rejected() {
+		assert_eq!(launch(&["extract", r"C:\list", "more"]), None);
+	}
+
+	#[test]
+	fn a_list_file_gives_its_paths_and_is_deleted() {
+		let list = std::env::temp_dir().join(format!("paka-list-test-{}", process::id()));
+		let text: Vec<u16> = OsString::from("C:\\zdjęcia\nD:\\a b.txt\n")
+			.encode_wide()
+			.collect();
+		let bytes: Vec<u8> = text.iter().flat_map(|unit| unit.to_ne_bytes()).collect();
+		fs::write(&list, bytes).unwrap();
+		let paths = take_list(&list).unwrap();
+		assert_eq!(
+			paths,
+			[PathBuf::from("C:\\zdjęcia"), PathBuf::from("D:\\a b.txt")]
+		);
+		assert!(!list.exists());
+	}
+}

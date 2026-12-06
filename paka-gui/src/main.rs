@@ -2,17 +2,29 @@
 
 #![windows_subsystem = "windows"]
 
+mod add_window;
 mod controls;
 mod dialogs;
+mod extract_window;
+mod fields;
 mod job;
+mod launch;
 mod layout;
 mod listing;
+mod naming;
 mod progress_view;
 mod strings;
+mod task_window;
 mod top_window;
 mod window;
 
+use std::env;
+use std::error::Error;
+
+use launch::{Launch, take_list};
 use paka::Priority;
+use strings::Text;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Controls::{
 	ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
@@ -22,26 +34,15 @@ use windows::Win32::UI::HiDpi::{
 	DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-	DispatchMessageW, GetMessageW, IsDialogMessageW, MB_ICONERROR, MSG, MessageBoxW,
-	TranslateMessage,
+	DispatchMessageW, GetMessageW, IsDialogMessageW, MSG, TranslateMessage,
 };
-use windows::core::{HSTRING, Result, w};
 
 fn main() {
-	if let Err(error) = Priority::default().apply() {
-		show_error(&error.to_string());
-	} else if let Err(error) = run() {
-		show_error(&error.message());
-	}
+	dialogs::show_failure(HWND::default(), run());
 }
 
-fn show_error(message: &str) {
-	let text = HSTRING::from(message);
-	// SAFETY: the strings are NUL-terminated and outlive the call.
-	unsafe { MessageBoxW(None, &text, w!("Paka"), MB_ICONERROR) };
-}
-
-fn run() -> Result<()> {
+fn run() -> Result<(), Box<dyn Error>> {
+	Priority::default().apply()?;
 	let controls = INITCOMMONCONTROLSEX {
 		dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
 		dwICC: ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
@@ -54,7 +55,7 @@ fn run() -> Result<()> {
 		CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
 		let _registered = InitCommonControlsEx(&controls);
 	}
-	let window = window::open()?;
+	let window = open_window()?;
 	let mut message = MSG::default();
 	// SAFETY: the message structure is a live variable; the loop ends when the
 	// window posts the quit message, or on an error (a negative result).
@@ -68,4 +69,20 @@ fn run() -> Result<()> {
 		}
 	}
 	Ok(())
+}
+
+/// Opens the window the command line asks for.
+fn open_window() -> Result<HWND, Box<dyn Error>> {
+	let launch =
+		launch::parse(env::args_os().skip(1)).ok_or_else(|| Text::BadCommandLine.load())?;
+	let window = match launch {
+		Launch::Window => window::open()?,
+		Launch::Archive(archive) => window::open_with_archive(&archive)?,
+		Launch::Add { folder, list } => add_window::open(&folder, take_list(&list)?)?,
+		Launch::Extract { list } => extract_window::open(take_list(&list)?)?,
+		Launch::ExtractHere { folder, list } => {
+			extract_window::extract_here(&folder, take_list(&list)?)?
+		}
+	};
+	Ok(window)
 }

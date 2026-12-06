@@ -37,6 +37,13 @@ pub enum Text {
 	/// `%1` is the number of files shown, `%2` of all the files.
 	ShownFiles = 23,
 	ArchiveFilter = 24,
+	AddTitle = 25,
+	ExtractTitle = 26,
+	ArchiveLabel = 27,
+	DestinationLabel = 28,
+	Ok = 29,
+	DefaultArchiveName = 30,
+	BadCommandLine = 31,
 }
 
 impl Text {

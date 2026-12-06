@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -11,7 +11,7 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
 	FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
 	FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog,
-	IShellItem, SIGDN_FILESYSPATH,
+	IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -40,8 +40,9 @@ pub fn choose_archive_to_open(owner: HWND) -> Result<Option<PathBuf>> {
 	chosen_path(&dialog, owner)
 }
 
-/// Asks where to write a new archive; `None` if the user changed their mind.
-pub fn choose_archive_to_create(owner: HWND) -> Result<Option<PathBuf>> {
+/// Asks where to write a new archive, starting from the suggested one; `None` if
+/// the user changed their mind.
+pub fn choose_archive_to_create(owner: HWND, suggested: &Path) -> Result<Option<PathBuf>> {
 	// SAFETY: plain COM calls on an object this function owns; the strings are
 	// static and NUL-terminated.
 	let dialog: IFileSaveDialog = unsafe {
@@ -54,6 +55,15 @@ pub fn choose_archive_to_create(owner: HWND) -> Result<Option<PathBuf>> {
 		dialog
 	};
 	set_archive_type(&dialog)?;
+	start_at(&dialog, suggested)?;
+	chosen_path(&dialog, owner)
+}
+
+/// Asks for the folder to extract to, starting from the suggested one; `None` if
+/// the user changed their mind.
+pub fn choose_destination(owner: HWND, suggested: &Path) -> Result<Option<PathBuf>> {
+	let dialog = open_dialog(FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS)?;
+	start_at(&dialog, suggested)?;
 	chosen_path(&dialog, owner)
 }
 
@@ -87,6 +97,23 @@ fn set_archive_type(dialog: &IFileDialog) -> Result<()> {
 	}];
 	// SAFETY: the dialog copies the filter, whose strings outlive the call.
 	unsafe { dialog.SetFileTypes(&types) }
+}
+
+/// Shows the folder of the path, when it exists, with the name of the path typed in.
+fn start_at(dialog: &IFileDialog, path: &Path) -> Result<()> {
+	let folder = path.parent().map(HSTRING::from);
+	// SAFETY: plain COM calls; the strings are NUL-terminated and outlive the calls.
+	unsafe {
+		let folder: Option<IShellItem> =
+			folder.and_then(|folder| SHCreateItemFromParsingName(&folder, None).ok());
+		if let Some(folder) = folder {
+			dialog.SetFolder(&folder)?;
+		}
+		if let Some(name) = path.file_name() {
+			dialog.SetFileName(&HSTRING::from(name))?;
+		}
+	}
+	Ok(())
 }
 
 fn open_dialog(options: FILEOPENDIALOGOPTIONS) -> Result<IFileOpenDialog> {

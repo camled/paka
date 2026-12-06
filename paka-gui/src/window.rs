@@ -1,7 +1,6 @@
 //! The main window: what to pack, the open archive, and the running operation.
 
 use std::cell::RefCell;
-use std::error::Error;
 use std::ffi::OsString;
 use std::iter;
 use std::os::windows::ffi::OsStringExt;
@@ -27,9 +26,11 @@ use windows::core::{HSTRING, w};
 
 use crate::controls::{Control, Fonts, Rectangle, Scale};
 use crate::dialogs::{self, Handled};
+use crate::fields::{NumberField, SHORT_LABEL_WIDTH};
 use crate::job::{WM_JOB_DONE, take_result};
 use crate::layout::{BUTTON_WIDTH, Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT};
 use crate::listing::{Listing, columns};
+use crate::naming;
 use crate::progress_view::ProgressView;
 use crate::strings::Text;
 use crate::top_window::{self, Blueprint, Handler};
@@ -51,27 +52,39 @@ const ID_FILES: u16 = 106;
 const ID_EXTRACT_SELECTED: u16 = 107;
 const ID_EXTRACT_ALL: u16 = 108;
 const ID_CANCEL: u16 = 109;
-const ID_NONE: u16 = 0;
 
 // Sizes at the design resolution.
 const INITIAL_WIDTH: i32 = 900;
 const INITIAL_HEIGHT: i32 = 780;
 const MINIMUM_WIDTH: i32 = 640;
 const MINIMUM_HEIGHT: i32 = 600;
-const NUMBER_WIDTH: i32 = 50;
-const SHORT_LABEL_WIDTH: i32 = 56;
 const SEARCH_WIDTH: i32 = 220;
 const REPORT_HEIGHT: i32 = 180;
 
 /// Creates and shows the main window.
 pub fn open() -> windows::core::Result<HWND> {
+	open_main(|_| {})
+}
+
+/// Creates and shows the main window with an archive open.
+pub fn open_with_archive(archive: &Path) -> windows::core::Result<HWND> {
+	open_main(|main_window| {
+		dialogs::show_failure(main_window.window, main_window.show_archive(archive))
+	})
+}
+
+fn open_main(prepare: impl FnOnce(&MainWindow)) -> windows::core::Result<HWND> {
 	let blueprint = Blueprint {
 		class: w!("PakaMainWindow"),
 		title: dialogs::TITLE,
 		width: INITIAL_WIDTH,
 		height: INITIAL_HEIGHT,
 	};
-	let window = top_window::open(&blueprint, MainWindow::new)?;
+	let window = top_window::open(&blueprint, |window| {
+		let main_window = MainWindow::new(window);
+		prepare(&main_window);
+		main_window
+	})?;
 	// SAFETY: the window is live and owned by this thread.
 	unsafe { DragAcceptFiles(window, true) };
 	Ok(window)
@@ -89,10 +102,8 @@ struct MainWindow {
 	add_files: Control,
 	add_folder: Control,
 	clear: Control,
-	level_label: Control,
-	level: Control,
-	threads_label: Control,
-	threads: Control,
+	level: NumberField,
+	threads: NumberField,
 	pack: Control,
 	open: Control,
 	search_label: Control,
@@ -145,10 +156,8 @@ impl MainWindow {
 			add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
 			add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
 			clear: Control::button(window, &Text::Clear.load(), ID_CLEAR),
-			level_label: Control::label(window, &Text::Level.load()),
-			level: Control::edit(window, &DEFAULT_LEVEL.to_string(), ID_NONE),
-			threads_label: Control::label(window, &Text::Threads.load()),
-			threads: Control::edit(window, &default_threads().to_string(), ID_NONE),
+			level: NumberField::new(window, Text::Level, &DEFAULT_LEVEL.to_string()),
+			threads: NumberField::new(window, Text::Threads, &default_threads().to_string()),
 			pack: Control::button(window, &Text::Pack.load(), ID_PACK),
 			open: Control::button(window, &Text::OpenArchive.load(), ID_OPEN),
 			search_label: Control::label(window, &Text::Search.load()),
@@ -179,10 +188,6 @@ impl MainWindow {
 			self.add_files,
 			self.add_folder,
 			self.clear,
-			self.level_label,
-			self.level,
-			self.threads_label,
-			self.threads,
 			self.pack,
 			self.open,
 			self.search_label,
@@ -196,6 +201,8 @@ impl MainWindow {
 		for control in with_text_font {
 			control.set_font(fonts.text);
 		}
+		self.level.set_fonts(fonts);
+		self.threads.set_fonts(fonts);
 		self.progress.set_fonts(fonts);
 	}
 
@@ -254,11 +261,13 @@ impl MainWindow {
 			return Err(Text::NothingToPack.load().into());
 		}
 		let options = PackOptions {
-			level: number(self.level, Text::LevelNotNumber)?,
-			threads: number(self.threads, Text::ThreadsNotNumber)?,
+			level: self.level.value(Text::LevelNotNumber)?,
+			threads: self.threads.value(Text::ThreadsNotNumber)?,
 			blocks: BlockSizes::default(),
 		};
-		if let Some(archive) = dialogs::choose_archive_to_create(self.window)? {
+		let folder = sources[0].parent().unwrap_or(Path::new(""));
+		let suggested = naming::archive_suggestion(folder, &sources);
+		if let Some(archive) = dialogs::choose_archive_to_create(self.window, &suggested)? {
 			self.start(Arc::new(PackTask::new(archive, sources, options)));
 		}
 		Ok(())
@@ -321,7 +330,7 @@ impl MainWindow {
 	}
 
 	fn extract(&self, archive: Arc<Archive>, selection: Selection) -> Handled {
-		let threads = number(self.threads, Text::ThreadsNotNumber)?;
+		let threads = self.threads.value(Text::ThreadsNotNumber)?;
 		if let Some(destination) = dialogs::choose_folder(self.window)? {
 			let options = ExtractOptions {
 				destination,
@@ -424,16 +433,8 @@ impl MainWindow {
 			button.place(frame.at_right(y));
 			y += row + gap;
 		}
-		let mut x = frame.left;
-		for (label, edit) in [
-			(self.level_label, self.level),
-			(self.threads_label, self.threads),
-		] {
-			label.place(frame.label(x, y, SHORT_LABEL_WIDTH));
-			x += frame.pixels(SHORT_LABEL_WIDTH);
-			edit.place(frame.cell(x, y, NUMBER_WIDTH));
-			x += frame.pixels(NUMBER_WIDTH) + 2 * gap;
-		}
+		let x = self.level.place(frame, frame.left, y);
+		self.threads.place(frame, x, y);
 		self.pack.place(frame.at_right(y));
 		y + row + 2 * gap
 	}
@@ -477,10 +478,4 @@ impl MainWindow {
 		self.extract_all
 			.place(frame.cell(frame.left + button + gap, buttons_top, BUTTON_WIDTH));
 	}
-}
-
-/// The number typed into an edit box.
-fn number<T: std::str::FromStr>(edit: Control, not_number: Text) -> Result<T, Box<dyn Error>> {
-	let parsed = edit.text().trim().parse();
-	parsed.map_err(|_| not_number.load().into())
 }
