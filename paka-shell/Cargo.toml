@@ -1,0 +1,39 @@
+[package]
+name = "paka-shell"
+version = "0.1.0"
+edition = "2024"
+description = "The Paka menus of the Windows Explorer"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { version = "0.101.0", features = [
+	"Win32_Foundation",
+	"Win32_Graphics_Gdi",
+	"Win32_System_Com",
+	"Win32_System_Com_StructuredStorage",
+	"Win32_System_LibraryLoader",
+	"Win32_System_Ole",
+	"Win32_System_Registry",
+	"Win32_System_SystemServices",
+	"Win32_UI_Shell",
+	"Win32_UI_Shell_Common",
+	"Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.101.0"
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+# The library runs inside explorer.exe, and the release profile aborts on a panic:
+# one would take the Explorer down. These lints keep panics out of the code.
+[lints.clippy]
+arithmetic_side_effects = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"

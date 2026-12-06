@@ -1,0 +1,27 @@
+// The texts of the menu. The identifiers match `Text` in src/module.rs.
+// For a user interface language without a table of its own the loader takes
+// the table with the lowest language identifier: English.
+#pragma code_page(65001)
+
+// The icon of the submenu; matches MENU_ICON in src/menu_icon.rs.
+1 ICON "../../paka-gui/res/paka.ico"
+
+// LANG_ENGLISH, SUBLANG_ENGLISH_US
+LANGUAGE 0x09, 0x01
+STRINGTABLE
+BEGIN
+	1, "Paka"
+	2, "Add to archive..."
+	3, "Extract files..."
+	4, "Extract here"
+END
+
+// LANG_POLISH, SUBLANG_POLISH_POLAND
+LANGUAGE 0x15, 0x01
+STRINGTABLE
+BEGIN
+	1, "Paka"
+	2, "Dodaj do archiwum..."
+	3, "Wypakuj pliki..."
+	4, "Wypakuj tutaj"
+END

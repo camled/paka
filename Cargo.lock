@@ -194,6 +194,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "paka-shell"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
