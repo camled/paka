@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use paka::report::{Sampler, Snapshot};
 use paka::{Error, Outcome, Task};
@@ -19,6 +20,7 @@ type JobResult = Result<Outcome, Error>;
 pub struct Job {
 	task: Arc<dyn Task>,
 	sampler: Sampler,
+	started: Instant,
 }
 
 impl Job {
@@ -32,12 +34,18 @@ impl Job {
 		Job {
 			task,
 			sampler: Sampler::new(),
+			started: Instant::now(),
 		}
 	}
 
 	/// The statistics of the task right now.
 	pub fn snapshot(&mut self) -> Snapshot {
 		self.sampler.sample(self.task.progress().counters())
+	}
+
+	/// Time since the task started.
+	pub fn elapsed(&self) -> Duration {
+		self.started.elapsed()
 	}
 
 	/// Path of the file the task is working on.

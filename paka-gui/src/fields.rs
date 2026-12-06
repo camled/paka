@@ -1,4 +1,4 @@
-//! Labelled input fields the windows are built from.
+//! Input fields with their labels above them, which the windows are built from.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -7,14 +7,12 @@ use std::str::FromStr;
 use windows::Win32::Foundation::HWND;
 
 use crate::controls::{Control, Fonts, Rectangle};
-use crate::layout::{Frame, GAP};
+use crate::layout::{Frame, GAP, SECTION_GAP};
 use crate::strings::Text;
 
 // Sizes at the design resolution.
-const NUMBER_WIDTH: i32 = 50;
-pub const SHORT_LABEL_WIDTH: i32 = 56;
-const PATH_LABEL_WIDTH: i32 = 80;
-const BROWSE_WIDTH: i32 = 32;
+const NUMBER_WIDTH: i32 = 90;
+const BROWSE_WIDTH: i32 = 40;
 const BROWSE_TEXT: &str = "…";
 const ID_NONE: u16 = 0;
 
@@ -42,12 +40,13 @@ impl NumberField {
 		self.edit.set_enabled(is_enabled);
 	}
 
-	/// Places the field in the row at `y` from `x`; returns where the next one goes.
+	/// Places the field with its label at `y` from `x`; returns where the next
+	/// one goes.
 	pub fn place(self, frame: &Frame, x: i32, y: i32) -> i32 {
-		self.label.place(frame.label(x, y, SHORT_LABEL_WIDTH));
-		let x = x + frame.pixels(SHORT_LABEL_WIDTH);
-		self.edit.place(frame.cell(x, y, NUMBER_WIDTH));
-		x + frame.pixels(NUMBER_WIDTH + 2 * GAP)
+		let width = frame.pixels(NUMBER_WIDTH);
+		self.label.place(frame.label(x, y, width));
+		self.edit.place(frame.cell(x, frame.below_label(y), width));
+		x + width + frame.pixels(SECTION_GAP)
 	}
 
 	/// The number typed in; `not_number` tells the user what is wrong otherwise.
@@ -86,15 +85,15 @@ impl PathField {
 		self.browse.set_enabled(is_enabled);
 	}
 
-	/// Places the field across the whole row at `y`.
+	/// Places the field with its label at `y` across the whole width.
 	pub fn place(self, frame: &Frame, y: i32) {
-		self.label
-			.place(frame.label(frame.left, y, PATH_LABEL_WIDTH));
-		let browse = frame.cell(frame.right - frame.pixels(BROWSE_WIDTH), y, BROWSE_WIDTH);
-		let x = frame.left + frame.pixels(PATH_LABEL_WIDTH);
+		self.label.place(frame.label(frame.left, y, frame.width()));
+		let y = frame.below_label(y);
+		let browse_width = frame.pixels(BROWSE_WIDTH);
+		let browse = frame.cell(frame.right - browse_width, y, browse_width);
 		self.edit.place(Rectangle {
-			width: browse.x - frame.pixels(GAP) - x,
-			..frame.cell(x, y, 0)
+			width: browse.x - frame.pixels(GAP) - frame.left,
+			..frame.cell(frame.left, y, 0)
 		});
 		self.browse.place(browse);
 	}

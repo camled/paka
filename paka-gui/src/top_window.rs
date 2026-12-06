@@ -1,21 +1,33 @@
 //! The plumbing every top-level window of the program shares: its class, its
-//! procedure and the state the procedure hands the messages to.
+//! procedure, its theme and the state the procedure hands the messages to. The
+//! program ends when its last top-level window is closed.
+
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
+use windows::Win32::Graphics::Gdi::{
+	RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
 	CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, IDC_ARROW,
-	LoadCursorW, LoadIconW, RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW,
-	SetWindowPos, ShowWindow, WM_NCDESTROY, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
-	WS_OVERLAPPEDWINDOW,
+	LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER,
+	SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
+	WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
 use crate::controls::Scale;
+use crate::theme::{self, Palette, Theme};
 
 /// The icon in res/paka-gui.rc.
 const APPLICATION_ICON: PCWSTR = PCWSTR(1 as _);
+
+thread_local! {
+	/// Top-level windows that are open; all of them belong to the thread of the
+	/// message loop.
+	static OPEN_WINDOWS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// The state of a window, which gets the messages of the window.
 pub trait Handler {
@@ -32,6 +44,13 @@ pub struct Blueprint<'a> {
 	pub height: i32,
 }
 
+/// The handler of a window and the theme it is painted in.
+struct Window<H> {
+	handler: H,
+	theme: RefCell<Theme>,
+	scale: Scale,
+}
+
 /// Creates and shows a window whose messages go to the state `make` builds.
 pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> Result<HWND> {
 	// SAFETY: the class structure and the strings outlive the calls; the window
@@ -44,7 +63,6 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			hInstance: instance,
 			hIcon: LoadIconW(Some(instance), APPLICATION_ICON)?,
 			hCursor: LoadCursorW(None, IDC_ARROW)?,
-			hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
 			lpszClassName: blueprint.class,
 			..Default::default()
 		};
@@ -65,8 +83,14 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			None,
 		)?
 	};
+	OPEN_WINDOWS.set(OPEN_WINDOWS.get() + 1);
 	let scale = Scale::of(window);
-	let state = Box::new(make(window));
+	let state = Box::new(Window {
+		handler: make(window),
+		theme: RefCell::new(Theme::new(Palette::of_system(), scale)),
+		scale,
+	});
+	state.theme.borrow().apply(window);
 	// SAFETY: the window is live and owned by this thread. The state is freed by the
 	// window procedure when the window is destroyed.
 	unsafe {
@@ -81,6 +105,35 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 	Ok(window)
 }
 
+impl<H: Handler> Window<H> {
+	fn handle(
+		&self,
+		window: HWND,
+		message: u32,
+		wparam: WPARAM,
+		lparam: LPARAM,
+	) -> Option<LRESULT> {
+		if message == WM_SETTINGCHANGE && theme::is_color_set_change(lparam) {
+			self.follow_system_theme(window);
+		}
+		let painted = self.theme.borrow().answer(window, message, wparam, lparam);
+		painted.or_else(|| {
+			self.handler
+				.handle(message, wparam, lparam)
+				.then_some(LRESULT(0))
+		})
+	}
+
+	fn follow_system_theme(&self, window: HWND) {
+		let theme = Theme::new(Palette::of_system(), self.scale);
+		theme.apply(window);
+		self.theme.replace(theme);
+		let everything = RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN;
+		// SAFETY: the window is live and belongs to this thread.
+		let _redrawn = unsafe { RedrawWindow(Some(window), None, None, everything) };
+	}
+}
+
 unsafe extern "system" fn window_procedure<H: Handler>(
 	window: HWND,
 	message: u32,
@@ -91,15 +144,26 @@ unsafe extern "system" fn window_procedure<H: Handler>(
 	// points to the state until this function frees it below. Messages reach the
 	// window on its own thread only, and the state is used through shared references.
 	unsafe {
-		let state = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut H;
+		let state = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Window<H>;
 		if message == WM_NCDESTROY && !state.is_null() {
 			SetWindowLongPtrW(window, GWLP_USERDATA, 0);
 			drop(Box::from_raw(state));
+			close_window();
 		} else if let Some(state) = state.as_ref()
-			&& state.handle(message, wparam, lparam)
+			&& let Some(result) = state.handle(window, message, wparam, lparam)
 		{
-			return LRESULT(0);
+			return result;
 		}
 		DefWindowProcW(window, message, wparam, lparam)
+	}
+}
+
+/// Ends the program after its last window.
+fn close_window() {
+	let open = OPEN_WINDOWS.get() - 1;
+	OPEN_WINDOWS.set(open);
+	if open == 0 {
+		// SAFETY: the function only takes the exit code.
+		unsafe { PostQuitMessage(0) };
 	}
 }

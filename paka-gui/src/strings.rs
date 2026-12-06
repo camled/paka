@@ -12,16 +12,12 @@ const READ_ONLY_POINTER: i32 = 0;
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub enum Text {
-	SourcesLabel = 1,
 	AddFiles = 2,
 	AddFolder = 3,
-	Clear = 4,
 	Level = 5,
 	Threads = 6,
-	Pack = 7,
 	OpenArchive = 8,
 	Search = 9,
-	NoArchiveOpen = 10,
 	ExtractSelected = 11,
 	ExtractAll = 12,
 	Cancel = 13,
@@ -34,8 +30,6 @@ pub enum Text {
 	PathColumn = 20,
 	SizeColumn = 21,
 	ModifiedColumn = 22,
-	/// `%1` is the number of files shown, `%2` of all the files.
-	ShownFiles = 23,
 	ArchiveFilter = 24,
 	AddTitle = 25,
 	ExtractTitle = 26,
@@ -44,6 +38,57 @@ pub enum Text {
 	Ok = 29,
 	DefaultArchiveName = 30,
 	BadCommandLine = 31,
+	StageLabel = 32,
+	ProgressLabel = 33,
+	FilesLabel = 34,
+	SpeedLabel = 35,
+	TimeLabel = 36,
+	CompressedLabel = 37,
+	TimeSharesLabel = 38,
+	CurrentLabel = 39,
+	StageScanning = 40,
+	StageComparing = 41,
+	StagePacking = 42,
+	StageIndexing = 43,
+	StageExtracting = 44,
+	/// `%1` is the stage, `%2` the number of threads.
+	StageValue = 45,
+	/// `%1` is the percent done, `%2` the bytes done, `%3` all the bytes.
+	ProgressValue = 46,
+	/// `%1` is the files done, `%2` all the files, `%3` the skipped ones.
+	FilesValue = 47,
+	/// `%1` is the current speed, `%2` the average one.
+	SpeedValue = 48,
+	/// `%1` is the time elapsed, `%2` the time left.
+	TimeValue = 49,
+	/// `%1` is the compressed size, `%2` its percent of the data.
+	CompressedValue = 50,
+	/// `%1`, `%2` and `%3` are the percents of reading, compressing and writing.
+	PackingTimeShares = 51,
+	/// `%1`, `%2` and `%3` are the percents of reading, decompressing and writing.
+	ExtractionTimeShares = 52,
+	ResultLabel = 53,
+	Done = 54,
+	/// `%1` is the files packed, `%2` all the files.
+	PackedPartially = 55,
+	/// `%1` is the files extracted, `%2` all the files.
+	ExtractedPartially = 56,
+	/// `%1` is the size before, `%2` after, `%3` the compressed percent.
+	SizeChange = 57,
+	Close = 58,
+	PackedColumn = 59,
+	NewArchive = 60,
+	ArchivePanel = 61,
+	DirectoriesLabel = 62,
+	PackedLabel = 63,
+	/// `%1` is the packed size, `%2` its percent of the data.
+	PackedValue = 64,
+	BlocksLabel = 65,
+	ArchiveFileLabel = 66,
+	UnstoredLabel = 67,
+	/// `%1` is the files listed, `%2` all the files, `%3` their size, `%4` their
+	/// packed size, `%5` its percent of their size.
+	StatusLine = 68,
 }
 
 impl Text {

@@ -1,11 +1,11 @@
-//! The window "Extract": extracts the archives selected in the Explorer into a
-//! folder the user chooses.
+//! The window "Extract": extracts whole archives, or the files selected in
+//! the main window, into a folder the user chooses.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{Archive, ExtractOptions, ExtractTask, Task, default_threads};
+use paka::{Archive, ExtractOptions, ExtractTask, Selection, Task, default_threads};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::BN_CLICKED;
 use windows::core::w;
@@ -13,16 +13,18 @@ use windows::core::w;
 use crate::controls::Fonts;
 use crate::dialogs::{self, Handled};
 use crate::fields::{NumberField, PathField};
-use crate::layout::{Frame, GAP, ROW_HEIGHT};
+use crate::figures::NumberFormat;
+use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
 use crate::naming;
 use crate::strings::Text;
-use crate::task_window::{self, Form, Tasks};
+use crate::table::Row;
+use crate::task_window::{self, Form, Tasks, path_rows};
 use crate::top_window::Blueprint;
 
 const ID_BROWSE: u16 = 100;
 // Size at the design resolution.
-const WIDTH: i32 = 620;
-const HEIGHT: i32 = 380;
+const WIDTH: i32 = 640;
+const HEIGHT: i32 = 560;
 
 /// Where each archive goes, given the destination in the window.
 type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
@@ -30,24 +32,40 @@ type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
 /// Opens the window for extracting `archives`, suggesting where to.
 pub fn open(archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let destination = naming::suggested_destination(&archives);
-	open_for(&destination, archives, naming::extraction_targets)
+	open_for(
+		&destination,
+		WholeArchives::new(archives, naming::extraction_targets),
+	)
+}
+
+/// Opens the window for extracting the selected files of the archive at `path`.
+pub fn open_selection(
+	path: &Path,
+	archive: Arc<Archive>,
+	selection: Selection,
+) -> windows::core::Result<HWND> {
+	let destination = naming::suggested_destination(&[path.to_owned()]);
+	let part = ArchivePart {
+		path: path.to_owned(),
+		archive,
+		selection,
+	};
+	open_for(&destination, part)
 }
 
 /// Extracts every archive straight into `folder` without asking, in the window
 /// that shows how.
 pub fn extract_here(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	confirmed(open_for(folder, archives, naming::shared_targets)?)
+	let extraction = WholeArchives::new(archives, naming::shared_targets);
+	confirmed(open_for(folder, extraction)?)
 }
 
 /// Extracts each archive into a folder named after it in `folder` without
 /// asking, in the window that shows how.
 pub fn extract_into_folders(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let destination = naming::named_destination(folder, &archives);
-	confirmed(open_for(
-		&destination,
-		archives,
-		naming::extraction_targets,
-	)?)
+	let extraction = WholeArchives::new(archives, naming::extraction_targets);
+	confirmed(open_for(&destination, extraction)?)
 }
 
 fn confirmed(window: HWND) -> windows::core::Result<HWND> {
@@ -57,8 +75,7 @@ fn confirmed(window: HWND) -> windows::core::Result<HWND> {
 
 fn open_for(
 	destination: &Path,
-	archives: Vec<PathBuf>,
-	placement: Placement,
+	extraction: impl Extraction + 'static,
 ) -> windows::core::Result<HWND> {
 	let blueprint = Blueprint {
 		class: w!("PakaExtractWindow"),
@@ -70,20 +87,96 @@ fn open_for(
 		window,
 		destination: PathField::new(window, Text::DestinationLabel, destination, ID_BROWSE),
 		threads: NumberField::new(window, Text::Threads, &default_threads().to_string()),
-		archives,
-		placement,
+		extraction,
 	})
 }
 
-struct ExtractForm {
-	window: HWND,
-	destination: PathField,
-	threads: NumberField,
+/// What a window extracts.
+trait Extraction {
+	/// What the window will extract, shown until it starts.
+	fn plan(&self) -> Vec<Row>;
+	/// The tasks that extract it into `destination`.
+	fn tasks(&self, destination: &Path, threads: usize) -> Tasks;
+}
+
+/// Whole archives, each placed as `placement` says.
+struct WholeArchives {
 	archives: Vec<PathBuf>,
 	placement: Placement,
 }
 
-impl Form for ExtractForm {
+impl WholeArchives {
+	fn new(archives: Vec<PathBuf>, placement: Placement) -> Self {
+		WholeArchives {
+			archives,
+			placement,
+		}
+	}
+}
+
+impl Extraction for WholeArchives {
+	fn plan(&self) -> Vec<Row> {
+		path_rows(&self.archives)
+	}
+
+	fn tasks(&self, destination: &Path, threads: usize) -> Tasks {
+		let targets = (self.placement)(destination, &self.archives);
+		let tasks = targets.into_iter().map(move |(archive, destination)| {
+			let archive = Arc::new(Archive::open(&archive)?);
+			let selection = archive.select_all();
+			Ok(extract_task(archive, selection, destination, threads))
+		});
+		Box::new(tasks)
+	}
+}
+
+/// Files selected in an open archive.
+struct ArchivePart {
+	path: PathBuf,
+	archive: Arc<Archive>,
+	selection: Selection,
+}
+
+impl Extraction for ArchivePart {
+	fn plan(&self) -> Vec<Row> {
+		let files = NumberFormat::user().count(self.selection.file_count());
+		let mut rows = path_rows(std::slice::from_ref(&self.path));
+		rows.push((Text::FilesLabel.load(), files));
+		rows
+	}
+
+	fn tasks(&self, destination: &Path, threads: usize) -> Tasks {
+		let task = extract_task(
+			Arc::clone(&self.archive),
+			self.selection.clone(),
+			destination.to_owned(),
+			threads,
+		);
+		Box::new(std::iter::once(Ok(task)))
+	}
+}
+
+fn extract_task(
+	archive: Arc<Archive>,
+	selection: Selection,
+	destination: PathBuf,
+	threads: usize,
+) -> Arc<dyn Task> {
+	let options = ExtractOptions {
+		destination,
+		threads,
+	};
+	Arc::new(ExtractTask::new(archive, selection, options))
+}
+
+struct ExtractForm<E> {
+	window: HWND,
+	destination: PathField,
+	threads: NumberField,
+	extraction: E,
+}
+
+impl<E: Extraction> Form for ExtractForm<E> {
 	fn set_fonts(&self, fonts: Fonts) {
 		self.destination.set_fonts(fonts);
 		self.threads.set_fonts(fonts);
@@ -95,11 +188,11 @@ impl Form for ExtractForm {
 	}
 
 	fn lay_out(&self, frame: &Frame) -> i32 {
-		let [gap, row] = [GAP, ROW_HEIGHT].map(|size| frame.pixels(size));
+		let [field, section_gap] = [FIELD_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
 		self.destination.place(frame, frame.top);
-		let numbers_top = frame.top + row + gap;
+		let numbers_top = frame.top + field + section_gap;
 		self.threads.place(frame, frame.left, numbers_top);
-		numbers_top + row
+		numbers_top + field
 	}
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
@@ -112,19 +205,12 @@ impl Form for ExtractForm {
 		Ok(())
 	}
 
+	fn plan(&self) -> Vec<Row> {
+		self.extraction.plan()
+	}
+
 	fn tasks(&self) -> Result<Tasks, Box<dyn Error>> {
 		let threads = self.threads.value(Text::ThreadsNotNumber)?;
-		let targets = (self.placement)(&self.destination.path(), &self.archives);
-		let tasks = targets.into_iter().map(move |(archive, destination)| {
-			let archive = Arc::new(Archive::open(&archive)?);
-			let selection = archive.select_all();
-			let options = ExtractOptions {
-				destination,
-				threads,
-			};
-			let task: Arc<dyn Task> = Arc::new(ExtractTask::new(archive, selection, options));
-			Ok(task)
-		});
-		Ok(Box::new(tasks))
+		Ok(self.extraction.tasks(&self.destination.path(), threads))
 	}
 }

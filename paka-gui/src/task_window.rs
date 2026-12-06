@@ -1,25 +1,33 @@
 //! A small window that runs what its form describes: OK starts the tasks one
-//! after another and shows their progress; the window closes once all of them
-//! processed every file, and stays open with the report otherwise.
+//! after another and shows their progress; when they end, the window shows
+//! their summary until the user closes it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paka::Task;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BN_CLICKED, DestroyWindow, IDCANCEL, IDOK, PostMessageW, PostQuitMessage, WM_CLOSE, WM_COMMAND,
-	WM_DESTROY, WM_SIZE, WM_TIMER,
+	BM_SETSTYLE, BN_CLICKED, BS_DEFPUSHBUTTON, DestroyWindow, IDCANCEL, IDOK, PostMessageW,
+	WM_CLOSE, WM_COMMAND, WM_SIZE, WM_TIMER,
 };
 
-use crate::controls::{Control, Fonts, Rectangle, Scale};
+use crate::controls::{Control, Fonts, Scale};
 use crate::dialogs::{self, Handled};
 use crate::job::{WM_JOB_DONE, take_result};
-use crate::layout::{BUTTON_WIDTH, Frame, GAP, ROW_HEIGHT};
-use crate::progress_view::{Ending, ProgressView};
+use crate::layout::{Frame, GAP, ROW_HEIGHT, SECTION_GAP};
+use crate::operation_report::Ending;
+use crate::progress_view::ProgressView;
 use crate::strings::Text;
+use crate::table::Row;
 use crate::top_window::{self, Blueprint, Handler};
+
+/// Height of the progress bar at the design resolution.
+const BAR_HEIGHT: i32 = 12;
+/// `BM_SETSTYLE` redraws the button when told so.
+const REDRAW: isize = 1;
 
 /// The tasks a form describes, created as they are run.
 pub type Tasks = Box<dyn Iterator<Item = Result<Arc<dyn Task>, paka::Error>>>;
@@ -32,6 +40,8 @@ pub trait Form {
 	fn lay_out(&self, frame: &Frame) -> i32;
 	/// Handles a command from one of the form's own controls.
 	fn run_command(&self, id: u16, notification: u32) -> Handled;
+	/// What the window will work on, shown until it starts.
+	fn plan(&self) -> Vec<Row>;
 	/// What the form describes; an error tells the user what to correct.
 	fn tasks(&self) -> Result<Tasks, Box<dyn Error>>;
 }
@@ -44,6 +54,19 @@ pub fn open<F: Form + 'static>(
 	top_window::open(blueprint, |window| {
 		TaskWindow::new(window, make_form(window))
 	})
+}
+
+/// Rows naming the files or folders a window works on, and where they are.
+pub fn path_rows(paths: &[PathBuf]) -> Vec<Row> {
+	let row = |path: &PathBuf| {
+		let name = path.file_name().unwrap_or(path.as_os_str());
+		let folder = path.parent().unwrap_or(Path::new(""));
+		(
+			name.to_string_lossy().into_owned(),
+			folder.to_string_lossy().into_owned(),
+		)
+	};
+	paths.iter().map(row).collect()
 }
 
 /// Presses OK in the window once the messages are being dispatched.
@@ -60,8 +83,10 @@ struct TaskWindow<F> {
 	ok: Control,
 	cancel: Control,
 	progress: ProgressView,
-	/// The tasks not started yet, from OK until one of them ends partially.
+	/// The tasks not started yet, from OK until the last of them ends.
 	tasks: RefCell<Option<Tasks>>,
+	/// Whether the tasks ended and the window shows their summary.
+	is_finished: Cell<bool>,
 }
 
 impl<F: Form> Handler for TaskWindow<F> {
@@ -80,8 +105,6 @@ impl<F: Form> Handler for TaskWindow<F> {
 				dialogs::show_failure(self.window, self.finish_task(result));
 			}
 			WM_SIZE => self.lay_out(),
-			// SAFETY: the function only takes the exit code.
-			WM_DESTROY => unsafe { PostQuitMessage(0) },
 			_ => return false,
 		}
 		true
@@ -99,23 +122,30 @@ impl<F: Form> TaskWindow<F> {
 			cancel: Control::button(window, &Text::Cancel.load(), IDCANCEL.0 as u16),
 			progress: ProgressView::new(window),
 			tasks: RefCell::default(),
+			is_finished: Cell::new(false),
 		};
 		let fonts = Fonts::new(scale);
 		task_window.form.set_fonts(fonts);
 		task_window.ok.set_font(fonts.text);
 		task_window.cancel.set_font(fonts.text);
 		task_window.progress.set_fonts(fonts);
+		task_window.progress.show(&task_window.form.plan());
 		task_window
 	}
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
 		match (i32::from(id), notification) {
+			(id, BN_CLICKED) if id == IDOK.0 && self.is_finished.get() => self.close(),
 			(id, BN_CLICKED) if id == IDOK.0 => self.start_tasks(),
 			(id, BN_CLICKED) if id == IDCANCEL.0 => {
 				self.cancel_or_close();
 				Ok(())
 			}
-			_ => self.form.run_command(id, notification),
+			_ => {
+				self.form.run_command(id, notification)?;
+				self.progress.show(&self.form.plan());
+				Ok(())
+			}
 		}
 	}
 
@@ -124,7 +154,7 @@ impl<F: Form> TaskWindow<F> {
 		self.start_next_task()
 	}
 
-	/// Starts the next task, or closes the window when there is none.
+	/// Starts the next task, or shows the summary when there is none.
 	fn start_next_task(&self) -> Handled {
 		let next = self.tasks.borrow_mut().as_mut().and_then(Iterator::next);
 		match next {
@@ -132,34 +162,48 @@ impl<F: Form> TaskWindow<F> {
 				self.set_busy(true);
 				self.progress.start(task);
 			}
-			Some(Err(error)) => {
-				self.tasks.replace(None);
-				return Err(error.into());
-			}
-			// SAFETY: the window is live and belongs to this thread.
-			None => unsafe { DestroyWindow(self.window)? },
+			Some(Err(error)) => self.end(&Ending::Failed(error.to_string())),
+			None => self.end(&Ending::Whole),
 		}
 		Ok(())
 	}
 
 	fn finish_task(&self, result: Result<paka::Outcome, paka::Error>) -> Handled {
 		self.set_busy(false);
-		let ending = self.progress.finish(result);
-		if let Ok(Ending::Whole) = ending {
-			return self.start_next_task();
+		match self.progress.finish(result) {
+			Ending::Whole => self.start_next_task(),
+			ending => {
+				self.end(&ending);
+				Ok(())
+			}
 		}
+	}
+
+	/// Shows the summary; from now on the window can only be closed.
+	fn end(&self, ending: &Ending) {
 		self.tasks.replace(None);
-		ending.map(drop)
+		self.is_finished.set(true);
+		self.progress.show_summary(ending);
+		self.form.set_enabled(false);
+		self.ok.set_visible(false);
+		self.cancel.set_text(&Text::Close.load());
+		self.cancel
+			.send(BM_SETSTYLE, BS_DEFPUSHBUTTON as usize, REDRAW);
 	}
 
 	fn cancel_or_close(&self) {
 		if self.progress.is_running() {
 			self.progress.cancel();
 		} else {
-			// SAFETY: the window is live and belongs to this thread.
-			let destroyed = unsafe { DestroyWindow(self.window) };
-			destroyed.expect("a live window of this thread can be destroyed");
+			self.close()
+				.expect("a live window of this thread can be destroyed");
 		}
+	}
+
+	fn close(&self) -> Handled {
+		// SAFETY: the window is live and belongs to this thread.
+		unsafe { DestroyWindow(self.window)? };
+		Ok(())
 	}
 
 	fn set_busy(&self, is_busy: bool) {
@@ -169,18 +213,15 @@ impl<F: Form> TaskWindow<F> {
 
 	fn lay_out(&self) {
 		let frame = Frame::of(self.window, self.scale);
-		let [gap, row, button] = [GAP, ROW_HEIGHT, BUTTON_WIDTH].map(|size| frame.pixels(size));
-		let bar_top = self.form.lay_out(&frame) + gap;
+		let [gap, section_gap, row, bar] =
+			[GAP, SECTION_GAP, ROW_HEIGHT, BAR_HEIGHT].map(|size| frame.pixels(size));
+		let bar_top = self.form.lay_out(&frame) + section_gap;
+		let table_top = bar_top + bar + gap;
 		let buttons_top = frame.bottom - row;
-		self.cancel.place(frame.at_right(buttons_top));
-		self.ok.place(Rectangle {
-			x: frame.right - 2 * button - gap,
-			..frame.at_right(buttons_top)
-		});
-		let report_top = bar_top + row + gap;
+		frame.buttons_at_right(buttons_top, &[self.ok, self.cancel]);
 		self.progress.place(
-			frame.span(bar_top, row),
-			frame.span(report_top, buttons_top - gap - report_top),
+			frame.span(bar_top, bar),
+			frame.span(table_top, buttons_top - section_gap - table_top),
 		);
 	}
 }

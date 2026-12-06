@@ -1,4 +1,4 @@
-//! Placing controls in rows inside the client area of a window.
+//! Placing controls inside the client area of a window.
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -6,13 +6,18 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use crate::controls::{Rectangle, Scale};
 
 // Sizes at the design resolution.
-pub const MARGIN: i32 = 10;
+pub const MARGIN: i32 = 20;
+/// Between controls that belong together.
 pub const GAP: i32 = 8;
-pub const ROW_HEIGHT: i32 = 26;
-pub const LABEL_HEIGHT: i32 = 18;
-/// How far below the top of its row a label sits to line up with an edit box.
-const LABEL_DROP: i32 = 5;
-pub const BUTTON_WIDTH: i32 = 130;
+/// Between groups of controls.
+pub const SECTION_GAP: i32 = 20;
+pub const ROW_HEIGHT: i32 = 30;
+pub const LABEL_HEIGHT: i32 = 20;
+/// Between a label and the control below it.
+const LABEL_GAP: i32 = 4;
+pub const BUTTON_WIDTH: i32 = 120;
+/// Height of a label with the control below it.
+pub const FIELD_HEIGHT: i32 = LABEL_HEIGHT + LABEL_GAP + ROW_HEIGHT;
 
 /// The client area of a window less the margins, in pixels.
 pub struct Frame {
@@ -56,28 +61,40 @@ impl Frame {
 		}
 	}
 
-	/// One row high and `width` design units wide.
+	/// One row high and `width` pixels wide.
 	pub fn cell(&self, x: i32, y: i32, width: i32) -> Rectangle {
 		Rectangle {
 			x,
 			y,
-			width: self.pixels(width),
+			width,
 			height: self.pixels(ROW_HEIGHT),
 		}
 	}
 
-	/// A label lined up with the edit boxes of the row that starts at `y`.
+	/// A label `width` pixels wide at `y`.
 	pub fn label(&self, x: i32, y: i32, width: i32) -> Rectangle {
 		Rectangle {
 			x,
-			y: y + self.pixels(LABEL_DROP),
-			width: self.pixels(width),
+			y,
+			width,
 			height: self.pixels(LABEL_HEIGHT),
 		}
 	}
 
-	/// A button at the right edge.
-	pub fn at_right(&self, y: i32) -> Rectangle {
-		self.cell(self.right - self.pixels(BUTTON_WIDTH), y, BUTTON_WIDTH)
+	/// Where the control below a label at `y` begins.
+	pub fn below_label(&self, y: i32) -> i32 {
+		y + self.pixels(LABEL_HEIGHT + LABEL_GAP)
+	}
+
+	/// Buttons in a row ending at the right edge, in the given order; returns
+	/// where the leftmost begins.
+	pub fn buttons_at_right(&self, y: i32, buttons: &[crate::controls::Control]) -> i32 {
+		let [gap, width] = [GAP, BUTTON_WIDTH].map(|size| self.pixels(size));
+		let mut x = self.right + gap;
+		for button in buttons.iter().rev() {
+			x -= width + gap;
+			button.place(self.cell(x, y, width));
+		}
+		x
 	}
 }

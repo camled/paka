@@ -1,31 +1,39 @@
-//! Thin wrappers over the Win32 controls the window is made of.
+//! Thin wrappers over the Win32 controls the windows are made of.
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-	CLEARTYPE_QUALITY, CreateFontW, DEFAULT_CHARSET, FW_NORMAL, HFONT, OUT_DEFAULT_PRECIS,
+	CLEARTYPE_QUALITY, CreateCompatibleDC, CreateFontW, DEFAULT_CHARSET, DeleteDC, DeleteObject,
+	FONT_WEIGHT, FW_NORMAL, FW_SEMIBOLD, GetTextFaceW, HFONT, HGDIOBJ, InvalidateRect,
+	OUT_DEFAULT_PRECIS, SelectObject,
 };
+use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
-	LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVM_INSERTCOLUMNW,
-	LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA,
-	LVS_REPORT, LVS_SHOWSELALWAYS, PBM_SETRANGE32, PROGRESS_CLASSW, WC_LISTVIEWW,
+	EM_SETCUEBANNER, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW,
+	LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
+	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-	BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
-	ES_READONLY, GetWindowTextLengthW, GetWindowTextW, HMENU, LBS_NOINTEGRALHEIGHT, MoveWindow,
-	SendMessageW, SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER, WS_CHILD,
-	WS_EX_CLIENTEDGE, WS_HSCROLL, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+	BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA,
+	GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow,
+	SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
+	WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 /// The resolution all sizes in the code are written for.
 const DESIGN_DPI: i32 = 96;
-const POINTS_PER_INCH: i32 = 72;
-const FONT_POINTS: i32 = 9;
-/// The progress bar counts in thousandths of the work.
+/// Height of the text in pixels at the design resolution: the body text of
+/// Windows 11.
+const FONT_HEIGHT: i32 = 14;
+const LONGEST_FACE_NAME: usize = 32;
+const ID_NONE: u16 = 0;
+/// The identifier of the labels drawn in the muted text colour.
+pub const MUTED_LABEL_ID: u16 = 1;
+/// A progress bar counts in thousandths of the work.
 pub const PROGRESS_RANGE: isize = 1000;
 
 /// A rectangle in pixels, relative to the parent window.
@@ -37,7 +45,7 @@ pub struct Rectangle {
 	pub height: i32,
 }
 
-/// A column of the list view.
+/// A column of a list view.
 pub struct Column {
 	pub title: String,
 	/// Width at the design resolution.
@@ -61,37 +69,40 @@ impl Scale {
 	pub fn pixels(self, size: i32) -> i32 {
 		size * self.dpi / DESIGN_DPI
 	}
-
-	fn font_height(self) -> i32 {
-		-(FONT_POINTS * self.dpi / POINTS_PER_INCH)
-	}
 }
 
-/// The fonts of the window; they live as long as the process.
+/// The fonts of a window; they live as long as the process.
 #[derive(Clone, Copy)]
 pub struct Fonts {
 	pub text: HFONT,
-	pub fixed_width: HFONT,
+	/// For headings.
+	pub strong: HFONT,
 }
 
 impl Fonts {
 	pub fn new(scale: Scale) -> Self {
+		// The variable face of Windows 11; the systems before it have the older one.
+		let face = match is_installed(w!("Segoe UI Variable Text")) {
+			true => w!("Segoe UI Variable Text"),
+			false => w!("Segoe UI"),
+		};
+		let height = -scale.pixels(FONT_HEIGHT);
 		Fonts {
-			text: font(scale, w!("Segoe UI")),
-			fixed_width: font(scale, w!("Consolas")),
+			text: font(face, height, FW_NORMAL),
+			strong: font(face, height, FW_SEMIBOLD),
 		}
 	}
 }
 
-fn font(scale: Scale, face: PCWSTR) -> HFONT {
+fn font(face: PCWSTR, height: i32, weight: FONT_WEIGHT) -> HFONT {
 	// SAFETY: `face` is a NUL-terminated literal; the other arguments are plain values.
 	unsafe {
 		CreateFontW(
-			scale.font_height(),
+			height,
 			0,
 			0,
 			0,
-			FW_NORMAL.0 as i32,
+			weight.0 as i32,
 			0,
 			0,
 			0,
@@ -105,9 +116,32 @@ fn font(scale: Scale, face: PCWSTR) -> HFONT {
 	}
 }
 
-/// A child window of the main window.
+/// Whether the system has the face rather than a substitute for it.
+fn is_installed(face: PCWSTR) -> bool {
+	let font = font(face, FONT_HEIGHT, FW_NORMAL);
+	let mut chosen = [0; LONGEST_FACE_NAME];
+	// SAFETY: the device context and the font are created, used and deleted here;
+	// the buffer is as long as the function is told; `face` is NUL-terminated.
+	unsafe {
+		let context = CreateCompatibleDC(None);
+		let previous = SelectObject(context, font.into());
+		let len = GetTextFaceW(context, Some(&mut chosen)).max(1) as usize - 1;
+		SelectObject(context, previous);
+		let _deleted = DeleteDC(context);
+		let _deleted = DeleteObject(font.into());
+		chosen[..len] == *face.as_wide()
+	}
+}
+
+/// A child window of a top-level window.
 #[derive(Clone, Copy)]
 pub struct Control(HWND);
+
+impl From<HWND> for Control {
+	fn from(window: HWND) -> Self {
+		Control(window)
+	}
+}
 
 /// What a new control is made of.
 struct Recipe<'a> {
@@ -152,7 +186,21 @@ impl Control {
 				text,
 				style: 0,
 				ex_style: WINDOW_EX_STYLE::default(),
-				id: 0,
+				id: ID_NONE,
+			},
+		)
+	}
+
+	/// A label in the muted text colour, for what matters less.
+	pub fn muted_label(parent: HWND, text: &str) -> Self {
+		Self::create(
+			parent,
+			&Recipe {
+				class: w!("STATIC"),
+				text,
+				style: 0,
+				ex_style: WINDOW_EX_STYLE::default(),
+				id: MUTED_LABEL_ID,
 			},
 		)
 	}
@@ -197,62 +245,47 @@ impl Control {
 		)
 	}
 
-	/// A read-only text box of several lines.
-	pub fn report(parent: HWND) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("EDIT"),
-				text: "",
-				style: WS_VSCROLL.0
-					| WS_TABSTOP.0
-					| (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
-				ex_style: WS_EX_CLIENTEDGE,
-				id: 0,
-			},
-		)
+	/// An empty edit box that shows `cue` until the user types.
+	pub fn search_box(parent: HWND, cue: &str, id: u16) -> Self {
+		let search = Self::edit(parent, "", id);
+		let cue = HSTRING::from(cue);
+		search.send(EM_SETCUEBANNER, 0, cue.as_ptr() as isize);
+		search
 	}
 
-	pub fn list_box(parent: HWND) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("LISTBOX"),
-				text: "",
-				style: WS_BORDER.0
-					| WS_VSCROLL.0
-					| WS_HSCROLL.0
-					| WS_TABSTOP.0
-					| LBS_NOINTEGRALHEIGHT as u32,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id: 0,
-			},
-		)
-	}
-
+	/// A thin bar the theme draws, filled as far as [`Control::set_progress`] says.
 	pub fn progress_bar(parent: HWND) -> Self {
-		let bar = Self::create(
+		Self::create(
 			parent,
 			&Recipe {
-				class: PROGRESS_CLASSW,
+				class: w!("STATIC"),
 				text: "",
-				style: 0,
+				style: SS_OWNERDRAW.0,
 				ex_style: WINDOW_EX_STYLE::default(),
-				id: 0,
+				id: ID_NONE,
 			},
-		);
-		bar.send(PBM_SETRANGE32, 0, PROGRESS_RANGE);
-		bar
+		)
 	}
 
 	/// A list view that asks its parent for the text of each row it draws.
 	pub fn virtual_list(parent: HWND, id: u16, columns: &[Column]) -> Self {
+		let style = LVS_OWNERDATA | LVS_SHOWSELALWAYS;
+		Self::list_view(parent, id, style, columns)
+	}
+
+	/// A list view of rows given in advance, without column titles.
+	pub fn table(parent: HWND, columns: &[Column]) -> Self {
+		let style = LVS_NOCOLUMNHEADER | LVS_SINGLESEL;
+		Self::list_view(parent, ID_NONE, style, columns)
+	}
+
+	fn list_view(parent: HWND, id: u16, style: u32, columns: &[Column]) -> Self {
 		let list = Self::create(
 			parent,
 			&Recipe {
 				class: WC_LISTVIEWW,
 				text: "",
-				style: WS_BORDER.0 | WS_TABSTOP.0 | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
+				style: WS_TABSTOP.0 | LVS_REPORT | style,
 				ex_style: WINDOW_EX_STYLE::default(),
 				id,
 			},
@@ -288,6 +321,16 @@ impl Control {
 		self.send(WM_SETFONT, font.0 as usize, 0);
 	}
 
+	pub fn font(self) -> HGDIOBJ {
+		HGDIOBJ(self.send(WM_GETFONT, 0, 0) as *mut c_void)
+	}
+
+	/// The window styles of the control.
+	pub fn style(self) -> i32 {
+		// SAFETY: the function only reads a value of the control.
+		unsafe { GetWindowLongPtrW(self.0, GWL_STYLE) as i32 }
+	}
+
 	pub fn text(self) -> String {
 		// SAFETY: the buffer is as long as the function is told it is.
 		unsafe {
@@ -306,6 +349,32 @@ impl Control {
 	pub fn set_enabled(self, is_enabled: bool) {
 		// SAFETY: the function only takes the window handle and a flag.
 		let _was_disabled = unsafe { EnableWindow(self.0, is_enabled) };
+	}
+
+	pub fn set_visible(self, is_visible: bool) {
+		let command = if is_visible { SW_SHOW } else { SW_HIDE };
+		// SAFETY: the function only takes the window handle and a command.
+		let _was_visible = unsafe { ShowWindow(self.0, command) };
+	}
+
+	/// Fills a progress bar up to `fraction`, from 0 to 1.
+	pub fn set_progress(self, fraction: f64) {
+		let done = (fraction.clamp(0.0, 1.0) * PROGRESS_RANGE as f64) as isize;
+		// SAFETY: the control is a live window of this thread; the theme reads the
+		// value when it draws the bar.
+		unsafe {
+			SetWindowLongPtrW(self.0, GWLP_USERDATA, done);
+			let _invalidated = InvalidateRect(Some(self.0), None, false);
+		}
+	}
+
+	/// Width of the inside of the control, without its border and scroll bar.
+	pub fn client_width(self) -> i32 {
+		let mut client = RECT::default();
+		// SAFETY: the structure outlives the call.
+		let measured = unsafe { GetClientRect(self.0, &mut client) };
+		measured.expect("a live control can be measured");
+		client.right
 	}
 
 	pub fn place(self, rectangle: Rectangle) {

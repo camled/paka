@@ -7,14 +7,19 @@ mod controls;
 mod dialogs;
 mod extract_window;
 mod fields;
+mod figures;
 mod job;
 mod launch;
 mod layout;
 mod listing;
 mod naming;
+mod operation_report;
 mod progress_view;
 mod strings;
+mod table;
 mod task_window;
+mod taskbar;
+mod theme;
 mod top_window;
 mod window;
 
@@ -27,14 +32,13 @@ use strings::Text;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Controls::{
-	ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
-	InitCommonControlsEx,
+	ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
 };
 use windows::Win32::UI::HiDpi::{
 	DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-	DispatchMessageW, GetMessageW, IsDialogMessageW, MSG, TranslateMessage,
+	DispatchMessageW, GA_ROOT, GetAncestor, GetMessageW, IsDialogMessageW, MSG, TranslateMessage,
 };
 
 fn main() {
@@ -45,7 +49,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 	Priority::default().apply()?;
 	let controls = INITCOMMONCONTROLSEX {
 		dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-		dwICC: ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
+		dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES,
 	};
 	// SAFETY: process-wide initialization, done once before any window exists.
 	unsafe {
@@ -55,13 +59,14 @@ fn run() -> Result<(), Box<dyn Error>> {
 		CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
 		let _registered = InitCommonControlsEx(&controls);
 	}
-	let window = open_window()?;
+	open_window()?;
 	let mut message = MSG::default();
 	// SAFETY: the message structure is a live variable; the loop ends when the
-	// window posts the quit message, or on an error (a negative result).
+	// last window posts the quit message, or on an error (a negative result).
 	unsafe {
 		while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-			// Lets Tab move between the controls.
+			// Lets Tab move between the controls of the window the message is for.
+			let window = GetAncestor(message.hwnd, GA_ROOT);
 			if !IsDialogMessageW(window, &message).as_bool() {
 				let _translated = TranslateMessage(&message);
 				DispatchMessageW(&message);
