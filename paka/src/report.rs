@@ -15,7 +15,6 @@ const UNKNOWN: &str = "—";
 /// Weight of the newest sample in the displayed speed; the rest smooths the jitter
 /// of short sampling intervals.
 const SPEED_SMOOTHING: f64 = 0.3;
-const BYTES_PER_MEGABYTE: f64 = 1024.0 * 1024.0;
 
 /// Turns the counters of a running operation, read at intervals, into statistics
 /// over time. Times and averages cover the current stage only, so that the time
@@ -317,11 +316,9 @@ fn percent(part: u64, whole: u64) -> String {
 	}
 }
 
+/// A speed with the unit [`bytes`] picks, such as `5.2 GB/s`.
 fn speed(bytes_per_second: f64) -> String {
-	format!(
-		"{} MB/s",
-		count((bytes_per_second / BYTES_PER_MEGABYTE).round() as u64)
-	)
+	format!("{}/s", bytes(bytes_per_second.round() as u64))
 }
 
 fn average_speed(bytes: u64, time: Duration) -> f64 {
@@ -355,4 +352,15 @@ fn time_shares(counters: &Counters) -> String {
 		share(counters.codec_time),
 		share(counters.write_time)
 	)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_speed_takes_the_unit_that_suits_it() {
+		let bytes_per_second = 5_358.0 * 1024.0 * 1024.0;
+		assert_eq!(speed(bytes_per_second), "5.2 GB/s");
+	}
 }
