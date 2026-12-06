@@ -3,8 +3,8 @@
 //! the right mouse button, where archives get "Extract here". The commands run
 //! paka-gui, which lives next to this library.
 //!
-//! `regsvr32 paka-shell.dll` registers the menus for the current user and
-//! `regsvr32 /u paka-shell.dll` removes them.
+//! `regsvr32 paka_shell.dll` registers the menus for the current user and
+//! `regsvr32 /u paka_shell.dll` removes them.
 
 mod action;
 mod factory;
