@@ -5,8 +5,11 @@
 mod controls;
 mod dialogs;
 mod job;
+mod layout;
 mod listing;
+mod progress_view;
 mod strings;
+mod top_window;
 mod window;
 
 use paka::Priority;

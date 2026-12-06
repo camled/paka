@@ -5,43 +5,35 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::iter;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::Arc;
 
-use paka::report::{self, Row};
 use paka::{
 	Archive, BlockSizes, DEFAULT_LEVEL, ExtractOptions, ExtractTask, PackOptions, PackTask,
 	Selection, Task, default_threads,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
 	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_GETDISPINFOW, LVNI_SELECTED, NMHDR,
-	NMLVDISPINFOW, PBM_SETPOS,
+	NMLVDISPINFOW,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BN_CLICKED, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, EN_CHANGE, GWLP_USERDATA,
-	GetClientRect, GetWindowLongPtrW, IDC_ARROW, KillTimer, LB_ADDSTRING, LB_RESETCONTENT,
-	LoadCursorW, MB_ICONERROR, MINMAXINFO, MessageBoxW, PostQuitMessage, RegisterClassExW, SW_SHOW,
-	SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND,
-	WM_DESTROY, WM_DROPFILES, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY, WM_SIZE, WM_TIMER,
-	WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+	BN_CLICKED, EN_CHANGE, LB_ADDSTRING, LB_RESETCONTENT, MINMAXINFO, PostQuitMessage, WM_COMMAND,
+	WM_DESTROY, WM_DROPFILES, WM_GETMINMAXINFO, WM_NOTIFY, WM_SIZE, WM_TIMER,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, w};
 
-use crate::controls::{Control, Fonts, PROGRESS_RANGE, Rectangle, Scale};
-use crate::dialogs;
-use crate::job::{Job, WM_JOB_DONE, take_result};
+use crate::controls::{Control, Fonts, Rectangle, Scale};
+use crate::dialogs::{self, Handled};
+use crate::job::{WM_JOB_DONE, take_result};
+use crate::layout::{BUTTON_WIDTH, Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT};
 use crate::listing::{Listing, columns};
+use crate::progress_view::ProgressView;
 use crate::strings::Text;
+use crate::top_window::{self, Blueprint, Handler};
 
-const CLASS_NAME: PCWSTR = w!("PakaMainWindow");
-const TITLE: PCWSTR = w!("Paka");
-const REFRESH_TIMER: usize = 1;
-const REFRESH_INTERVAL_MILLISECONDS: u32 = 100;
 /// `DragQueryFileW` returns the number of dropped files for this index.
 const DROPPED_FILE_COUNT: u32 = u32::MAX;
 /// `LVM_GETNEXTITEM` searches from the first row when it is told to start here.
@@ -66,88 +58,23 @@ const INITIAL_WIDTH: i32 = 900;
 const INITIAL_HEIGHT: i32 = 780;
 const MINIMUM_WIDTH: i32 = 640;
 const MINIMUM_HEIGHT: i32 = 600;
-const MARGIN: i32 = 10;
-const GAP: i32 = 8;
-const ROW_HEIGHT: i32 = 26;
-const LABEL_HEIGHT: i32 = 18;
-/// How far below the top of its row a label sits to line up with an edit box.
-const LABEL_DROP: i32 = 5;
-const BUTTON_WIDTH: i32 = 130;
 const NUMBER_WIDTH: i32 = 50;
 const SHORT_LABEL_WIDTH: i32 = 56;
 const SEARCH_WIDTH: i32 = 220;
 const REPORT_HEIGHT: i32 = 180;
 
-type Handled = Result<(), Box<dyn Error>>;
-
 /// Creates and shows the main window.
 pub fn open() -> windows::core::Result<HWND> {
-	// SAFETY: the class structure and the strings outlive the calls; the window
-	// procedure matches the signature the system expects.
-	let window = unsafe {
-		let instance = GetModuleHandleW(None)?.into();
-		let class = WNDCLASSEXW {
-			cbSize: size_of::<WNDCLASSEXW>() as u32,
-			lpfnWndProc: Some(window_procedure),
-			hInstance: instance,
-			hCursor: LoadCursorW(None, IDC_ARROW)?,
-			hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
-			lpszClassName: CLASS_NAME,
-			..Default::default()
-		};
-		RegisterClassExW(&class);
-		CreateWindowExW(
-			WS_EX_CONTROLPARENT,
-			CLASS_NAME,
-			TITLE,
-			WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-			CW_USEDEFAULT,
-			CW_USEDEFAULT,
-			CW_USEDEFAULT,
-			CW_USEDEFAULT,
-			None,
-			None,
-			Some(instance),
-			None,
-		)?
+	let blueprint = Blueprint {
+		class: w!("PakaMainWindow"),
+		title: dialogs::TITLE,
+		width: INITIAL_WIDTH,
+		height: INITIAL_HEIGHT,
 	};
-	let state = Box::new(MainWindow::new(window));
-	let (width, height) = (
-		state.scale.pixels(INITIAL_WIDTH),
-		state.scale.pixels(INITIAL_HEIGHT),
-	);
-	// SAFETY: the window is live and owned by this thread. The state is freed by the
-	// window procedure when the window is destroyed.
-	unsafe {
-		SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(state) as isize);
-		SetWindowPos(window, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER)?;
-		DragAcceptFiles(window, true);
-		let _was_visible = ShowWindow(window, SW_SHOW);
-	}
+	let window = top_window::open(&blueprint, MainWindow::new)?;
+	// SAFETY: the window is live and owned by this thread.
+	unsafe { DragAcceptFiles(window, true) };
 	Ok(window)
-}
-
-unsafe extern "system" fn window_procedure(
-	window: HWND,
-	message: u32,
-	wparam: WPARAM,
-	lparam: LPARAM,
-) -> LRESULT {
-	// SAFETY: the user data is null until `open` stores the state, and afterwards it
-	// points to the state until this function frees it below. Messages reach the
-	// window on its own thread only, and the state is used through shared references.
-	unsafe {
-		let state = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut MainWindow;
-		if message == WM_NCDESTROY && !state.is_null() {
-			SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-			drop(Box::from_raw(state));
-		} else if let Some(state) = state.as_ref()
-			&& state.handle(message, wparam, lparam)
-		{
-			return LRESULT(0);
-		}
-		DefWindowProcW(window, message, wparam, lparam)
-	}
 }
 
 /// The state of the main window. Message handlers can run inside one another —
@@ -174,12 +101,37 @@ struct MainWindow {
 	files: Control,
 	extract_selected: Control,
 	extract_all: Control,
-	bar: Control,
 	cancel: Control,
-	report: Control,
+	progress: ProgressView,
 	sources: RefCell<Vec<PathBuf>>,
 	listing: RefCell<Option<Listing>>,
-	job: RefCell<Option<Job>>,
+}
+
+impl Handler for MainWindow {
+	fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+		match message {
+			WM_COMMAND => {
+				let (id, notification) = (wparam.0 as u16, (wparam.0 >> 16) as u16);
+				dialogs::show_failure(self.window, self.run_command(id, u32::from(notification)));
+			}
+			WM_NOTIFY => self.answer_notification(lparam),
+			WM_DROPFILES => self.add_dropped(HDROP(wparam.0 as _)),
+			WM_TIMER => self.progress.refresh(),
+			WM_JOB_DONE => {
+				// SAFETY: the message comes from the job, and this is the only place
+				// that takes its result.
+				let result = unsafe { take_result(lparam) };
+				self.set_busy(false);
+				dialogs::show_failure(self.window, self.progress.finish(result).map(drop));
+			}
+			WM_SIZE => self.lay_out(),
+			WM_GETMINMAXINFO => self.limit_size(lparam),
+			// SAFETY: the function only takes the exit code.
+			WM_DESTROY => unsafe { PostQuitMessage(0) },
+			_ => return false,
+		}
+		true
+	}
 }
 
 impl MainWindow {
@@ -209,15 +161,13 @@ impl MainWindow {
 				ID_EXTRACT_SELECTED,
 			),
 			extract_all: Control::button(window, &Text::ExtractAll.load(), ID_EXTRACT_ALL),
-			bar: Control::progress_bar(window),
 			cancel: Control::button(window, &Text::Cancel.load(), ID_CANCEL),
-			report: Control::report(window),
+			progress: ProgressView::new(window),
 			sources: RefCell::default(),
 			listing: RefCell::default(),
-			job: RefCell::default(),
 		};
 		main_window.set_fonts(Fonts::new(scale));
-		main_window.report.set_text(&Text::Hint.load());
+		main_window.progress.show(&Text::Hint.load());
 		main_window.set_busy(false);
 		main_window
 	}
@@ -246,32 +196,7 @@ impl MainWindow {
 		for control in with_text_font {
 			control.set_font(fonts.text);
 		}
-		self.report.set_font(fonts.fixed_width);
-	}
-
-	/// Handles a message; false leaves it to the default procedure.
-	fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
-		match message {
-			WM_COMMAND => {
-				let (id, notification) = (wparam.0 as u16, (wparam.0 >> 16) as u16);
-				self.show_failure(self.run_command(id, u32::from(notification)));
-			}
-			WM_NOTIFY => self.answer_notification(lparam),
-			WM_DROPFILES => self.add_dropped(HDROP(wparam.0 as _)),
-			WM_TIMER => self.show_progress(),
-			WM_JOB_DONE => {
-				// SAFETY: the message comes from the job, and this is the only place
-				// that takes its result.
-				let result = unsafe { take_result(lparam) };
-				self.show_failure(self.finish_job(result));
-			}
-			WM_SIZE => self.lay_out(),
-			WM_GETMINMAXINFO => self.limit_size(lparam),
-			// SAFETY: the function only takes the exit code.
-			WM_DESTROY => unsafe { PostQuitMessage(0) },
-			_ => return false,
-		}
-		true
+		self.progress.set_fonts(fonts);
 	}
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
@@ -284,18 +209,10 @@ impl MainWindow {
 			(ID_SEARCH, EN_CHANGE) => self.search_archive(),
 			(ID_EXTRACT_SELECTED, BN_CLICKED) => return self.extract_selected(),
 			(ID_EXTRACT_ALL, BN_CLICKED) => return self.extract_all(),
-			(ID_CANCEL, BN_CLICKED) => self.cancel_job(),
+			(ID_CANCEL, BN_CLICKED) => self.progress.cancel(),
 			_ => {}
 		}
 		Ok(())
-	}
-
-	fn show_failure(&self, handled: Handled) {
-		if let Err(error) = handled {
-			let text = HSTRING::from(error.to_string());
-			// SAFETY: the strings are NUL-terminated and outlive the call.
-			unsafe { MessageBoxW(Some(self.window), &text, TITLE, MB_ICONERROR) };
-		}
 	}
 
 	fn add_sources(&self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -348,10 +265,15 @@ impl MainWindow {
 	}
 
 	fn open_archive(&self) -> Handled {
-		let Some(path) = dialogs::choose_archive_to_open(self.window)? else {
-			return Ok(());
-		};
-		let listing = Listing::open(&path)?;
+		match dialogs::choose_archive_to_open(self.window)? {
+			Some(path) => self.show_archive(&path),
+			None => Ok(()),
+		}
+	}
+
+	/// Opens an archive and lists its files.
+	pub fn show_archive(&self, path: &Path) -> Handled {
+		let listing = Listing::open(path)?;
 		self.listing.replace(Some(listing));
 		self.search_archive();
 		Ok(())
@@ -423,60 +345,8 @@ impl MainWindow {
 	}
 
 	fn start(&self, task: Arc<dyn Task>) {
-		self.job.replace(Some(Job::start(task, self.window)));
+		self.progress.start(task);
 		self.set_busy(true);
-		// SAFETY: the window is live; the timer is killed when the job ends.
-		unsafe {
-			SetTimer(
-				Some(self.window),
-				REFRESH_TIMER,
-				REFRESH_INTERVAL_MILLISECONDS,
-				None,
-			)
-		};
-	}
-
-	fn cancel_job(&self) {
-		if let Some(job) = self.job.borrow().as_ref() {
-			job.cancel();
-		}
-	}
-
-	fn show_progress(&self) {
-		let shown = self.job.borrow_mut().as_mut().map(|job| {
-			let snapshot = job.snapshot();
-			let rows = snapshot.rows(job.current_path(&snapshot));
-			(snapshot.fraction(), rows)
-		});
-		if let Some((fraction, rows)) = shown {
-			self.bar
-				.send(PBM_SETPOS, (fraction * PROGRESS_RANGE as f64) as usize, 0);
-			self.report.set_text(&lines(&rows, &[]));
-		}
-	}
-
-	fn finish_job(&self, result: Result<paka::Outcome, paka::Error>) -> Handled {
-		self.job.replace(None);
-		// SAFETY: the window is live and the timer was set by `start`.
-		unsafe { KillTimer(Some(self.window), REFRESH_TIMER)? };
-		self.set_busy(false);
-		let bar_position = match result {
-			Ok(_) => PROGRESS_RANGE as usize,
-			Err(_) => 0,
-		};
-		self.bar.send(PBM_SETPOS, bar_position, 0);
-		match result {
-			Ok(outcome) => {
-				self.report
-					.set_text(&lines(&outcome.summary, &outcome.failures));
-			}
-			Err(paka::Error::Cancelled) => self.report.set_text(&Text::Cancelled.load()),
-			Err(error) => {
-				self.report.set_text(&error.to_string());
-				return Err(error.into());
-			}
-		}
-		Ok(())
 	}
 
 	fn set_busy(&self, is_busy: bool) {
@@ -531,23 +401,16 @@ impl MainWindow {
 	}
 
 	fn lay_out(&self) {
-		let mut client = RECT::default();
-		// SAFETY: the window is live and the rectangle is a live variable.
-		unsafe { GetClientRect(self.window, &mut client) }.expect("a live window has a size");
-		let frame = Frame {
-			scale: self.scale,
-			left: self.scale.pixels(MARGIN),
-			right: client.right - self.scale.pixels(MARGIN),
-		};
+		let frame = Frame::of(self.window, self.scale);
 		let archive_top = self.lay_out_pack_section(&frame);
-		let archive_bottom = self.lay_out_progress_section(&frame, client.bottom);
+		let archive_bottom = self.lay_out_progress_section(&frame);
 		self.lay_out_archive_section(&frame, archive_top, archive_bottom);
 	}
 
 	/// Places the controls for packing at the top; returns where they end.
 	fn lay_out_pack_section(&self, frame: &Frame) -> i32 {
 		let [gap, row, button] = [GAP, ROW_HEIGHT, BUTTON_WIDTH].map(|size| frame.pixels(size));
-		let mut y = frame.pixels(MARGIN);
+		let mut y = frame.top;
 		self.sources_label
 			.place(frame.span(y, frame.pixels(LABEL_HEIGHT)));
 		y += frame.pixels(LABEL_HEIGHT);
@@ -576,16 +439,17 @@ impl MainWindow {
 	}
 
 	/// Places the progress bar and the report at the bottom; returns where they begin.
-	fn lay_out_progress_section(&self, frame: &Frame, bottom: i32) -> i32 {
+	fn lay_out_progress_section(&self, frame: &Frame) -> i32 {
 		let [gap, row, button] = [GAP, ROW_HEIGHT, BUTTON_WIDTH].map(|size| frame.pixels(size));
 		let report_height = frame.pixels(REPORT_HEIGHT);
-		let report_top = bottom - frame.pixels(MARGIN) - report_height;
+		let report_top = frame.bottom - report_height;
 		let bar_top = report_top - gap - row;
-		self.report.place(frame.span(report_top, report_height));
-		self.bar.place(Rectangle {
+		let bar = Rectangle {
 			width: frame.width() - button - gap,
 			..frame.span(bar_top, row)
-		});
+		};
+		self.progress
+			.place(bar, frame.span(report_top, report_height));
 		self.cancel.place(frame.at_right(bar_top));
 		bar_top - gap
 	}
@@ -615,67 +479,8 @@ impl MainWindow {
 	}
 }
 
-/// The horizontal extent the controls are laid out in, in pixels.
-struct Frame {
-	scale: Scale,
-	left: i32,
-	right: i32,
-}
-
-impl Frame {
-	fn pixels(&self, size: i32) -> i32 {
-		self.scale.pixels(size)
-	}
-
-	fn width(&self) -> i32 {
-		self.right - self.left
-	}
-
-	/// The whole width, at the given height.
-	fn span(&self, y: i32, height: i32) -> Rectangle {
-		Rectangle {
-			x: self.left,
-			y,
-			width: self.width(),
-			height,
-		}
-	}
-
-	/// One row high and `width` design units wide.
-	fn cell(&self, x: i32, y: i32, width: i32) -> Rectangle {
-		Rectangle {
-			x,
-			y,
-			width: self.pixels(width),
-			height: self.pixels(ROW_HEIGHT),
-		}
-	}
-
-	/// A label lined up with the edit boxes of the row that starts at `y`.
-	fn label(&self, x: i32, y: i32, width: i32) -> Rectangle {
-		Rectangle {
-			x,
-			y: y + self.pixels(LABEL_DROP),
-			width: self.pixels(width),
-			height: self.pixels(LABEL_HEIGHT),
-		}
-	}
-
-	/// A button at the right edge.
-	fn at_right(&self, y: i32) -> Rectangle {
-		self.cell(self.right - self.pixels(BUTTON_WIDTH), y, BUTTON_WIDTH)
-	}
-}
-
 /// The number typed into an edit box.
 fn number<T: std::str::FromStr>(edit: Control, not_number: Text) -> Result<T, Box<dyn Error>> {
 	let parsed = edit.text().trim().parse();
 	parsed.map_err(|_| not_number.load().into())
-}
-
-/// The text of the report box: the rows, then what was skipped.
-fn lines(rows: &[Row], failures: &[paka::Failure]) -> String {
-	let rows = rows.iter().map(report::line);
-	let failures = failures.iter().map(ToString::to_string);
-	rows.chain(failures).collect::<Vec<_>>().join("\r\n")
 }

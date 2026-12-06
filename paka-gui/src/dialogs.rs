@@ -1,5 +1,6 @@
 //! The system dialogs for choosing files and folders.
 
+use std::error::Error;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -12,9 +13,25 @@ use windows::Win32::UI::Shell::{
 	FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog,
 	IShellItem, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::strings::Text;
+
+/// The title of the windows and message boxes.
+pub const TITLE: &str = "Paka";
+
+/// What a handler of a user action returns: a failure is shown to the user.
+pub type Handled = std::result::Result<(), Box<dyn Error>>;
+
+/// Tells the user why an action failed.
+pub fn show_failure(owner: HWND, handled: Handled) {
+	if let Err(error) = handled {
+		let text = HSTRING::from(error.to_string());
+		// SAFETY: the strings are NUL-terminated and outlive the call.
+		unsafe { MessageBoxW(Some(owner), &text, &HSTRING::from(TITLE), MB_ICONERROR) };
+	}
+}
 
 /// Asks for an existing archive; `None` if the user changed their mind.
 pub fn choose_archive_to_open(owner: HWND) -> Result<Option<PathBuf>> {
