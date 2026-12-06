@@ -8,7 +8,7 @@ use std::time::Instant;
 use paka::report;
 use paka::{
 	Archive, BLOCK_SIZES, BlockSizes, DEFAULT_LEVEL, Error, ExtractOptions, ExtractTask, LEVELS,
-	PackTask, Selection, Task,
+	PackTask, Priority, Selection, Task,
 };
 
 use crate::panel::watch;
@@ -39,10 +39,12 @@ Usage:
   paka pack    <archive> <source>... [options]
   paka list    <archive> [directory]
   paka find    <archive> <fragment>
-  paka extract <archive> <destination> [path]... [--threads N]
+  paka extract <archive> <destination> [path]... [--threads N] [--priority P]
 
 Options:
   -t, --threads N          worker threads; default: one per logical processor
+  -p, --priority P         low lets other programs have the processor first, normal
+                           competes with them; default low
   -h, --help               show this text
 
 Options of pack:
@@ -81,6 +83,19 @@ pub struct Pack(pub PackTask);
 impl Command for Pack {
 	fn run(&self) -> Result<Completion, Error> {
 		run_watched(&self.0)
+	}
+}
+
+/// A command run at the priority given on the command line.
+pub struct Prioritized {
+	pub priority: Priority,
+	pub command: Box<dyn Command>,
+}
+
+impl Command for Prioritized {
+	fn run(&self) -> Result<Completion, Error> {
+		self.priority.apply()?;
+		self.command.run()
 	}
 }
 

@@ -75,6 +75,39 @@ fn packing_and_extracting_exit_with_zero_and_restore_the_files() {
 }
 
 #[test]
+fn packing_and_extracting_at_normal_priority_restore_the_files() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", &data(10 * KIBIBYTE, 1));
+
+	let packed = paka([
+		"pack".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("source").as_os_str(),
+		"--priority".as_ref(),
+		"normal".as_ref(),
+	]);
+	let extracted = paka([
+		"extract".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("extracted").as_os_str(),
+		"-p".as_ref(),
+		"normal".as_ref(),
+	]);
+
+	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
+	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn an_unknown_priority_gives_exit_code_two() {
+	let run = paka(["pack", "archive.paka", "source", "--priority", "high"]);
+
+	assert_eq!(run.status.code(), Some(2));
+	assert!(stderr(&run).contains("Unknown priority: high"));
+}
+
+#[test]
 fn packing_prints_a_summary_to_the_error_stream_only() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", &data(10 * KIBIBYTE, 1));

@@ -8,6 +8,7 @@ mod job;
 mod listing;
 mod window;
 
+use paka::Priority;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Controls::{
 	ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
@@ -23,11 +24,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, Result, w};
 
 fn main() {
-	if let Err(error) = run() {
-		let text = HSTRING::from(error.message());
-		// SAFETY: the strings are NUL-terminated and outlive the call.
-		unsafe { MessageBoxW(None, &text, w!("Paka"), MB_ICONERROR) };
+	if let Err(error) = Priority::default().apply() {
+		show_error(&error.to_string());
+	} else if let Err(error) = run() {
+		show_error(&error.message());
 	}
+}
+
+fn show_error(message: &str) {
+	let text = HSTRING::from(message);
+	// SAFETY: the strings are NUL-terminated and outlive the call.
+	unsafe { MessageBoxW(None, &text, w!("Paka"), MB_ICONERROR) };
 }
 
 fn run() -> Result<()> {

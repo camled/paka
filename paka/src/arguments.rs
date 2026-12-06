@@ -6,9 +6,9 @@ use std::vec;
 
 use lexopt::prelude::*;
 use lexopt::{Error, Parser};
-use paka::{ExtractOptions, PackOptions, PackTask, default_threads};
+use paka::{ExtractOptions, PackOptions, PackTask, Priority, default_threads};
 
-use crate::commands::{Command, Extract, Find, Help, List, Pack};
+use crate::commands::{Command, Extract, Find, Help, List, Pack, Prioritized};
 
 type Parsed = Result<Box<dyn Command>, Error>;
 
@@ -36,11 +36,13 @@ pub fn parse() -> Parsed {
 
 fn pack(mut parser: Parser) -> Parsed {
 	let mut options = PackOptions::default();
+	let mut priority = Priority::default();
 	let mut values = Vec::new();
 	while let Some(argument) = parser.next()? {
 		match argument {
 			Short('l') | Long("level") => options.level = parser.value()?.parse()?,
 			Short('t') | Long("threads") => options.threads = parser.value()?.parse()?,
+			Short('p') | Long("priority") => priority = parser.value()?.parse()?,
 			Short('s') | Long("small-block") => options.blocks.small = size(&mut parser)?,
 			Short('b') | Long("large-block") => options.blocks.large = size(&mut parser)?,
 			Value(value) => values.push(value),
@@ -53,7 +55,8 @@ fn pack(mut parser: Parser) -> Parsed {
 	if sources.is_empty() {
 		return Err(missing("source"));
 	}
-	Ok(Box::new(Pack(PackTask::new(archive, sources, options))))
+	let command = Box::new(Pack(PackTask::new(archive, sources, options)));
+	Ok(Box::new(Prioritized { priority, command }))
 }
 
 fn list(parser: Parser) -> Parsed {
@@ -78,10 +81,12 @@ fn find(parser: Parser) -> Parsed {
 
 fn extract(mut parser: Parser) -> Parsed {
 	let mut threads = default_threads();
+	let mut priority = Priority::default();
 	let mut values = Vec::new();
 	while let Some(argument) = parser.next()? {
 		match argument {
 			Short('t') | Long("threads") => threads = parser.value()?.parse()?,
+			Short('p') | Long("priority") => priority = parser.value()?.parse()?,
 			Value(value) => values.push(value),
 			option => return Err(option.unexpected()),
 		}
@@ -89,14 +94,16 @@ fn extract(mut parser: Parser) -> Parsed {
 	let mut values = values.into_iter();
 	let archive = required(&mut values, "archive")?.into();
 	let destination = required(&mut values, "destination")?.into();
-	Ok(Box::new(Extract {
+	let extract = Extract {
 		archive,
 		options: ExtractOptions {
 			destination,
 			threads,
 		},
 		paths: values.map(ValueExt::string).collect::<Result<_, _>>()?,
-	}))
+	};
+	let command = Box::new(extract);
+	Ok(Box::new(Prioritized { priority, command }))
 }
 
 /// The value of the option just read, as a size: bytes, or a number of the unit its

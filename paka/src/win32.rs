@@ -24,7 +24,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 	FileBasicInfo, FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Threading::{
+	BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+use crate::Priority;
 
 pub(crate) use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -102,6 +107,22 @@ pub(crate) fn stamp(file: &File, modified: u64, attributes: u32) -> io::Result<(
 		},
 	};
 	set_information(file, FileBasicInfo, &information)
+}
+
+/// Gives the current process, all of its threads included, the priority class
+/// that stands for `priority`.
+pub(crate) fn set_process_priority(priority: Priority) -> io::Result<()> {
+	let class = match priority {
+		Priority::Normal => NORMAL_PRIORITY_CLASS,
+		Priority::Low => BELOW_NORMAL_PRIORITY_CLASS,
+	};
+	// SAFETY: the pseudo handle of the current process is always valid.
+	let succeeded = unsafe { SetPriorityClass(GetCurrentProcess(), class) };
+	if succeeded == 0 {
+		Err(io::Error::last_os_error())
+	} else {
+		Ok(())
+	}
 }
 
 /// A FILETIME value as local time, `YYYY-MM-DD hh:mm:ss`.
