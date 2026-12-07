@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{iter, slice};
 
 use paka::{Archive, ExtractOptions, ExtractTask, Selection, Task};
 use windows::Win32::Foundation::HWND;
@@ -138,7 +139,7 @@ struct ArchivePart {
 
 impl Extraction for ArchivePart {
 	fn plan(&self) -> Vec<Row> {
-		path_rows(std::slice::from_ref(&self.path))
+		path_rows(slice::from_ref(&self.path))
 	}
 
 	fn tasks(&self, destination: &Path, threads: usize) -> Tasks {
@@ -148,7 +149,7 @@ impl Extraction for ArchivePart {
 			destination.to_owned(),
 			threads,
 		);
-		Box::new(std::iter::once(Ok(task)))
+		Box::new(iter::once(Ok(task)))
 	}
 }
 

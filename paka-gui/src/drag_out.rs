@@ -3,6 +3,8 @@
 //! the disk in between.
 
 use std::collections::HashSet;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
@@ -15,7 +17,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::{
-	DATADIR_GET, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC,
+	DATADIR_GET, FORMATETC, IAdviseSink, IBindCtx, IDataObject, IDataObject_Impl, IEnumFORMATETC,
 	IEnumSTATDATA, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG,
 	STGC, STGMEDIUM, STGMEDIUM_0, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END,
 	STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
@@ -27,7 +29,7 @@ use windows::Win32::System::Memory::{
 use windows::Win32::System::Ole::{
 	DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, IDropSource, IDropSource_Impl,
 };
-use windows::Win32::System::SystemServices::MK_LBUTTON;
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{
 	CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, FD_ATTRIBUTES, FD_FILESIZE, FD_PROGRESSUI,
 	FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, IDataObjectAsyncCapability,
@@ -35,6 +37,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
 
+use crate::dialogs::Handled;
 use crate::strings::Text;
 
 /// The longest name a file descriptor holds, in UTF-16 units, without the NUL.
@@ -42,10 +45,7 @@ const LONGEST_NAME: usize = 259;
 const SEPARATOR: char = '\\';
 
 /// Lets the user drag the files out of the window until they drop or cancel them.
-pub fn drag(
-	archive: Arc<Archive>,
-	files: &[u32],
-) -> std::result::Result<(), Box<dyn std::error::Error>> {
+pub fn drag(archive: Arc<Archive>, files: &[u32]) -> Handled {
 	let items = items(&archive, files)?;
 	if items.is_empty() {
 		return Ok(());
@@ -199,7 +199,7 @@ impl VirtualFiles {
 			Ok(STGMEDIUM {
 				tymed: TYMED_HGLOBAL.0 as u32,
 				u: STGMEDIUM_0 { hGlobal: memory },
-				pUnkForRelease: std::mem::ManuallyDrop::new(None),
+				pUnkForRelease: ManuallyDrop::new(None),
 			})
 		}
 	}
@@ -229,9 +229,9 @@ impl VirtualFiles {
 		Ok(STGMEDIUM {
 			tymed: TYMED_ISTREAM.0 as u32,
 			u: STGMEDIUM_0 {
-				pstm: std::mem::ManuallyDrop::new(Some(stream)),
+				pstm: ManuallyDrop::new(Some(stream)),
 			},
-			pUnkForRelease: std::mem::ManuallyDrop::new(None),
+			pUnkForRelease: ManuallyDrop::new(None),
 		})
 	}
 }
@@ -345,7 +345,7 @@ impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
 		Ok(self.is_async.load(Relaxed).into())
 	}
 
-	fn StartOperation(&self, _context: Ref<windows::Win32::System::Com::IBindCtx>) -> Result<()> {
+	fn StartOperation(&self, _context: Ref<IBindCtx>) -> Result<()> {
 		self.is_in_operation.store(true, Relaxed);
 		Ok(())
 	}
@@ -354,12 +354,7 @@ impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
 		Ok(self.is_in_operation.load(Relaxed).into())
 	}
 
-	fn EndOperation(
-		&self,
-		_result: HRESULT,
-		_context: Ref<windows::Win32::System::Com::IBindCtx>,
-		_effects: u32,
-	) -> Result<()> {
+	fn EndOperation(&self, _result: HRESULT, _context: Ref<IBindCtx>, _effects: u32) -> Result<()> {
 		self.is_in_operation.store(false, Relaxed);
 		Ok(())
 	}
@@ -376,7 +371,7 @@ struct FileStream {
 }
 
 impl ISequentialStream_Impl for FileStream_Impl {
-	fn Read(&self, buffer: *mut core::ffi::c_void, len: u32, read: *mut u32) -> HRESULT {
+	fn Read(&self, buffer: *mut c_void, len: u32, read: *mut u32) -> HRESULT {
 		// SAFETY: the caller passes a buffer of `len` bytes.
 		let target = unsafe { std::slice::from_raw_parts_mut(buffer as *mut u8, len as usize) };
 		let mut filled = 0;
@@ -407,7 +402,7 @@ impl ISequentialStream_Impl for FileStream_Impl {
 		}
 	}
 
-	fn Write(&self, _buffer: *const core::ffi::c_void, _len: u32, _written: *mut u32) -> HRESULT {
+	fn Write(&self, _buffer: *const c_void, _len: u32, _written: *mut u32) -> HRESULT {
 		STG_E_INVALIDFUNCTION
 	}
 }
@@ -484,11 +479,7 @@ impl IStream_Impl for FileStream_Impl {
 struct DropSource;
 
 impl IDropSource_Impl for DropSource_Impl {
-	fn QueryContinueDrag(
-		&self,
-		is_escape_pressed: BOOL,
-		keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
-	) -> HRESULT {
+	fn QueryContinueDrag(&self, is_escape_pressed: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
 		if is_escape_pressed.as_bool() {
 			DRAGDROP_S_CANCEL
 		} else if keys & MK_LBUTTON != MK_LBUTTON {

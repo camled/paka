@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-use crate::controls::{Rectangle, Scale};
+use crate::controls::{Control, Rectangle, Scale};
 
 // Sizes at the design resolution.
 pub const MARGIN: i32 = 12;
@@ -21,7 +21,7 @@ pub const FIELD_HEIGHT: i32 = LABEL_HEIGHT + LABEL_GAP + ROW_HEIGHT;
 
 /// The client area of a window less the margins, in pixels.
 pub struct Frame {
-	pub scale: Scale,
+	scale: Scale,
 	pub left: i32,
 	pub right: i32,
 	pub top: i32,
@@ -88,7 +88,7 @@ impl Frame {
 
 	/// Buttons in a row ending at the right edge, in the given order; returns
 	/// where the leftmost begins.
-	pub fn buttons_at_right(&self, y: i32, buttons: &[crate::controls::Control]) -> i32 {
+	pub fn buttons_at_right(&self, y: i32, buttons: &[Control]) -> i32 {
 		let [gap, width] = [GAP, BUTTON_WIDTH].map(|size| self.pixels(size));
 		let mut x = self.right + gap;
 		for button in buttons.iter().rev() {

@@ -115,7 +115,7 @@ impl Text {
 		// process, and returns its length.
 		unsafe {
 			let module = GetModuleHandleW(None).expect("the module of the process exists");
-			let pointer = PWSTR(&raw mut text as *mut u16);
+			let pointer = PWSTR((&raw mut text).cast());
 			let len = LoadStringW(Some(module.into()), self as u32, pointer, READ_ONLY_POINTER);
 			assert!(len > 0, "every text is in the resources");
 			String::from_utf16_lossy(std::slice::from_raw_parts(text, len as usize))
