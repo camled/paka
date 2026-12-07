@@ -1,6 +1,8 @@
 //! The names the windows suggest for new archives and for extraction folders.
 
-use std::ffi::OsString;
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use paka_naming::{archive_file_name, archive_name};
@@ -36,16 +38,44 @@ pub fn named_destination(folder: &Path, archives: &[PathBuf]) -> PathBuf {
 }
 
 /// Where each archive is extracted to when the user chose `destination`: one
-/// archive straight into it, several each into a folder named after it.
+/// archive straight into it, several each into a folder of its own named after
+/// it.
 pub fn extraction_targets(destination: &Path, archives: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
-	let target = |archive: &PathBuf| match (archives.len(), archive.file_stem()) {
-		(1, _) | (_, None) => destination.to_owned(),
-		(_, Some(stem)) => destination.join(stem),
+	if let [archive] = archives {
+		return vec![(archive.clone(), destination.to_owned())];
+	}
+	let mut taken = HashSet::new();
+	let mut target = |archive: &PathBuf| match archive.file_stem() {
+		Some(stem) => {
+			let name = untaken_name(stem, &taken);
+			taken.insert(folded(&name));
+			destination.join(name)
+		}
+		None => destination.to_owned(),
 	};
 	archives
 		.iter()
 		.map(|archive| (archive.clone(), target(archive)))
 		.collect()
+}
+
+/// The name, or the first of `name (2)`, `name (3)`... whose [`folded`] form is
+/// not taken.
+fn untaken_name(name: &OsStr, taken: &HashSet<String>) -> OsString {
+	let numbered = (2..).map(|number: u32| {
+		let mut numbered = name.to_owned();
+		numbered.push(format!(" ({number})"));
+		numbered
+	});
+	iter::once(name.to_owned())
+		.chain(numbered)
+		.find(|candidate| !taken.contains(&folded(candidate)))
+		.expect("fewer names are taken than there are numbers")
+}
+
+/// A name ignoring case, as Windows compares names.
+fn folded(name: &OsStr) -> String {
+	name.to_string_lossy().to_lowercase()
 }
 
 /// Where each archive is extracted to when all go straight into `destination`.
@@ -93,6 +123,14 @@ mod tests {
 			(PathBuf::from(r"C:\b.paka"), PathBuf::from(r"E:\x\b")),
 		];
 		assert_eq!(targets, expected);
+	}
+
+	#[test]
+	fn archives_of_the_same_name_are_extracted_into_folders_of_their_own() {
+		let archives = paths(&[r"C:\a\x.paka", r"C:\b\X.paka", r"C:\c\x.paka"]);
+		let targets = extraction_targets(Path::new(r"E:\d"), &archives);
+		let folders: Vec<PathBuf> = targets.into_iter().map(|(_, folder)| folder).collect();
+		assert_eq!(folders, paths(&[r"E:\d\x", r"E:\d\X (2)", r"E:\d\x (3)"]));
 	}
 
 	#[test]
