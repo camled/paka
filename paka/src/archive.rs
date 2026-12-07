@@ -58,13 +58,6 @@ pub struct Selection {
 	pub(crate) empty_directories: Vec<u32>,
 }
 
-impl Selection {
-	/// Number of the selected files.
-	pub fn file_count(&self) -> u64 {
-		self.files.len() as u64
-	}
-}
-
 impl Archive {
 	/// Opens an archive and loads its index.
 	pub fn open(path: &Path) -> Result<Self, Error> {
