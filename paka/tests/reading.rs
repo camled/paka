@@ -290,6 +290,17 @@ fn files_sharing_a_block_have_packed_sizes_estimated_in_proportion_to_their_size
 }
 
 #[test]
+fn an_empty_file_alone_in_a_block_has_an_exact_packed_size_of_zero() {
+	let fixture = Fixture::new();
+	fixture.write("source\\empty.txt", b"");
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(archive.packed_size(0), PackedSize::Exact(0));
+}
+
+#[test]
 fn statistics_count_the_files_the_directories_and_their_sizes() {
 	let fixture = Fixture::new();
 	fixture.write("source\\a\\b\\x.bin", &data(3 * KIBIBYTE, 1));

@@ -107,7 +107,8 @@ impl Archive {
 	pub fn packed_size(&self, file: u32) -> PackedSize {
 		let index = &self.index;
 		let block = index.file_block[file as usize];
-		if block == NO_BLOCK {
+		// An empty file may share a block that holds no bytes at all.
+		if block == NO_BLOCK || index.lengths[file as usize] == 0 {
 			return PackedSize::Exact(0);
 		}
 		if index.is_chunked(file) {
