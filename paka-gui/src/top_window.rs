@@ -12,10 +12,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-	CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW,
-	IDC_ARROW, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOZORDER,
-	SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
-	WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
+	GetCursorPos, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO,
+	PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+	ShowWindow, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN,
+	WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
@@ -44,6 +45,9 @@ pub struct Blueprint<'a> {
 	/// Size at the design resolution.
 	pub width: i32,
 	pub height: i32,
+	/// The smallest size the user can make it, at the design resolution.
+	pub minimum_width: i32,
+	pub minimum_height: i32,
 }
 
 /// The handler of a window and the theme it is painted in.
@@ -51,6 +55,8 @@ struct Window<H> {
 	handler: H,
 	theme: RefCell<Theme>,
 	scale: Scale,
+	/// The smallest size, in pixels.
+	minimum: POINT,
 }
 
 /// Creates and shows a window whose messages go to the state `make` builds.
@@ -61,6 +67,9 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 		let instance = GetModuleHandleW(None)?.into();
 		let class = WNDCLASSEXW {
 			cbSize: size_of::<WNDCLASSEXW>() as u32,
+			// The controls move when the size changes, so all of the window is
+			// painted again, not only the part the change uncovers.
+			style: CS_HREDRAW | CS_VREDRAW,
 			lpfnWndProc: Some(window_procedure::<H>),
 			hInstance: instance,
 			hIcon: LoadIconW(Some(instance), APPLICATION_ICON)?,
@@ -91,6 +100,10 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 		handler: make(window),
 		theme: RefCell::new(Theme::new(Palette::of_system(), scale)),
 		scale,
+		minimum: POINT {
+			x: scale.pixels(blueprint.minimum_width),
+			y: scale.pixels(blueprint.minimum_height),
+		},
 	});
 	state.theme.borrow().apply(window);
 	// SAFETY: the window is live and owned by this thread. The state is freed by the
@@ -118,6 +131,12 @@ impl<H: Handler> Window<H> {
 	) -> Option<LRESULT> {
 		if message == WM_SETTINGCHANGE && theme::is_color_set_change(lparam) {
 			self.follow_system_theme(window);
+		}
+		if message == WM_GETMINMAXINFO {
+			// SAFETY: the parameter of WM_GETMINMAXINFO points to this structure.
+			let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+			limits.ptMinTrackSize = self.minimum;
+			return Some(LRESULT(0));
 		}
 		let painted = self.theme.borrow().answer(window, message, wparam, lparam);
 		painted.or_else(|| {

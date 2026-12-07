@@ -28,6 +28,8 @@ const ID_ADD_FOLDER: u16 = 102;
 // Size at the design resolution.
 const WIDTH: i32 = 520;
 const HEIGHT: i32 = 540;
+const MINIMUM_WIDTH: i32 = 440;
+const MINIMUM_HEIGHT: i32 = 480;
 
 /// Opens the window for packing `sources`, suggesting an archive in `folder`.
 pub fn open(folder: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
@@ -53,6 +55,8 @@ fn open_for(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND
 		title: &Text::AddTitle.load(),
 		width: WIDTH,
 		height: HEIGHT,
+		minimum_width: MINIMUM_WIDTH,
+		minimum_height: MINIMUM_HEIGHT,
 	};
 	task_window::open(&blueprint, |window| AddForm {
 		window,

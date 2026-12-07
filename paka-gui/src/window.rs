@@ -18,8 +18,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BN_CLICKED, EN_CHANGE, MINMAXINFO, WM_COMMAND, WM_DROPFILES, WM_GETMINMAXINFO, WM_NOTIFY,
-	WM_SIZE,
+	BN_CLICKED, EN_CHANGE, WM_COMMAND, WM_DROPFILES, WM_NOTIFY, WM_SIZE,
 };
 use windows::core::w;
 
@@ -75,6 +74,8 @@ fn open_main(prepare: impl FnOnce(&MainWindow)) -> windows::core::Result<HWND> {
 		title: dialogs::TITLE,
 		width: INITIAL_WIDTH,
 		height: INITIAL_HEIGHT,
+		minimum_width: MINIMUM_WIDTH,
+		minimum_height: MINIMUM_HEIGHT,
 	};
 	let window = top_window::open(&blueprint, |window| {
 		let main_window = MainWindow::new(window);
@@ -118,7 +119,6 @@ impl Handler for MainWindow {
 				dialogs::show_failure(self.window, self.open_dropped(dropped));
 			}
 			WM_SIZE => self.lay_out(),
-			WM_GETMINMAXINFO => self.limit_size(lparam),
 			_ => return false,
 		}
 		true
@@ -296,13 +296,6 @@ impl MainWindow {
 			written += 1;
 		}
 		*room.get_mut(written).unwrap_or(terminator) = 0;
-	}
-
-	fn limit_size(&self, lparam: LPARAM) {
-		// SAFETY: the parameter of WM_GETMINMAXINFO points to this structure.
-		let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-		limits.ptMinTrackSize.x = self.scale.pixels(MINIMUM_WIDTH);
-		limits.ptMinTrackSize.y = self.scale.pixels(MINIMUM_HEIGHT);
 	}
 
 	fn lay_out(&self) {

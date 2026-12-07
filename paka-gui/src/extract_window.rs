@@ -24,6 +24,8 @@ const ID_BROWSE: u16 = 100;
 // Size at the design resolution.
 const WIDTH: i32 = 520;
 const HEIGHT: i32 = 500;
+const MINIMUM_WIDTH: i32 = 440;
+const MINIMUM_HEIGHT: i32 = 440;
 
 /// Where each archive goes, given the destination in the window.
 type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
@@ -81,6 +83,8 @@ fn open_for(
 		title: &Text::ExtractTitle.load(),
 		width: WIDTH,
 		height: HEIGHT,
+		minimum_width: MINIMUM_WIDTH,
+		minimum_height: MINIMUM_HEIGHT,
 	};
 	task_window::open(&blueprint, |window| ExtractForm {
 		window,
