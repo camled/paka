@@ -27,9 +27,9 @@ const ID_ADD_FILES: u16 = 101;
 const ID_ADD_FOLDER: u16 = 102;
 // Size at the design resolution.
 const WIDTH: i32 = 520;
-const HEIGHT: i32 = 540;
+const HEIGHT: i32 = 400;
 const MINIMUM_WIDTH: i32 = 440;
-const MINIMUM_HEIGHT: i32 = 480;
+const MINIMUM_HEIGHT: i32 = 300;
 
 /// Opens the window for packing `sources`, suggesting an archive in `folder`.
 pub fn open(folder: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {

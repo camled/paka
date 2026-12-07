@@ -23,9 +23,9 @@ use crate::top_window::Blueprint;
 const ID_BROWSE: u16 = 100;
 // Size at the design resolution.
 const WIDTH: i32 = 520;
-const HEIGHT: i32 = 500;
+const HEIGHT: i32 = 400;
 const MINIMUM_WIDTH: i32 = 440;
-const MINIMUM_HEIGHT: i32 = 440;
+const MINIMUM_HEIGHT: i32 = 300;
 
 /// Where each archive goes, given the destination in the window.
 type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
