@@ -108,6 +108,7 @@ struct MainWindow {
 	statistics: Table,
 	status: Control,
 	listing: RefCell<Option<Listing>>,
+	fonts: Fonts,
 }
 
 impl Handler for MainWindow {
@@ -152,12 +153,13 @@ impl MainWindow {
 			statistics: Table::new(window, PANEL_LABEL_WIDTH),
 			status: Control::muted_label(window, &Text::Hint.load()),
 			listing: RefCell::default(),
+			fonts: Fonts::new(scale),
 		};
-		main_window.set_fonts(Fonts::new(scale));
+		main_window.set_fonts(&main_window.fonts);
 		main_window
 	}
 
-	fn set_fonts(&self, fonts: Fonts) {
+	fn set_fonts(&self, fonts: &Fonts) {
 		let with_text_font = [
 			self.open,
 			self.new_archive,

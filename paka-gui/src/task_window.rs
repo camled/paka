@@ -38,7 +38,7 @@ pub type Tasks = Box<dyn Iterator<Item = Result<Arc<dyn Task>, paka::Error>>>;
 
 /// The controls above the progress bar, which say what to do.
 pub trait Form {
-	fn set_fonts(&self, fonts: Fonts);
+	fn set_fonts(&self, fonts: &Fonts);
 	fn set_enabled(&self, is_enabled: bool);
 	/// Places the controls from the top of the frame, with `priority`, the
 	/// window's own check box, beside the number of threads; returns where they
@@ -105,6 +105,7 @@ struct TaskWindow<F> {
 	tasks: RefCell<Option<Tasks>>,
 	/// Whether the tasks ended and the window shows their summary.
 	is_finished: Cell<bool>,
+	fonts: Fonts,
 }
 
 impl<F: Form> Handler for TaskWindow<F> {
@@ -142,8 +143,9 @@ impl<F: Form> TaskWindow<F> {
 			progress: ProgressView::new(window),
 			tasks: RefCell::default(),
 			is_finished: Cell::new(false),
+			fonts: Fonts::new(scale),
 		};
-		let fonts = Fonts::new(scale);
+		let fonts = &task_window.fonts;
 		task_window.form.set_fonts(fonts);
 		task_window.priority.set_fonts(fonts);
 		task_window.ok.set_font(fonts.text);

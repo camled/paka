@@ -57,7 +57,7 @@ impl ProgressView {
 		}
 	}
 
-	pub fn set_fonts(&self, fonts: Fonts) {
+	pub fn set_fonts(&self, fonts: &Fonts) {
 		self.figures.set_font(fonts.text);
 		self.files.set_font(fonts.text);
 	}

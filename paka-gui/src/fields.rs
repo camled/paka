@@ -61,7 +61,7 @@ impl<T: Copy + PartialEq> ChoiceField<T> {
 		field
 	}
 
-	pub fn set_fonts(&self, fonts: Fonts) {
+	pub fn set_fonts(&self, fonts: &Fonts) {
 		self.label.set_font(fonts.text);
 		self.list.set_font(fonts.text);
 	}
@@ -111,7 +111,7 @@ impl PathField {
 		}
 	}
 
-	pub fn set_fonts(self, fonts: Fonts) {
+	pub fn set_fonts(self, fonts: &Fonts) {
 		for control in [self.label, self.edit, self.browse] {
 			control.set_font(fonts.text);
 		}
@@ -158,7 +158,7 @@ impl CheckBoxField {
 		}
 	}
 
-	pub fn set_fonts(self, fonts: Fonts) {
+	pub fn set_fonts(self, fonts: &Fonts) {
 		self.check_box.set_font(fonts.text);
 	}
 

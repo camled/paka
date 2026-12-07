@@ -174,7 +174,7 @@ struct ExtractForm<E> {
 }
 
 impl<E: Extraction> Form for ExtractForm<E> {
-	fn set_fonts(&self, fonts: Fonts) {
+	fn set_fonts(&self, fonts: &Fonts) {
 		self.destination.set_fonts(fonts);
 		self.threads.set_fonts(fonts);
 	}

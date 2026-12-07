@@ -4,8 +4,8 @@ use std::ffi::c_void;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-	CreateFontIndirectW, FW_SEMIBOLD, GetDC, GetTextExtentPoint32W, HFONT, HGDIOBJ, InvalidateRect,
-	LOGFONTW, ReleaseDC, SelectObject,
+	CreateFontIndirectW, DeleteObject, FW_SEMIBOLD, GetDC, GetTextExtentPoint32W, HFONT, HGDIOBJ,
+	InvalidateRect, LOGFONTW, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
@@ -104,8 +104,8 @@ impl Scale {
 	}
 }
 
-/// The fonts of a window; they live as long as the process.
-#[derive(Clone, Copy)]
+/// The fonts of a window, deleted when dropped: the window keeps them until its
+/// controls are gone.
 pub struct Fonts {
 	pub text: HFONT,
 	/// For headings.
@@ -141,6 +141,17 @@ impl Fonts {
 				text: CreateFontIndirectW(&text),
 				strong: CreateFontIndirectW(&strong),
 			}
+		}
+	}
+}
+
+impl Drop for Fonts {
+	fn drop(&mut self) {
+		// SAFETY: the fonts were created by `new`, and the controls that showed
+		// them are destroyed.
+		unsafe {
+			let _deleted = DeleteObject(self.text.into());
+			let _deleted = DeleteObject(self.strong.into());
 		}
 	}
 }

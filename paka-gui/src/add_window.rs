@@ -182,7 +182,7 @@ impl AddForm {
 }
 
 impl Form for AddForm {
-	fn set_fonts(&self, fonts: Fonts) {
+	fn set_fonts(&self, fonts: &Fonts) {
 		self.archive.set_fonts(fonts);
 		self.preset.set_fonts(fonts);
 		self.level.set_fonts(fonts);
