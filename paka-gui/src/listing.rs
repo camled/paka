@@ -145,7 +145,7 @@ impl Listing {
 	fn order_rows(&mut self) {
 		let key: fn(&Archive, u32) -> u64 = match self.sorting.column {
 			SIZE_COLUMN => |archive, file| archive.entry(file).size,
-			PACKED_COLUMN => |archive, file| bytes(archive.packed_size(file)),
+			PACKED_COLUMN => |archive, file| bytes(own_packed_size(archive, file)),
 			MODIFIED_COLUMN => |archive, file| archive.entry(file).modified,
 			// Files are numbered in path order.
 			_ => |_, _| 0,
@@ -169,6 +169,7 @@ impl Listing {
 			PATH_COLUMN => entry.path.to_owned(),
 			SIZE_COLUMN => format.bytes(entry.size),
 			PACKED_COLUMN if !entry.is_stored => UNKNOWN.to_owned(),
+			PACKED_COLUMN if self.archive.original(file).is_some() => Text::DuplicateMark.load(),
 			PACKED_COLUMN => match self.archive.packed_size(file) {
 				PackedSize::Exact(size) => format.bytes(size),
 				PackedSize::Estimated(size) => format!("{ESTIMATE_MARK}{}", format.bytes(size)),
@@ -183,7 +184,7 @@ impl Listing {
 		let (mut size, mut packed, mut is_estimated) = (0, 0, false);
 		for &file in &self.rows {
 			size += self.archive.entry(file).size;
-			let file_packed = self.archive.packed_size(file);
+			let file_packed = own_packed_size(&self.archive, file);
 			packed += bytes(file_packed);
 			is_estimated |= matches!(file_packed, PackedSize::Estimated(_));
 		}
@@ -228,6 +229,15 @@ impl Listing {
 				format.count(statistics.unstored),
 			),
 		]
+	}
+}
+
+/// How many bytes of the archive hold the data of a file and of no file before it:
+/// none for a duplicate, whose data its original holds.
+fn own_packed_size(archive: &Archive, file: u32) -> PackedSize {
+	match archive.original(file) {
+		Some(_) => PackedSize::Exact(0),
+		None => archive.packed_size(file),
 	}
 }
 
