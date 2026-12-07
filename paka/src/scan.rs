@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, DirEntry, File, Metadata};
 use std::io;
 use std::os::windows::fs::MetadataExt;
@@ -5,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 
 use crate::error::{Error, Failure};
-use crate::format::{NO_BLOCK, is_safe_component};
+use crate::format::{Index, NO_BLOCK, is_safe_component};
+use crate::path_key::{Entry, PathKey, first_clash};
 use crate::progress::{Progress, Stage};
 use crate::win32::{self, FILE_ATTRIBUTE_REPARSE_POINT};
 use crate::workers;
@@ -74,19 +76,47 @@ impl Scan {
 		Ok(source)
 	}
 
+	/// Checks that the files found can be added to an archive with this index: a
+	/// file takes the place of an archived file with the same path, but no other
+	/// path may clash.
+	pub(crate) fn validate_addition(&self, archive: &Index) -> Result<(), Error> {
+		let added: HashSet<PathKey> = self
+			.files()
+			.iter()
+			.map(|file| PathKey::of(&file.path))
+			.collect();
+		let kept = archive
+			.paths
+			.iter()
+			.map(Entry::file)
+			.filter(|entry| !added.contains(&entry.key));
+		let directories = archive.empty_directories.iter().map(Entry::directory);
+		match first_clash(self.entries().chain(kept).chain(directories)) {
+			Some(path) => Err(Error::Invalid(format!(
+				"{path} would take the place of a path in the archive"
+			))),
+			None => Ok(()),
+		}
+	}
+
 	fn validate(&self) -> Result<(), Error> {
-		let files = self.files();
-		let mut pairs = files.windows(2);
-		if let Some(pair) = pairs.find(|pair| pair[0].path == pair[1].path) {
+		// Even one source can clash: a folder may tell names apart by case.
+		if let Some(path) = first_clash(self.entries()) {
 			return Err(Error::Invalid(format!(
-				"Two sources would be stored under the same path: {}",
-				pair[0].path
+				"Two entries would be stored under the same path: {path}"
 			)));
 		}
-		if files.len() >= NO_BLOCK as usize {
+		if self.files().len() >= NO_BLOCK as usize {
 			return Err(Error::Invalid("Too many files for one archive".into()));
 		}
 		Ok(())
+	}
+
+	/// The files and empty folders found, as they would be extracted.
+	fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
+		let files = self.files().iter().map(|file| Entry::file(&file.path));
+		let directories = self.empty_directories().iter();
+		files.chain(directories.map(|directory| Entry::directory(directory)))
 	}
 }
 

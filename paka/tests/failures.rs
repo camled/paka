@@ -390,6 +390,57 @@ fn two_sources_stored_under_the_same_path_are_rejected() {
 }
 
 #[test]
+fn two_sources_stored_under_paths_differing_in_case_are_rejected() {
+	let fixture = Fixture::new();
+	fixture.write("first\\same.txt", b"x");
+	fixture.write("second\\SAME.txt", b"x");
+
+	let sources = [
+		fixture.path("first\\same.txt"),
+		fixture.path("second\\SAME.txt"),
+	];
+	let scanned = paka::scan(&sources, default_threads(), &Progress::new());
+
+	assert!(matches!(scanned, Err(Error::Invalid(_))));
+}
+
+#[test]
+fn a_source_file_stored_where_another_source_has_a_folder_is_rejected() {
+	let fixture = Fixture::new();
+	fixture.write("first\\same", b"x");
+	fixture.write("second\\same\\inner.txt", b"x");
+
+	let sources = [fixture.path("first\\same"), fixture.path("second\\same")];
+	let scanned = paka::scan(&sources, default_threads(), &Progress::new());
+
+	assert!(matches!(scanned, Err(Error::Invalid(_))));
+}
+
+#[test]
+fn sources_whose_folders_merge_are_accepted() {
+	let fixture = Fixture::new();
+	fixture.write("first\\same\\one.txt", b"x");
+	fixture.write("second\\same\\two.txt", b"x");
+
+	let sources = [fixture.path("first\\same"), fixture.path("second\\same")];
+	let scanned = paka::scan(&sources, default_threads(), &Progress::new());
+
+	assert_eq!(scanned.unwrap().files().len(), 2);
+}
+
+#[test]
+fn sources_that_are_empty_folders_of_the_same_name_are_accepted() {
+	let fixture = Fixture::new();
+	fixture.create_directory("first\\same");
+	fixture.create_directory("second\\same");
+
+	let sources = [fixture.path("first\\same"), fixture.path("second\\same")];
+	let scanned = paka::scan(&sources, default_threads(), &Progress::new());
+
+	assert!(scanned.is_ok());
+}
+
+#[test]
 fn a_level_outside_the_range_is_rejected() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", b"x");

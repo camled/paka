@@ -160,9 +160,9 @@ impl Scan {
 	/// The archive keeps its own block sizes, whatever the options say. A file that
 	/// cannot be read is left out and reported in [`PackSummary::failures`]. If
 	/// adding fails, is cancelled or is interrupted, the archive is left as it was.
-	/// Adding is refused while another program writes the archive, and when the
-	/// archive holds data this version does not know, which the new index would
-	/// lose.
+	/// Adding is refused while another program writes the archive, when a path
+	/// would clash with one in the archive, and when the archive holds data this
+	/// version does not know, which the new index would lose.
 	pub fn add_to(
 		&self,
 		archive: &Path,
@@ -183,6 +183,7 @@ impl Scan {
 				"adding files would lose data that this version of Paka does not know".into(),
 			));
 		}
+		self.validate_addition(&existing)?;
 		writer.start_after(original_len)?;
 		let added = self.extend_archive(&mut writer, &existing, options, progress);
 		if let Err(cause) = &added

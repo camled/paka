@@ -49,6 +49,34 @@ fn an_added_file_takes_the_place_of_the_archived_one_with_its_path() {
 }
 
 #[test]
+fn an_added_file_takes_the_place_of_the_archived_one_with_its_path_in_another_case() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", b"old");
+	fixture.pack();
+	fixture.write("other\\SOURCE\\FILE.TXT", b"new contents");
+
+	add(&fixture, &["other\\SOURCE"]);
+
+	let archive = fixture.open();
+	assert_eq!(archive.file_count(), 1);
+	assert_eq!(archive.entry(0).path, "SOURCE\\FILE.TXT");
+}
+
+#[test]
+fn an_added_file_where_the_archive_has_a_folder_is_rejected_and_leaves_it_as_it_was() {
+	let fixture = Fixture::new();
+	fixture.write("source\\x\\inner.txt", b"archived");
+	fixture.pack();
+	let archived = fs::read(fixture.archive()).unwrap();
+	fixture.write("other\\source\\x", b"added");
+
+	let added = fixture.add_sources(&["other\\source"], &Progress::new());
+
+	assert!(matches!(added, Err(Error::Invalid(_))));
+	assert_eq!(fs::read(fixture.archive()).unwrap(), archived);
+}
+
+#[test]
 fn adding_while_another_program_writes_the_archive_is_refused_and_leaves_it_as_it_was() {
 	let fixture = Fixture::new();
 	fixture.write("source\\kept.txt", b"kept");

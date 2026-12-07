@@ -18,6 +18,7 @@ mod format;
 mod lanes;
 mod layout;
 mod pack;
+mod path_key;
 mod positional;
 mod priority;
 mod progress;

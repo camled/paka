@@ -22,10 +22,11 @@
 //!   not know; it adds no files to such an archive, as the new index would lose
 //!   them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::mem;
 
 use crate::error::Error;
+use crate::path_key::PathKey;
 
 /// Length of the header: [`MAGIC`], [`VERSION`] as a 32-bit number and the length
 /// of the archive as a 64-bit number.
@@ -238,29 +239,31 @@ impl Index {
 
 	/// The index of the archive once `added` is appended to it: the blocks of
 	/// `added` follow these, and its files take the place of the files with the
-	/// same paths.
+	/// same paths, as Windows compares them.
 	pub fn with_added(&self, added: &Index) -> Result<Index, Error> {
 		let mut merged = Index::new(self.shared_limit, self.chunk_len);
 		merged.block_position = [&self.block_position[..], &added.block_position].concat();
 		merged.block_packed = [&self.block_packed[..], &added.block_packed].concat();
 		merged.block_raw = [&self.block_raw[..], &added.block_raw].concat();
 		let first_added_block = self.block_count();
-		let (mut old, mut new) = (0, 0);
+		let replaced: HashSet<PathKey> = added.paths.iter().map(PathKey::of).collect();
+		let mut kept = (0..self.file_count())
+			.filter(|&file| !replaced.contains(&PathKey::of(self.paths.get(file as usize))))
+			.peekable();
+		let mut new = 0;
 		loop {
-			match (self.path(old), added.path(new)) {
+			let old = kept.peek().copied();
+			match (old.and_then(|old| self.path(old)), added.path(new)) {
 				(None, None) => break,
 				(old_path, Some(new_path))
-					if old_path.is_none_or(|old_path| new_path <= old_path) =>
+					if old_path.is_none_or(|old_path| new_path < old_path) =>
 				{
-					if old_path == Some(new_path) {
-						old += 1;
-					}
 					merged.push_file(added, new, first_added_block)?;
 					new += 1;
 				}
 				_ => {
-					merged.push_file(self, old, 0)?;
-					old += 1;
+					merged.push_file(self, old.expect("a kept file is left"), 0)?;
+					kept.next();
 				}
 			}
 		}
