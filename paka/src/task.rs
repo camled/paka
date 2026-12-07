@@ -1,14 +1,14 @@
 //! Whole operations, from the first step to the summary, the way every front end
 //! runs and shows them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crate::archive::{Archive, Selection};
 use crate::error::{Error, Failure};
 use crate::extract::ExtractOptions;
-use crate::pack::PackOptions;
+use crate::pack::{PackOptions, PackSummary};
 use crate::progress::Progress;
 use crate::report::{ExtractReport, PackReport, Row};
 use crate::scan::{Scan, SourceFile, scan};
@@ -33,23 +33,42 @@ pub trait Task: Send + Sync {
 	fn run(&self) -> Result<Outcome, Error>;
 }
 
-/// Scans the sources and packs them into a new archive.
+/// Writes scanned files into an archive: [`Scan::pack`] or [`Scan::add_to`].
+type Packing = fn(&Scan, &Path, &PackOptions, &Progress) -> Result<PackSummary, Error>;
+
+/// Scans the sources and packs them into an archive.
 pub struct PackTask {
 	archive: PathBuf,
 	sources: Vec<PathBuf>,
 	options: PackOptions,
+	packing: Packing,
 	progress: Progress,
 	/// Set once the sources are scanned.
 	scan: OnceLock<Scan>,
 }
 
 impl PackTask {
-	/// A task that will pack the sources into the archive.
+	/// A task that will pack the sources into a new archive.
 	pub fn new(archive: PathBuf, sources: Vec<PathBuf>, options: PackOptions) -> Self {
+		Self::with_packing(archive, sources, options, Scan::pack)
+	}
+
+	/// A task that will add the sources to an existing archive.
+	pub fn add_to(archive: PathBuf, sources: Vec<PathBuf>, options: PackOptions) -> Self {
+		Self::with_packing(archive, sources, options, Scan::add_to)
+	}
+
+	fn with_packing(
+		archive: PathBuf,
+		sources: Vec<PathBuf>,
+		options: PackOptions,
+		packing: Packing,
+	) -> Self {
 		PackTask {
 			archive,
 			sources,
 			options,
+			packing,
 			progress: Progress::new(),
 			scan: OnceLock::new(),
 		}
@@ -72,7 +91,7 @@ impl Task for PackTask {
 		let scan = self.scan.get_or_init(|| scanned);
 		let scan_time = scan_started.elapsed();
 		let pack_started = Instant::now();
-		let summary = scan.pack(&self.archive, &self.options, &self.progress)?;
+		let summary = (self.packing)(scan, &self.archive, &self.options, &self.progress)?;
 		let report = PackReport {
 			summary: &summary,
 			counters: self.progress.counters(),

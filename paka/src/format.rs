@@ -8,6 +8,7 @@
 //! path, so the files of a directory are a contiguous range of it. Where the data of
 //! a file lies is up to the packer: every file names its block and its place there.
 
+use std::collections::BTreeSet;
 use std::mem;
 
 use crate::error::Error;
@@ -172,6 +173,64 @@ impl Index {
 
 	pub fn chunk_count(&self, file: u32) -> u32 {
 		self.lengths[file as usize].div_ceil(u64::from(self.chunk_len)) as u32
+	}
+
+	/// The index of the archive once `added` is appended to it: the blocks of
+	/// `added` follow these, and its files take the place of the files with the
+	/// same paths.
+	pub fn with_added(&self, added: &Index) -> Result<Index, Error> {
+		let mut merged = Index::new(self.shared_limit, self.chunk_len);
+		merged.block_position = [&self.block_position[..], &added.block_position].concat();
+		merged.block_packed = [&self.block_packed[..], &added.block_packed].concat();
+		merged.block_raw = [&self.block_raw[..], &added.block_raw].concat();
+		let first_added_block = self.block_count();
+		let (mut old, mut new) = (0, 0);
+		loop {
+			match (self.path(old), added.path(new)) {
+				(None, None) => break,
+				(old_path, Some(new_path))
+					if old_path.is_none_or(|old_path| new_path <= old_path) =>
+				{
+					if old_path == Some(new_path) {
+						old += 1;
+					}
+					merged.push_file(added, new, first_added_block)?;
+					new += 1;
+				}
+				_ => {
+					merged.push_file(self, old, 0)?;
+					old += 1;
+				}
+			}
+		}
+		let directories: BTreeSet<&str> = self
+			.empty_directories
+			.iter()
+			.chain(added.empty_directories.iter())
+			.collect();
+		for directory in directories {
+			merged.empty_directories.push(directory)?;
+		}
+		Ok(merged)
+	}
+
+	fn path(&self, file: u32) -> Option<&str> {
+		(file < self.file_count()).then(|| self.paths.get(file as usize))
+	}
+
+	/// Copies a file of another index, whose blocks start at `first_block` here.
+	fn push_file(&mut self, source: &Index, file: u32, first_block: u32) -> Result<(), Error> {
+		let file = file as usize;
+		self.paths.push(source.paths.get(file))?;
+		self.lengths.push(source.lengths[file]);
+		self.modified.push(source.modified[file]);
+		self.attributes.push(source.attributes[file]);
+		self.file_block.push(match source.file_block[file] {
+			NO_BLOCK => NO_BLOCK,
+			block => block + first_block,
+		});
+		self.file_offset.push(source.file_offset[file]);
+		Ok(())
 	}
 
 	pub fn encode(&self) -> Vec<u8> {

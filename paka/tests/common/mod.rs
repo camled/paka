@@ -69,6 +69,17 @@ impl Fixture {
 		paka::scan(&sources, options.threads, &progress)?.pack(&self.archive(), options, &progress)
 	}
 
+	/// Adds the sources, named relative to the scratch directory, to the archive.
+	pub fn add_sources(
+		&self,
+		sources: &[&str],
+		progress: &Progress,
+	) -> Result<PackSummary, paka::Error> {
+		let sources: Vec<PathBuf> = sources.iter().map(|source| self.path(source)).collect();
+		let options = PackOptions::default();
+		paka::scan(&sources, options.threads, progress)?.add_to(&self.archive(), &options, progress)
+	}
+
 	pub fn open(&self) -> Archive {
 		Archive::open(&self.archive()).expect("the archive can be opened")
 	}

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{self, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::iter;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use zstd::bulk::Compressor;
 use zstd::zstd_safe::{CParameter, compress_bound};
 
+use crate::archive::Archive;
 use crate::duplicates::Duplicates;
 use crate::error::{Error, Failure};
 use crate::format::{Footer, HEADER, Index, MAX_BLOCK_LEN, NO_BLOCK};
@@ -140,6 +141,47 @@ impl Scan {
 		Ok(written.summary(writer.position, index_started.elapsed()))
 	}
 
+	/// Appends the scanned files to an existing archive. A file with the path of one
+	/// in the archive takes its place; the data of the replaced file stays in the
+	/// archive, unused.
+	///
+	/// The archive keeps its own block sizes, whatever the options say. A file that
+	/// cannot be read is left out and reported in [`PackSummary::failures`]. If
+	/// adding fails or is cancelled, the archive is left as it was.
+	pub fn add_to(
+		&self,
+		archive: &Path,
+		options: &PackOptions,
+		progress: &Progress,
+	) -> Result<PackSummary, Error> {
+		options.validate()?;
+		let existing = Archive::open(archive)?.index;
+		let options = PackOptions {
+			blocks: block_sizes_of(&existing),
+			..*options
+		};
+		let mut writer = ArchiveWriter::extend(archive)?;
+		let original_len = writer.position;
+		let added = self.extend_archive(&mut writer, &existing, &options, progress);
+		if added.is_err() {
+			writer.truncate(original_len)?;
+		}
+		added
+	}
+
+	fn extend_archive(
+		&self,
+		writer: &mut ArchiveWriter,
+		existing: &Index,
+		options: &PackOptions,
+		progress: &Progress,
+	) -> Result<PackSummary, Error> {
+		let written = self.write_blocks(writer, options, progress)?;
+		let index_started = Instant::now();
+		write_index(writer, &existing.with_added(&written.index)?)?;
+		Ok(written.summary(writer.position, index_started.elapsed()))
+	}
+
 	/// Writes the blocks of the scanned files where the writer stands and describes
 	/// them.
 	fn write_blocks(
@@ -198,6 +240,14 @@ impl Written {
 			index_time,
 			failures: self.failures,
 		}
+	}
+}
+
+/// The block sizes an archive was packed with.
+fn block_sizes_of(index: &Index) -> BlockSizes {
+	BlockSizes {
+		small: index.shared_limit,
+		large: index.chunk_len,
 	}
 }
 
@@ -282,6 +332,28 @@ impl ArchiveWriter {
 			path: path.to_owned(),
 			position: 0,
 		})
+	}
+
+	/// Opens an archive to write after its end.
+	fn extend(path: &Path) -> Result<Self, Error> {
+		let describe = |error| Error::io(format!("Cannot open {}", path.display()), error);
+		let mut file = OpenOptions::new()
+			.write(true)
+			.open(path)
+			.map_err(describe)?;
+		let position = file.seek(SeekFrom::End(0)).map_err(describe)?;
+		Ok(ArchiveWriter {
+			file,
+			path: path.to_owned(),
+			position,
+		})
+	}
+
+	/// Cuts off what was written after the first `len` bytes.
+	fn truncate(&self, len: u64) -> Result<(), Error> {
+		self.file
+			.set_len(len)
+			.map_err(|error| self.describe("restore", error))
 	}
 
 	fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {

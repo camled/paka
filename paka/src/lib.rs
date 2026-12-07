@@ -1,6 +1,7 @@
 //! Paka — a file and directory archiver built for speed.
 //!
-//! Packing: [`scan`] enumerates the sources, [`Scan::pack`] writes the archive.
+//! Packing: [`scan`] enumerates the sources, [`Scan::pack`] writes a new archive and
+//! [`Scan::add_to`] appends them to an existing one.
 //! Reading: [`Archive::open`], then searching ([`Archive::find`]) and extracting
 //! ([`Archive::extract`]). Every operation reports its course through [`Progress`].
 //!
