@@ -1,11 +1,13 @@
 ﻿; The installer of Paka, for the current user only: the Explorer menus register
 ; under HKEY_CURRENT_USER, so no administrator rights are needed.
-; Build: iscc /DAppVersion=1.2.3 installer\paka.iss, after cargo build --release.
+; Build: iscc /DAppVersion=1.2.3 installer\paka.iss, after both builds of
+; .github\workflows\release.yml.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #define Binaries "..\target\release"
+#define NoAvx2Binaries "..\target\no-avx2\release"
 
 [Setup]
 AppId={{A7DF6C48-BA5A-4A86-B2F2-B3C2380022E9}
@@ -32,13 +34,11 @@ RestartApplications=yes
 Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
-[CustomMessages]
-polish.NoAvx2=Paka wymaga procesora z instrukcjami AVX2: Intel od 2013 roku (Haswell), AMD od 2015 roku (Excavator).
-english.NoAvx2=Paka needs a processor with AVX2 instructions: Intel since 2013 (Haswell), AMD since 2015 (Excavator).
-
 [Files]
-Source: "{#Binaries}\paka.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Binaries}\paka-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Binaries}\paka.exe"; DestDir: "{app}"; Check: HasAvx2; Flags: ignoreversion
+Source: "{#Binaries}\paka-gui.exe"; DestDir: "{app}"; Check: HasAvx2; Flags: ignoreversion
+Source: "{#NoAvx2Binaries}\paka.exe"; DestDir: "{app}"; Check: not HasAvx2; Flags: ignoreversion
+Source: "{#NoAvx2Binaries}\paka-gui.exe"; DestDir: "{app}"; Check: not HasAvx2; Flags: ignoreversion
 Source: "{#Binaries}\paka_shell.dll"; DestDir: "{app}"; Flags: ignoreversion regserver restartreplace uninsrestartdelete
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 
@@ -55,11 +55,9 @@ const
 function IsProcessorFeaturePresent(Feature: Cardinal): Boolean;
   external 'IsProcessorFeaturePresent@kernel32.dll stdcall';
 
-// The programs are compiled for AVX2 (.cargo\config.toml): without it they
-// would end at the first such instruction.
-function InitializeSetup(): Boolean;
+// The programs of target\release are compiled for AVX2 (.cargo\config.toml):
+// without it they would end at the first such instruction.
+function HasAvx2(): Boolean;
 begin
   Result := IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE);
-  if not Result then
-    SuppressibleMsgBox(CustomMessage('NoAvx2'), mbCriticalError, MB_OK, IDOK);
 end;

@@ -18,12 +18,21 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --release --workspace
+      # Overrides the AVX2 setting of .cargo/config.toml. The menu library has no
+      # zstd in it, so its one build serves both.
+      - name: Build for processors without AVX2
+        env:
+          CFLAGS_x86_64_pc_windows_msvc: /arch:SSE2
+        run: cargo build --release -p paka -p paka-gui --target-dir target/no-avx2
       - name: Zip
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $programs = 'paka.exe', 'paka-gui.exe', 'paka_shell.dll' | ForEach-Object { "target/release/$_" }
           New-Item -ItemType Directory dist | Out-Null
-          Compress-Archive -Path ($programs + 'LICENSE') -DestinationPath "dist/Paka-$version-x64.zip"
+          $builds = @{ Suffix = ''; Directory = 'target/no-avx2/release' }, @{ Suffix = '-avx2'; Directory = 'target/release' }
+          foreach ($build in $builds) {
+            $files = "$($build.Directory)/paka.exe", "$($build.Directory)/paka-gui.exe", 'target/release/paka_shell.dll', 'LICENSE'
+            Compress-Archive -Path $files -DestinationPath "dist/Paka-$version-x64$($build.Suffix).zip"
+          }
       - name: Installer
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')

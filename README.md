@@ -28,15 +28,16 @@ single file do not touch the rest of the archive.
 Get the latest version from [Releases](../../releases/latest):
 
 - `Paka-<version>-setup.exe`: the installer. It installs for the current user, with no administrator rights, adds
-  Paka to the Start menu and to the Explorer menus, and opens `.paka` files with Paka.
-- `Paka-<version>-x64.zip`: the programs alone. To add the Explorer menus, run `regsvr32 paka_shell.dll` in the
-  folder of the programs (for the current user, no administrator rights); `regsvr32 /u paka_shell.dll` removes
-  them.
+  Paka to the Start menu and to the Explorer menus, and opens `.paka` files with Paka. It picks the faster AVX2
+  build on processors that have AVX2 (Intel since 2013, AMD since 2015).
+- `Paka-<version>-x64-avx2.zip`: the programs alone, for processors with AVX2; `Paka-<version>-x64.zip`: for any
+  64-bit processor, a few percent slower. To add the Explorer menus, run `regsvr32 paka_shell.dll` in the folder of
+  the programs (for the current user, no administrator rights); `regsvr32 /u paka_shell.dll` removes them.
 
 The programs are not signed yet, so Windows SmartScreen may warn on the first start: choose **More info**, then
 **Run anyway**.
 
-**Requirements:** 64-bit Windows 10 or 11, and a processor with AVX2 (Intel since 2013, AMD since 2015).
+**Requirements:** 64-bit Windows 10 or 11.
 
 ## Command line
 
@@ -66,9 +67,14 @@ cargo build --release
 ```
 
 The programs land in `target\release`: `paka.exe`, `paka-gui.exe` and `paka_shell.dll`. The zstd library is
-compiled for AVX2 (see `.cargo\config.toml`); remove that setting to build for older processors.
+compiled for AVX2 (see `.cargo\config.toml`). The build for older processors overrides that setting:
 
-The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) 6:
+```powershell
+$env:CFLAGS_x86_64_pc_windows_msvc = '/arch:SSE2'
+cargo build --release -p paka -p paka-gui --target-dir target\no-avx2
+```
+
+The installer, which takes both builds, is built with [Inno Setup](https://jrsoftware.org/isinfo.php) 6:
 
 ```powershell
 iscc /DAppVersion=1.2.3 installer\paka.iss
