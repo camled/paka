@@ -31,10 +31,6 @@ pub struct Statistics {
 
 /// `originals` names, for every file, the first file with the same data.
 pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statistics {
-	let files = index.lengths.iter().zip(&index.file_block);
-	let stored_lengths = files
-		.filter(|&(_, &block)| block != NO_BLOCK)
-		.map(|(&len, _)| len);
 	let unstored = index.file_block.iter().filter(|&&block| block == NO_BLOCK);
 	let (duplicates, duplicate_size) = (0..)
 		.zip(originals)
@@ -45,7 +41,7 @@ pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statist
 	Statistics {
 		files: u64::from(index.file_count()),
 		directories: directory_count(&index.paths, &index.empty_directories),
-		size: stored_lengths.sum(),
+		size: index.stored_bytes(),
 		packed: index.block_packed.iter().copied().map(u64::from).sum(),
 		blocks: index.block_count(),
 		unstored: unstored.count() as u64,

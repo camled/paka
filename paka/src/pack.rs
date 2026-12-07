@@ -239,7 +239,7 @@ impl Written {
 	fn summary(self, archive_bytes: u64, index_time: Duration) -> PackSummary {
 		PackSummary {
 			files: u64::from(self.index.file_count()) - self.failures.len() as u64,
-			source_bytes: stored_bytes(&self.index),
+			source_bytes: self.index.stored_bytes(),
 			archive_bytes,
 			blocks: self.index.block_count(),
 			index_time,

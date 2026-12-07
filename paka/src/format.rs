@@ -175,6 +175,15 @@ impl Index {
 		self.lengths[file as usize].div_ceil(u64::from(self.chunk_len)) as u32
 	}
 
+	/// Total size of the files whose data the archive holds.
+	pub fn stored_bytes(&self) -> u64 {
+		let files = self.file_block.iter().zip(&self.lengths);
+		files
+			.filter(|&(&block, _)| block != NO_BLOCK)
+			.map(|(_, &len)| len)
+			.sum()
+	}
+
 	/// The index of the archive once `added` is appended to it: the blocks of
 	/// `added` follow these, and its files take the place of the files with the
 	/// same paths.
