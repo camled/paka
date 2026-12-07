@@ -20,12 +20,12 @@ use windows::Win32::UI::Controls::{
 	LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, NM_CUSTOMDRAW, NMCUSTOMDRAW, ODT_STATIC, SetWindowTheme,
 	TTM_SETTIPBKCOLOR, TTM_SETTIPTEXTCOLOR,
 };
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
 	BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_TYPEMASK, EnumChildWindows, EnumThreadWindows,
 	GWLP_USERDATA, GetClassNameW, GetClientRect, GetDlgCtrlID, GetWindowLongPtrW,
 	GetWindowThreadProcessId, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-	WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_NOTIFY,
+	WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_NCDESTROY, WM_NOTIFY,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -411,7 +411,8 @@ unsafe extern "system" fn apply_to_control(control: HWND, theme: LPARAM) -> BOOL
 }
 
 /// Gives the column titles of a list view the text colour, which the dark
-/// variant of the header leaves black; `text` is the colour.
+/// variant of the header leaves black; `text` is the colour. The subclass is
+/// removed when the list view is destroyed, as the system requires.
 unsafe extern "system" fn color_header_text(
 	list: HWND,
 	message: u32,
@@ -420,6 +421,11 @@ unsafe extern "system" fn color_header_text(
 	_subclass: usize,
 	text: usize,
 ) -> LRESULT {
+	if message == WM_NCDESTROY {
+		// SAFETY: the list view is live until this message is handled.
+		let _removed =
+			unsafe { RemoveWindowSubclass(list, Some(color_header_text), HEADER_TEXT_SUBCLASS) };
+	}
 	if message == WM_NOTIFY {
 		// SAFETY: the parameter of WM_NOTIFY points to a notification header, and a
 		// custom draw notification begins an NMCUSTOMDRAW.
