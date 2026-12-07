@@ -12,6 +12,7 @@ use paka::{Archive, Error, PackOptions, PackedSize, Progress, default_threads};
 const SHARE_WITH_NO_ONE: u32 = 0;
 /// A position inside the first block: just past the archive header.
 const INSIDE_THE_FIRST_BLOCK: u64 = 20;
+const VERSION_POSITION: u64 = 4;
 
 /// Opens the file so that nobody else can.
 fn lock(fixture: &Fixture, relative: &str) -> File {
@@ -171,6 +172,18 @@ fn a_truncated_archive_is_rejected_when_opening() {
 	let opened = Archive::open(&fixture.archive());
 
 	assert!(matches!(opened, Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn an_archive_of_a_newer_version_is_rejected_when_opening() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", b"archived");
+	fixture.pack();
+	overwrite_byte(&fixture, VERSION_POSITION);
+
+	let opened = Archive::open(&fixture.archive());
+
+	assert!(matches!(opened, Err(Error::Unsupported(_))));
 }
 
 #[test]

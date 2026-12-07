@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::io::Write;
 
 use common::{Fixture, MEBIBYTE, data};
 use paka::{Error, Progress};
@@ -48,6 +49,25 @@ fn an_added_file_takes_the_place_of_the_archived_one_with_its_path() {
 }
 
 #[test]
+fn adding_while_another_program_writes_the_archive_is_refused_and_leaves_it_as_it_was() {
+	let fixture = Fixture::new();
+	fixture.write("source\\kept.txt", b"kept");
+	fixture.pack();
+	let archived = fs::read(fixture.archive()).unwrap();
+	fixture.write("extra\\added.txt", b"added");
+	let other_writer = fs::OpenOptions::new()
+		.write(true)
+		.open(fixture.archive())
+		.unwrap();
+
+	let added = fixture.add_sources(&["extra"], &Progress::new());
+	drop(other_writer);
+
+	assert!(matches!(added, Err(Error::Io { .. })));
+	assert_eq!(fs::read(fixture.archive()).unwrap(), archived);
+}
+
+#[test]
 fn added_large_files_are_extracted_from_their_own_blocks() {
 	let fixture = Fixture::new();
 	fixture.write("source\\large.bin", &data(9 * MEBIBYTE, 1));
@@ -86,4 +106,42 @@ fn adding_to_a_file_that_is_not_an_archive_leaves_it_as_it_was() {
 
 	assert!(matches!(added, Err(Error::Corrupt(_))));
 	assert_eq!(fs::read(fixture.archive()).unwrap(), b"not an archive");
+}
+
+#[test]
+fn an_archive_after_an_interrupted_addition_holds_what_it_held_before() {
+	let fixture = Fixture::new();
+	fixture.write("source\\kept.txt", b"kept");
+	fixture.pack();
+	append_unfinished_data(&fixture);
+
+	fixture.extract_all();
+
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn adding_after_an_interrupted_addition_drops_what_it_left() {
+	let fixture = Fixture::new();
+	fixture.write("source\\kept.txt", b"kept");
+	fixture.pack();
+	append_unfinished_data(&fixture);
+	fixture.write("extra\\added.txt", b"added");
+
+	add(&fixture, &["extra"]);
+
+	let archive_size = fixture.open().statistics().archive_size;
+	assert_eq!(fs::metadata(fixture.archive()).unwrap().len(), archive_size);
+	fixture.extract_all();
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+/// Leaves the archive as adding files does when it is interrupted: with data after
+/// the end its header gives.
+fn append_unfinished_data(fixture: &Fixture) {
+	let mut archive = fs::OpenOptions::new()
+		.append(true)
+		.open(fixture.archive())
+		.unwrap();
+	archive.write_all(&data(MEBIBYTE, 3)).unwrap();
 }

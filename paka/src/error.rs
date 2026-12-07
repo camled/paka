@@ -13,6 +13,8 @@ pub enum Error {
 	},
 	/// The file is not a Paka archive or its contents are damaged.
 	Corrupt(String),
+	/// The archive needs a version of Paka other than this one.
+	Unsupported(String),
 	/// Invalid input supplied by the caller.
 	Invalid(String),
 	/// The operation was stopped through [`Progress::cancel`](crate::Progress::cancel).
@@ -33,6 +35,7 @@ impl fmt::Display for Error {
 		match self {
 			Error::Io { context, source } => write!(formatter, "{context}: {source}"),
 			Error::Corrupt(detail) => write!(formatter, "Corrupt archive: {detail}"),
+			Error::Unsupported(detail) => write!(formatter, "Unsupported archive: {detail}"),
 			Error::Invalid(detail) => formatter.write_str(detail),
 			Error::Cancelled => formatter.write_str("Cancelled"),
 		}

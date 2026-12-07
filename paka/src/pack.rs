@@ -3,19 +3,21 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::iter;
 use std::ops::RangeInclusive;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use zstd::bulk::Compressor;
 use zstd::zstd_safe::{CParameter, compress_bound};
 
 use crate::archive::Archive;
 use crate::duplicates::Duplicates;
 use crate::error::{Error, Failure};
-use crate::format::{Footer, HEADER, Index, MAX_BLOCK_LEN, NO_BLOCK};
+use crate::format::{Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
 use crate::lanes::{Lanes, even_starts};
 use crate::layout::Layout;
 use crate::positional::read_exact_at;
@@ -139,11 +141,14 @@ impl Scan {
 	) -> Result<PackSummary, Error> {
 		options.validate()?;
 		let mut writer = ArchiveWriter::create(archive)?;
-		writer.append(&HEADER)?;
+		writer.append(&encode_header(0))?;
 		let blocks = BlockSizes::equal(options.block_size);
 		let written = self.write_blocks(&mut writer, options, blocks, progress)?;
 		let index_started = Instant::now();
 		write_index(&mut writer, &written.index)?;
+		writer.seal()?;
+		// Packing succeeds only once the archive is on the disk.
+		writer.flush_to_disk()?;
 		writer.keep()?;
 		Ok(written.summary(writer.position, index_started.elapsed()))
 	}
@@ -154,7 +159,10 @@ impl Scan {
 	///
 	/// The archive keeps its own block sizes, whatever the options say. A file that
 	/// cannot be read is left out and reported in [`PackSummary::failures`]. If
-	/// adding fails or is cancelled, the archive is left as it was.
+	/// adding fails, is cancelled or is interrupted, the archive is left as it was.
+	/// Adding is refused while another program writes the archive, and when the
+	/// archive holds data this version does not know, which the new index would
+	/// lose.
 	pub fn add_to(
 		&self,
 		archive: &Path,
@@ -162,9 +170,20 @@ impl Scan {
 		progress: &Progress,
 	) -> Result<PackSummary, Error> {
 		options.validate()?;
-		let existing = Archive::open(archive)?.index;
-		let mut writer = ArchiveWriter::extend(archive)?;
-		let original_len = writer.position;
+		// Opened for writing first, so that no other program writes the archive
+		// between reading it and adding to it.
+		let mut writer = ArchiveWriter::open_exclusive(archive)?;
+		let Archive {
+			index: existing,
+			len: original_len,
+			..
+		} = Archive::open(archive)?;
+		if existing.has_unknown_sections {
+			return Err(Error::Unsupported(
+				"adding files would lose data that this version of Paka does not know".into(),
+			));
+		}
+		writer.start_after(original_len)?;
 		let added = self.extend_archive(&mut writer, &existing, options, progress);
 		if let Err(cause) = &added
 			&& let Err(error) = writer.truncate(original_len)
@@ -185,6 +204,12 @@ impl Scan {
 		let written = self.write_blocks(writer, options, block_sizes_of(existing), progress)?;
 		let index_started = Instant::now();
 		write_index(writer, &existing.with_added(&written.index)?)?;
+		// The header takes the new length only once the data it covers is on the
+		// disk, so that an interruption leaves the archive as it was.
+		writer.flush_to_disk()?;
+		writer.seal()?;
+		// Adding succeeds only once the new length is on the disk.
+		writer.flush_to_disk()?;
 		Ok(written.summary(writer.position, index_started.elapsed()))
 	}
 
@@ -355,19 +380,30 @@ impl ArchiveWriter {
 		})
 	}
 
-	/// Opens an archive to write after its end.
-	fn extend(path: &Path) -> Result<Self, Error> {
-		let describe = |error| Error::io(format!("Cannot open {}", path.display()), error);
-		let mut file = OpenOptions::new()
+	/// Opens an archive for writing, which other programs may read meanwhile but
+	/// not write.
+	fn open_exclusive(path: &Path) -> Result<Self, Error> {
+		let file = OpenOptions::new()
 			.write(true)
+			.share_mode(FILE_SHARE_READ)
 			.open(path)
-			.map_err(describe)?;
-		let position = file.seek(SeekFrom::End(0)).map_err(describe)?;
+			.map_err(|error| Error::io(format!("Cannot open {}", path.display()), error))?;
 		Ok(ArchiveWriter {
 			file,
 			path: path.to_owned(),
-			position,
+			position: 0,
 		})
+	}
+
+	/// Moves to the end of an archive of `len` bytes, to write after it; drops
+	/// what an interrupted adding left there.
+	fn start_after(&mut self, len: u64) -> Result<(), Error> {
+		self.file
+			.set_len(len)
+			.and_then(|()| self.file.seek(SeekFrom::Start(len)))
+			.map_err(|error| self.describe("write", error))?;
+		self.position = len;
+		Ok(())
 	}
 
 	/// Cuts off what was written after the first `len` bytes.
@@ -381,6 +417,23 @@ impl ArchiveWriter {
 			.map_err(|error| self.describe("write", error))?;
 		self.position += bytes.len() as u64;
 		Ok(())
+	}
+
+	/// Waits until what was written is on the disk.
+	fn flush_to_disk(&self) -> Result<(), Error> {
+		self.file
+			.sync_data()
+			.map_err(|error| self.describe("write", error))
+	}
+
+	/// Writes the header with the length of everything written: from now on the
+	/// archive holds it. Nothing may be appended after.
+	fn seal(&mut self) -> Result<(), Error> {
+		let header = encode_header(self.position);
+		self.file
+			.seek(SeekFrom::Start(0))
+			.and_then(|_| self.file.write_all(&header))
+			.map_err(|error| self.describe("write", error))
 	}
 
 	fn keep(&self) -> Result<(), Error> {

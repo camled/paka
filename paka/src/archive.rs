@@ -9,7 +9,9 @@ use zstd::bulk::Decompressor;
 
 use crate::error::{Error, Failure};
 use crate::extract::{self, ExtractOptions};
-use crate::format::{FOOTER_LEN, Footer, HEADER, Index, NO_BLOCK};
+use crate::format::{
+	FOOTER_LEN, Footer, HEADER_LEN, Index, NO_BLOCK, decode_header, not_an_archive,
+};
 use crate::positional::read_exact_at;
 use crate::progress::Progress;
 use crate::search::FoldedPaths;
@@ -19,8 +21,9 @@ use crate::statistics::{self, Statistics};
 pub struct Archive {
 	pub(crate) file: File,
 	pub(crate) index: Index,
-	/// Size of the archive file in bytes.
-	len: u64,
+	/// Size of the archive in bytes, as its header gives it; the file may be
+	/// longer.
+	pub(crate) len: u64,
 	/// Built on the first search.
 	folded_paths: OnceLock<FoldedPaths>,
 	/// For every file, the first file in path order with the same data; built on
@@ -67,7 +70,7 @@ impl Archive {
 	pub fn open(path: &Path) -> Result<Self, Error> {
 		let file = File::open(path).map_err(|error| cannot_read(path, error))?;
 		let loader = IndexLoader { file: &file, path };
-		let len = loader.len()?;
+		let len = loader.archive_len()?;
 		let index = loader.load(len)?;
 		Ok(Archive {
 			file,
@@ -283,13 +286,9 @@ fn cannot_read(path: &Path, error: std::io::Error) -> Error {
 	Error::io(format!("Cannot read {}", path.display()), error)
 }
 
-fn not_an_archive() -> Error {
-	Error::Corrupt("this is not a Paka archive of a supported version".into())
-}
-
 fn footer_position(len: u64) -> Result<u64, Error> {
 	len.checked_sub(FOOTER_LEN as u64)
-		.filter(|&position| position >= HEADER.len() as u64)
+		.filter(|&position| position >= HEADER_LEN as u64)
 		.ok_or_else(not_an_archive)
 }
 
@@ -299,19 +298,28 @@ struct IndexLoader<'a> {
 }
 
 impl IndexLoader<'_> {
-	/// Size of the archive file in bytes.
-	fn len(&self) -> Result<u64, Error> {
+	/// Size of the archive in bytes, as its header gives it.
+	fn archive_len(&self) -> Result<u64, Error> {
+		let mut header = [0; HEADER_LEN];
+		match read_exact_at(self.file, 0, &mut header) {
+			Err(error) if error.kind() == ErrorKind::UnexpectedEof => Err(not_an_archive()),
+			read => read.map_err(|error| cannot_read(self.path, error)),
+		}?;
+		let len = decode_header(&header)?;
+		// The size after the header: adding files writes the header last, so a file
+		// read in this order is never shorter than its header says.
 		let metadata = self.file.metadata();
-		Ok(metadata
+		let file_len = metadata
 			.map_err(|error| cannot_read(self.path, error))?
-			.len())
+			.len();
+		match len <= file_len {
+			true => Ok(len),
+			false => Err(Error::Corrupt("the archive is incomplete".into())),
+		}
 	}
 
 	fn load(&self, len: u64) -> Result<Index, Error> {
 		let footer_position = footer_position(len)?;
-		if self.read(0, HEADER.len())? != HEADER {
-			return Err(not_an_archive());
-		}
 		let footer = self.read(footer_position, FOOTER_LEN)?;
 		let footer = Footer::decode(footer.as_slice().try_into().expect("read fills the buffer"))?;
 		let index_end = footer

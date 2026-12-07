@@ -4,20 +4,38 @@
 //! [header][block][block]...[index][footer]
 //! ```
 //!
-//! Blocks and the index are independent zstd frames. The file table is sorted by
-//! path, so the files of a directory are a contiguous range of it. Where the data of
-//! a file lies is up to the packer: every file names its block and its place there.
+//! The header ends with the length of the archive, written once everything before
+//! it is: bytes after that length are left by adding files that was interrupted,
+//! and a reader ignores them.
+//!
+//! Blocks and the index are independent frames of Zstandard. The file table is sorted by path, so the files of a directory are
+//! a contiguous range of it. Where the data of a file lies is up to the packer:
+//! every file names its block and its place there.
+//!
+//! The format grows so that a reader knows what it cannot read:
+//! - a feature that a reader must not ignore, such as encryption, raises the version
+//!   in the header, and a reader refuses a version it does not know; a writer gives
+//!   the lowest version that describes the archive, so that a reader that knows less
+//!   still reads archives that use nothing new;
+//! - data that a reader may ignore, such as a new property of files, goes into a
+//!   section after the fixed part of the index, and a reader skips sections it does
+//!   not know; it adds no files to such an archive, as the new index would lose
+//!   them.
 
 use std::collections::BTreeSet;
 use std::mem;
 
 use crate::error::Error;
 
-pub(crate) const HEADER: [u8; 8] = *b"PAKA\x02\0\0\0";
+/// Length of the header: [`MAGIC`], [`VERSION`] as a 32-bit number and the length
+/// of the archive as a 64-bit number.
+pub(crate) const HEADER_LEN: usize = 16;
 pub(crate) const FOOTER_LEN: usize = 24;
 /// Block number of a file whose data is not in the archive.
 pub(crate) const NO_BLOCK: u32 = u32::MAX;
 
+const MAGIC: [u8; 4] = *b"PAKA";
+const VERSION: u32 = 1;
 /// Stands for the owner of a block that no file has claimed.
 const NO_FILE: u32 = u32::MAX;
 const FOOTER_MAGIC: [u8; 8] = *b"\0\0\0\x01AKAP";
@@ -28,6 +46,37 @@ const COUNTS_LEN: usize = 7 * 4;
 const FILE_RECORD_LEN: usize = 4 + 8 + 8 + 4 + 4 + 4;
 const BLOCK_RECORD_LEN: usize = 8 + 4 + 4;
 const DIRECTORY_RECORD_LEN: usize = 4;
+
+/// The header of an archive of `len` bytes that this version writes.
+pub(crate) fn encode_header(len: u64) -> [u8; HEADER_LEN] {
+	let mut bytes = [0; HEADER_LEN];
+	bytes[..4].copy_from_slice(&MAGIC);
+	bytes[4..8].copy_from_slice(&VERSION.to_le_bytes());
+	bytes[8..].copy_from_slice(&len.to_le_bytes());
+	bytes
+}
+
+/// Checks that the header starts a Paka archive that this version can read;
+/// returns the length of the archive.
+pub(crate) fn decode_header(bytes: &[u8]) -> Result<u64, Error> {
+	let mut reader = Reader { bytes };
+	if reader.take(MAGIC.len())? != MAGIC {
+		return Err(not_an_archive());
+	}
+	match reader.number(u32::from_le_bytes)? {
+		VERSION => reader.number(u64::from_le_bytes),
+		version if version > VERSION => Err(needs_newer_version()),
+		_ => Err(not_an_archive()),
+	}
+}
+
+pub(crate) fn not_an_archive() -> Error {
+	Error::Corrupt("this is not a Paka archive".into())
+}
+
+fn needs_newer_version() -> Error {
+	Error::Unsupported("it needs a newer version of Paka".into())
+}
 
 /// Fixed-size trailer locating the index.
 pub(crate) struct Footer {
@@ -47,14 +96,14 @@ impl Footer {
 	}
 
 	pub fn decode(bytes: &[u8; FOOTER_LEN]) -> Result<Self, Error> {
-		let mut reader = Reader { bytes };
-		let footer = Footer {
+		let (fields, magic) = bytes.split_at(FOOTER_LEN - FOOTER_MAGIC.len());
+		ensure(magic == FOOTER_MAGIC, "the archive is incomplete")?;
+		let mut reader = Reader { bytes: fields };
+		Ok(Footer {
 			index_position: reader.number(u64::from_le_bytes)?,
 			index_packed_len: reader.number(u32::from_le_bytes)?,
 			index_raw_len: reader.number(u32::from_le_bytes)?,
-		};
-		ensure(reader.bytes == FOOTER_MAGIC, "the archive is incomplete")?;
-		Ok(footer)
+		})
 	}
 }
 
@@ -138,6 +187,8 @@ pub(crate) struct Index {
 	pub block_packed: Vec<u32>,
 	pub block_raw: Vec<u32>,
 	pub empty_directories: PathPool,
+	/// Whether the index has sections this version does not know.
+	pub has_unknown_sections: bool,
 }
 
 impl Index {
@@ -155,6 +206,7 @@ impl Index {
 			block_packed: Vec::new(),
 			block_raw: Vec::new(),
 			empty_directories: PathPool::default(),
+			has_unknown_sections: false,
 		}
 	}
 
@@ -302,7 +354,7 @@ impl Index {
 		let block_packed = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_raw = reader.numbers(blocks, u32::from_le_bytes)?;
 		let empty_directory_ends = reader.numbers(empty_directories, u32::from_le_bytes)?;
-		let index = Index {
+		let mut index = Index {
 			shared_limit,
 			chunk_len,
 			paths: PathPool {
@@ -321,8 +373,9 @@ impl Index {
 				text: reader.text(empty_directories_len)?,
 				ends: empty_directory_ends,
 			},
+			has_unknown_sections: false,
 		};
-		ensure(reader.bytes.is_empty(), "the index has trailing data")?;
+		index.has_unknown_sections = skip_sections(&mut reader)?;
 		index.validate(data_end)?;
 		Ok(index)
 	}
@@ -364,7 +417,7 @@ impl Index {
 		let packed = u64::from(self.block_packed[block]);
 		let position = self.block_position[block];
 		packed == 0
-			|| (position >= HEADER.len() as u64
+			|| (position >= HEADER_LEN as u64
 				&& position
 					.checked_add(packed)
 					.is_some_and(|end| end <= data_end))
@@ -419,6 +472,19 @@ impl Index {
 					&& u64::from(self.block_raw[block]) == (len - chunk * chunk_len).min(chunk_len)
 			})
 	}
+}
+
+/// Skips the sections after the fixed part of the index, each a 32-bit tag and a
+/// 32-bit length followed by its data. This version knows none of them; returns
+/// whether there were any.
+fn skip_sections(reader: &mut Reader) -> Result<bool, Error> {
+	let has_sections = !reader.bytes.is_empty();
+	while !reader.bytes.is_empty() {
+		let _tag = reader.number(u32::from_le_bytes)?;
+		let len = reader.number(u32::from_le_bytes)?;
+		reader.take(len as usize)?;
+	}
+	Ok(has_sections)
 }
 
 fn ensure(condition: bool, problem: &str) -> Result<(), Error> {
@@ -483,7 +549,7 @@ mod tests {
 		index.file_block.push(0);
 		index.file_offset.push(0);
 		index.block_raw.push(3);
-		index.block_position.push(HEADER.len() as u64);
+		index.block_position.push(HEADER_LEN as u64);
 		index.block_packed.push(12);
 		index
 	}
@@ -501,7 +567,7 @@ mod tests {
 			index.file_offset.push(0);
 		}
 		index.block_raw = block_raw.to_vec();
-		index.block_position = vec![HEADER.len() as u64; block_raw.len()];
+		index.block_position = vec![HEADER_LEN as u64; block_raw.len()];
 		index.block_packed = vec![12; block_raw.len()];
 		index
 	}
@@ -517,6 +583,32 @@ mod tests {
 		assert_eq!(decoded.paths.get(0), "dir\\file.txt");
 		assert_eq!(decoded.lengths, [3]);
 		assert_eq!(decoded.block_packed, [12]);
+	}
+
+	#[test]
+	fn the_header_written_can_be_read() {
+		assert_eq!(decode_header(&encode_header(1234)).unwrap(), 1234);
+	}
+
+	#[test]
+	fn a_header_of_version_zero_is_not_of_an_archive() {
+		let mut header = encode_header(1234);
+		header[MAGIC.len()] = 0;
+
+		assert!(matches!(decode_header(&header), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_skips_a_section_it_does_not_know() {
+		let mut encoded = index_with_one_file("file.txt").encode();
+		let section_data = b"later";
+		encoded.extend_from_slice(&7u32.to_le_bytes());
+		encoded.extend_from_slice(&(section_data.len() as u32).to_le_bytes());
+		encoded.extend_from_slice(section_data);
+
+		let decoded = Index::decode(&encoded, DATA_END).unwrap();
+
+		assert!(decoded.has_unknown_sections);
 	}
 
 	#[test]
