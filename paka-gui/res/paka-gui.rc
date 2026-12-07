@@ -84,6 +84,7 @@ BEGIN
 	76, "duplicate"
 	77, "Duplicates"
 	78, "%1 (%2)"
+	79, "Duplicate of %1"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -162,4 +163,5 @@ BEGIN
 	76, "duplikat"
 	77, "Duplikaty"
 	78, "%1 (%2)"
+	79, "Duplikat pliku %1"
 END

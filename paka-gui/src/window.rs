@@ -15,13 +15,13 @@ use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
 	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW,
-	LVNI_SELECTED, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
+	LVN_GETINFOTIPW, LVNI_SELECTED, NMHDR, NMLISTVIEW, NMLVDISPINFOW, NMLVGETINFOTIPW,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
 	BN_CLICKED, EN_CHANGE, WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_DROPFILES, WM_NOTIFY, WM_SIZE,
 };
-use windows::core::w;
+use windows::core::{PWSTR, w};
 
 use crate::add_window;
 use crate::controls::{Control, Fonts, Rectangle, Scale};
@@ -352,6 +352,7 @@ impl MainWindow {
 			match (header.idFrom == usize::from(ID_FILES), header.code) {
 				(true, LVN_GETDISPINFOW) => self.fill_cell(&mut *(lparam.0 as *mut NMLVDISPINFOW)),
 				(true, LVN_BEGINDRAG) => dialogs::show_failure(self.window, self.drag_selected()),
+				(true, LVN_GETINFOTIPW) => self.fill_tip(&mut *(lparam.0 as *mut NMLVGETINFOTIPW)),
 				(true, LVN_COLUMNCLICK) => {
 					let click = &*(lparam.0 as *const NMLISTVIEW);
 					self.sort_by_column(click.iSubItem as usize);
@@ -372,14 +373,23 @@ impl MainWindow {
 			listing.cell(item.iItem as usize, item.iSubItem as usize)
 		});
 		// SAFETY: the list view supplies a buffer of `cchTextMax` characters.
-		let buffer = unsafe { slice::from_raw_parts_mut(item.pszText.0, item.cchTextMax as usize) };
-		let (terminator, room) = buffer.split_last_mut().expect("the buffer is not empty");
-		let mut written = 0;
-		for (slot, unit) in room.iter_mut().zip(text.encode_utf16()) {
-			*slot = unit;
-			written += 1;
+		unsafe { write_text(item.pszText, item.cchTextMax, &text) };
+	}
+
+	/// Gives the list the tip about the row the mouse rests on; a row without one
+	/// keeps what the list put there.
+	fn fill_tip(&self, request: &mut NMLVGETINFOTIPW) {
+		if request.cchTextMax <= 0 {
+			return;
 		}
-		*room.get_mut(written).unwrap_or(terminator) = 0;
+		let listing = self.listing.borrow();
+		let tip = listing
+			.as_ref()
+			.and_then(|listing| listing.tip(request.iItem as usize));
+		if let Some(tip) = tip {
+			// SAFETY: the list view supplies a buffer of `cchTextMax` characters.
+			unsafe { write_text(request.pszText, request.cchTextMax, &tip) };
+		}
 	}
 
 	fn lay_out(&self) {
@@ -430,6 +440,24 @@ impl MainWindow {
 }
 
 /// The paths dropped on the window.
+/// Copies the text into a buffer of the given number of UTF-16 units, cut to fit,
+/// with its terminating NUL.
+///
+/// # Safety
+///
+/// The buffer must hold `capacity` units, at least one.
+unsafe fn write_text(buffer: PWSTR, capacity: i32, text: &str) {
+	// SAFETY: the caller guarantees the size of the buffer.
+	let buffer = unsafe { slice::from_raw_parts_mut(buffer.0, capacity as usize) };
+	let (terminator, room) = buffer.split_last_mut().expect("the buffer is not empty");
+	let mut written = 0;
+	for (slot, unit) in room.iter_mut().zip(text.encode_utf16()) {
+		*slot = unit;
+		written += 1;
+	}
+	*room.get_mut(written).unwrap_or(terminator) = 0;
+}
+
 fn take_dropped(drop: HDROP) -> Vec<PathBuf> {
 	// SAFETY: the handle comes from a WM_DROPFILES message and is released once,
 	// after its last use; each buffer is as long as the function is told.

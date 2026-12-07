@@ -11,8 +11,9 @@ use windows::Win32::UI::Controls::{
 	EM_SETCUEBANNER, HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMW,
 	HDM_SETITEMW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW,
 	LVIS_SELECTED, LVITEMW, LVM_GETHEADER, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE,
-	LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_OWNERDATA,
-	LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_COMBOBOXW, WC_LISTVIEWW,
+	LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_INFOTIP,
+	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_COMBOBOXW,
+	WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -277,10 +278,14 @@ impl Control {
 		self.send(CB_GETCURSEL, 0, 0) as usize
 	}
 
-	/// A list view that asks its parent for the text of each row it draws.
+	/// A list view that asks its parent for the text of each row it draws, and for
+	/// a tip about the row the mouse rests on.
 	pub fn virtual_list(parent: HWND, id: u16, columns: &[Column]) -> Self {
 		let style = LVS_OWNERDATA | LVS_SHOWSELALWAYS;
-		Self::list_view(parent, id, style, columns)
+		let list = Self::list_view(parent, id, style, columns);
+		let tips = LVS_EX_INFOTIP as usize;
+		list.send(LVM_SETEXTENDEDLISTVIEWSTYLE, tips, tips as isize);
+		list
 	}
 
 	/// A list view of rows given in advance, under column titles.
