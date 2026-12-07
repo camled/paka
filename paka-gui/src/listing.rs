@@ -1,5 +1,6 @@
 //! The files of the open archive, as the main window shows them.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -80,6 +81,12 @@ impl Listing {
 			statistics,
 			rows,
 		})
+	}
+
+	/// Whether the archive file has changed since it was opened, as adding files
+	/// changes it.
+	pub fn is_outdated(&self) -> bool {
+		fs::metadata(&self.path).is_ok_and(|file| file.len() != self.statistics.archive_size)
 	}
 
 	pub fn path(&self) -> &Path {

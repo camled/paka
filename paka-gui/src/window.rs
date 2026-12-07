@@ -18,7 +18,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BN_CLICKED, EN_CHANGE, WM_COMMAND, WM_DROPFILES, WM_NOTIFY, WM_SIZE,
+	BN_CLICKED, EN_CHANGE, WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_DROPFILES, WM_NOTIFY, WM_SIZE,
 };
 use windows::core::w;
 
@@ -32,6 +32,8 @@ use crate::strings::Text;
 use crate::table::Table;
 use crate::top_window::{self, Blueprint, Handler};
 
+/// The part of the WM_ACTIVATE parameter that says whether the window is active.
+const ACTIVATION_STATE: u32 = 0xFFFF;
 /// `DragQueryFileW` returns the number of dropped files for this index.
 const DROPPED_FILE_COUNT: u32 = u32::MAX;
 /// `LVM_GETNEXTITEM` searches from the first row when it is told to start here.
@@ -119,6 +121,9 @@ impl Handler for MainWindow {
 				dialogs::show_failure(self.window, self.open_dropped(dropped));
 			}
 			WM_SIZE => self.lay_out(),
+			WM_ACTIVATE if wparam.0 as u32 & ACTIVATION_STATE != WA_INACTIVE => {
+				dialogs::show_failure(self.window, self.reload_changed_archive());
+			}
 			_ => return false,
 		}
 		true
@@ -181,16 +186,37 @@ impl MainWindow {
 		Ok(())
 	}
 
-	/// Opens a dropped archive here, or packs whatever else was dropped.
+	/// Opens a dropped archive here, or packs whatever else was dropped: into the
+	/// open archive, or else into a new one.
 	fn open_dropped(&self, paths: Vec<PathBuf>) -> Handled {
-		match paths.as_slice() {
-			[archive] if is_archive(archive) => self.show_archive(archive),
-			[first, ..] => {
+		let open_archive = self
+			.listing
+			.borrow()
+			.as_ref()
+			.map(|listing| listing.path().to_owned());
+		match (paths.as_slice(), open_archive) {
+			([archive], _) if is_archive(archive) => return self.show_archive(archive),
+			([], _) => {}
+			(_, Some(archive)) => _ = add_window::add_to(&archive, paths)?,
+			([first, ..], None) => {
 				let folder = first.parent().unwrap_or(Path::new(""));
 				add_window::open(folder, paths.clone())?;
-				Ok(())
 			}
-			[] => Ok(()),
+		}
+		Ok(())
+	}
+
+	/// Lists the open archive again if files were added to it meanwhile.
+	fn reload_changed_archive(&self) -> Handled {
+		let changed = self
+			.listing
+			.borrow()
+			.as_ref()
+			.filter(|listing| listing.is_outdated())
+			.map(|listing| listing.path().to_owned());
+		match changed {
+			Some(path) => self.show_archive(&path),
+			None => Ok(()),
 		}
 	}
 

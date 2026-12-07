@@ -42,6 +42,11 @@ pub fn open_empty() -> windows::core::Result<HWND> {
 	open_for(Path::new(""), Vec::new())
 }
 
+/// Opens the window for adding `sources` to an existing archive.
+pub fn add_to(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
+	open_for(archive, sources)
+}
+
 /// Packs `sources` into `archive` without asking, in the window that shows how.
 pub fn pack_into(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let window = open_for(archive, sources)?;
@@ -155,7 +160,13 @@ impl Form for AddForm {
 			threads: self.threads.value(Text::ThreadsNotNumber)?,
 			blocks: BlockSizes::default(),
 		};
-		let task: Arc<dyn Task> = Arc::new(PackTask::new(self.archive.path(), sources, options));
+		let archive = self.archive.path();
+		// Packing into an archive that exists adds to it, as in other archivers.
+		let task = match archive.exists() {
+			true => PackTask::add_to(archive, sources, options),
+			false => PackTask::new(archive, sources, options),
+		};
+		let task: Arc<dyn Task> = Arc::new(task);
 		Ok(Box::new(iter::once(Ok(task))))
 	}
 }
