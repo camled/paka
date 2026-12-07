@@ -166,8 +166,11 @@ impl Scan {
 		let mut writer = ArchiveWriter::extend(archive)?;
 		let original_len = writer.position;
 		let added = self.extend_archive(&mut writer, &existing, options, progress);
-		if added.is_err() {
-			writer.truncate(original_len)?;
+		if let Err(cause) = &added
+			&& let Err(error) = writer.truncate(original_len)
+		{
+			let context = format!("{cause}; then cannot restore {}", archive.display());
+			return Err(Error::io(context, error));
 		}
 		added
 	}
@@ -368,10 +371,8 @@ impl ArchiveWriter {
 	}
 
 	/// Cuts off what was written after the first `len` bytes.
-	fn truncate(&self, len: u64) -> Result<(), Error> {
-		self.file
-			.set_len(len)
-			.map_err(|error| self.describe("restore", error))
+	fn truncate(&self, len: u64) -> io::Result<()> {
+		self.file.set_len(len)
 	}
 
 	fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {
