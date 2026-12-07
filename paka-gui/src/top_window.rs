@@ -1,20 +1,19 @@
 //! The plumbing every top-level window of the program shares: its class, its
 //! procedure, its theme and the state the procedure hands the messages to. A
-//! window opens where the user asked for it, at the mouse pointer; the program
-//! ends when its last top-level window is closed.
+//! window opens where the system places new windows; the program ends when its
+//! last top-level window is closed.
 
 use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-	GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, RDW_ALLCHILDREN,
-	RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
+	RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
 	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
-	GetCursorPos, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO,
-	PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+	GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO, PostQuitMessage,
+	RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
 	ShowWindow, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN,
 	WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
@@ -114,8 +113,7 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			scale.pixels(blueprint.width),
 			scale.pixels(blueprint.height),
 		);
-		let (x, y) = position_at_pointer(width, height);
-		SetWindowPos(window, None, x, y, width, height, SWP_NOZORDER)?;
+		SetWindowPos(window, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER)?;
 		let _was_visible = ShowWindow(window, SW_SHOW);
 	}
 	Ok(window)
@@ -178,34 +176,6 @@ unsafe extern "system" fn window_procedure<H: Handler>(
 		}
 		DefWindowProcW(window, message, wparam, lparam)
 	}
-}
-
-/// Where a window of the size goes: centred on the mouse pointer and inside the
-/// work area of the monitor the pointer is on.
-fn position_at_pointer(width: i32, height: i32) -> (i32, i32) {
-	let mut pointer = POINT::default();
-	let mut monitor = MONITORINFO {
-		cbSize: size_of::<MONITORINFO>() as u32,
-		..Default::default()
-	};
-	// SAFETY: the structures are live variables and the monitor handle comes from
-	// the system. Without a pointer position the window goes to the corner of the
-	// main monitor, as it would without this placement.
-	unsafe {
-		let _pointer_known = GetCursorPos(&mut pointer);
-		let _monitor_known = GetMonitorInfoW(
-			MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST),
-			&mut monitor,
-		);
-	}
-	let area = monitor.rcWork;
-	let centred = |pointer: i32, size: i32, start: i32, end: i32| {
-		(pointer - size / 2).clamp(start, (end - size).max(start))
-	};
-	(
-		centred(pointer.x, width, area.left, area.right),
-		centred(pointer.y, height, area.top, area.bottom),
-	)
 }
 
 /// Ends the program after its last window.
