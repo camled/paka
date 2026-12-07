@@ -1,7 +1,7 @@
 //! A small window that runs what its form describes: OK starts the tasks one
 //! after another and shows their progress; when they end, the window shows
-//! their summary until the user closes it. The priority set in the window is
-//! given to the process when the tasks start and whenever it is changed.
+//! their summary until the user closes it. While the tasks run, the window asks
+//! for the low priority of the process when it is ticked.
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -21,6 +21,7 @@ use crate::fields::CheckBoxField;
 use crate::job::{WM_JOB_DONE, take_result};
 use crate::layout::{Frame, GAP, ROW_HEIGHT, SECTION_GAP};
 use crate::operation_report::Ending;
+use crate::priority_request::LowPriorityRequest;
 use crate::progress_view::ProgressView;
 use crate::strings::Text;
 use crate::table::Row;
@@ -100,6 +101,7 @@ struct TaskWindow<F> {
 	cancel: Control,
 	/// Ticked for the low priority.
 	priority: CheckBoxField,
+	low_priority: LowPriorityRequest,
 	progress: ProgressView,
 	/// The tasks not started yet, from OK until the last of them ends.
 	tasks: RefCell<Option<Tasks>>,
@@ -138,6 +140,7 @@ impl<F: Form> TaskWindow<F> {
 			scale,
 			form,
 			priority: priority_box(window),
+			low_priority: LowPriorityRequest::default(),
 			ok: Control::default_button(window, &Text::Ok.load(), IDOK.0 as u16),
 			cancel: Control::button(window, &Text::Cancel.load(), IDCANCEL.0 as u16),
 			progress: ProgressView::new(window),
@@ -163,7 +166,7 @@ impl<F: Form> TaskWindow<F> {
 				self.cancel_or_close();
 				Ok(())
 			}
-			(id, BN_CLICKED) if id == i32::from(ID_PRIORITY) => self.apply_priority(),
+			(id, BN_CLICKED) if id == i32::from(ID_PRIORITY) => self.follow_priority_box(),
 			_ => {
 				self.form.run_command(id, notification)?;
 				self.progress.show_plan(&self.form.plan());
@@ -174,16 +177,22 @@ impl<F: Form> TaskWindow<F> {
 
 	fn start_tasks(&self) -> Handled {
 		self.tasks.replace(Some(self.form.tasks()?));
-		self.apply_priority()?;
+		self.request_priority()?;
 		self.start_next_task()
 	}
 
-	fn apply_priority(&self) -> Handled {
-		let priority = match self.priority.is_checked() {
-			true => Priority::Low,
-			false => Priority::Normal,
-		};
-		priority.apply()?;
+	/// Follows the check box while the tasks run; before, OK makes the request.
+	fn follow_priority_box(&self) -> Handled {
+		match self.tasks.borrow().is_some() {
+			true => self.request_priority(),
+			false => Ok(()),
+		}
+	}
+
+	/// Asks for the low priority when it is ticked, and withdraws the request
+	/// otherwise.
+	fn request_priority(&self) -> Handled {
+		self.low_priority.set(self.priority.is_checked())?;
 		Ok(())
 	}
 
@@ -194,26 +203,24 @@ impl<F: Form> TaskWindow<F> {
 			Some(Ok(task)) => {
 				self.set_busy(true);
 				self.progress.start(task);
+				Ok(())
 			}
 			Some(Err(error)) => self.end(&Ending::Failed(error.to_string())),
 			None => self.end(&Ending::Whole),
 		}
-		Ok(())
 	}
 
 	fn finish_task(&self, result: Result<paka::Outcome, paka::Error>) -> Handled {
 		self.set_busy(false);
 		match self.progress.finish(result) {
 			Ending::Whole => self.start_next_task(),
-			ending => {
-				self.end(&ending);
-				Ok(())
-			}
+			ending => self.end(&ending),
 		}
 	}
 
-	/// Shows the summary; from now on the window can only be closed.
-	fn end(&self, ending: &Ending) {
+	/// Shows the summary and withdraws the request for the low priority; from
+	/// now on the window can only be closed.
+	fn end(&self, ending: &Ending) -> Handled {
 		self.tasks.replace(None);
 		self.is_finished.set(true);
 		self.progress.show_summary(ending);
@@ -223,6 +230,8 @@ impl<F: Form> TaskWindow<F> {
 		self.cancel.set_text(&Text::Close.load());
 		self.cancel
 			.send(BM_SETSTYLE, BS_DEFPUSHBUTTON as usize, REDRAW);
+		self.low_priority.set(false)?;
+		Ok(())
 	}
 
 	fn cancel_or_close(&self) {
