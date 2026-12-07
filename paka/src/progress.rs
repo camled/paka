@@ -84,6 +84,7 @@ pub struct Progress {
 }
 
 /// What one worker did with one block.
+#[derive(Default)]
 pub(crate) struct BlockReport {
 	pub files: u64,
 	pub bytes: u64,

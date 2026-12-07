@@ -394,12 +394,10 @@ impl<'a> BlockExtractor<'a> {
 		let archive = self.extractor.archive;
 		let times = self.loader.load(archive, block)?;
 		Ok(BlockReport {
-			files: 0,
-			bytes: 0,
 			packed_bytes: u64::from(archive.index.block_packed[block as usize]),
 			read_time: times.read,
 			codec_time: times.decompression,
-			write_time: Duration::ZERO,
+			..BlockReport::default()
 		})
 	}
 

@@ -258,14 +258,7 @@ fn block_sizes_of(index: &Index) -> BlockSizes {
 
 /// The files that are done without being read again: those stored with another file.
 fn duplicates_report(index: &Index, originals: &[u32]) -> BlockReport {
-	let mut report = BlockReport {
-		files: 0,
-		bytes: 0,
-		packed_bytes: 0,
-		read_time: Duration::ZERO,
-		codec_time: Duration::ZERO,
-		write_time: Duration::ZERO,
-	};
+	let mut report = BlockReport::default();
 	for (file, &original) in originals.iter().enumerate() {
 		if original != file as u32 {
 			report.files += 1;
