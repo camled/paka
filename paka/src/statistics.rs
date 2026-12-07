@@ -21,16 +21,27 @@ pub struct Statistics {
 	pub blocks: u32,
 	/// Files that could not be read when packing, listed without their data.
 	pub unstored: u64,
+	/// Files stored as copies of an earlier file with the same contents.
+	pub duplicates: u64,
+	/// Total size of those copies, which the archive holds only once.
+	pub duplicate_size: u64,
 	/// Size of the archive file, index included.
 	pub archive_size: u64,
 }
 
-pub(crate) fn of(index: &Index, archive_size: u64) -> Statistics {
+/// `originals` names, for every file, the first file with the same data.
+pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statistics {
 	let files = index.lengths.iter().zip(&index.file_block);
 	let stored_lengths = files
 		.filter(|&(_, &block)| block != NO_BLOCK)
 		.map(|(&len, _)| len);
 	let unstored = index.file_block.iter().filter(|&&block| block == NO_BLOCK);
+	let (duplicates, duplicate_size) = (0..)
+		.zip(originals)
+		.filter(|&(file, &original)| original != file)
+		.fold((0, 0), |(count, size), (file, _)| {
+			(count + 1, size + index.lengths[file as usize])
+		});
 	Statistics {
 		files: u64::from(index.file_count()),
 		directories: directory_count(&index.paths, &index.empty_directories),
@@ -38,6 +49,8 @@ pub(crate) fn of(index: &Index, archive_size: u64) -> Statistics {
 		packed: index.block_packed.iter().copied().map(u64::from).sum(),
 		blocks: index.block_count(),
 		unstored: unstored.count() as u64,
+		duplicates,
+		duplicate_size,
 		archive_size,
 	}
 }

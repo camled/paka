@@ -307,6 +307,8 @@ fn statistics_count_the_files_the_directories_and_their_sizes() {
 		packed: statistics.packed,
 		blocks: 1,
 		unstored: 0,
+		duplicates: 0,
+		duplicate_size: 0,
 		archive_size: fs::metadata(fixture.archive()).unwrap().len(),
 	};
 	assert_eq!(statistics, expected);
@@ -404,4 +406,19 @@ fn empty_files_have_no_original() {
 	let archive = fixture.open();
 
 	assert_eq!(archive.original(1), None);
+}
+
+#[test]
+fn statistics_count_the_duplicates_and_their_size() {
+	let fixture = Fixture::new();
+	let contents = data(100 * KIBIBYTE, 1);
+	for name in ["a.bin", "b.bin", "c.bin"] {
+		fixture.write(&format!(r"source\{name}"), &contents);
+	}
+	fixture.pack();
+
+	let statistics = fixture.open().statistics();
+
+	let duplicates = (statistics.duplicates, statistics.duplicate_size);
+	assert_eq!(duplicates, (2, 200 * KIBIBYTE as u64));
 }

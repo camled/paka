@@ -128,13 +128,17 @@ impl Archive {
 	///
 	/// If `file` is not below [`Archive::file_count`].
 	pub fn original(&self, file: u32) -> Option<u32> {
-		let original = self.originals.get_or_init(|| originals(&self.index))[file as usize];
+		let original = self.originals()[file as usize];
 		(original != file).then_some(original)
 	}
 
 	/// Figures about the whole archive.
 	pub fn statistics(&self) -> Statistics {
-		statistics::of(&self.index, self.len)
+		statistics::of(&self.index, self.originals(), self.len)
+	}
+
+	fn originals(&self) -> &[u32] {
+		self.originals.get_or_init(|| originals(&self.index))
 	}
 
 	/// Numbers of the files whose path contains the fragment, ignoring case, ascending.
