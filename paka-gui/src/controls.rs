@@ -32,7 +32,8 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 /// The resolution all sizes in the code are written for.
 const DESIGN_DPI: i32 = 96;
-const ID_NONE: u16 = 0;
+/// The identifier of the controls that send no commands.
+pub const ID_NONE: u16 = 0;
 /// The identifier of the labels drawn in the muted text colour.
 pub const MUTED_LABEL_ID: u16 = 1;
 /// The item a drop-down list means by -1: its box, which shows the choice picked.
@@ -153,6 +154,29 @@ struct Recipe<'a> {
 	id: u16,
 }
 
+impl<'a> Recipe<'a> {
+	/// A control of `class` showing `text`, with no other styles, that sends no
+	/// commands.
+	fn new(class: PCWSTR, text: &'a str) -> Self {
+		Recipe {
+			class,
+			text,
+			style: 0,
+			ex_style: WINDOW_EX_STYLE::default(),
+			id: ID_NONE,
+		}
+	}
+
+	/// A button of `kind`, one of the `BS_` styles, that Tab stops at.
+	fn button(text: &'a str, kind: i32, id: u16) -> Self {
+		Recipe {
+			style: WS_TABSTOP.0 | kind as u32,
+			id,
+			..Recipe::new(w!("BUTTON"), text)
+		}
+	}
+}
+
 impl Control {
 	fn create(parent: HWND, recipe: &Recipe) -> Self {
 		let style = WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | recipe.style);
@@ -179,72 +203,31 @@ impl Control {
 	}
 
 	pub fn label(parent: HWND, text: &str) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("STATIC"),
-				text,
-				style: 0,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id: ID_NONE,
-			},
-		)
+		Self::create(parent, &Recipe::new(w!("STATIC"), text))
 	}
 
 	/// A label in the muted text colour, for what matters less.
 	pub fn muted_label(parent: HWND, text: &str) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("STATIC"),
-				text,
-				style: 0,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id: MUTED_LABEL_ID,
-			},
-		)
+		let recipe = Recipe {
+			id: MUTED_LABEL_ID,
+			..Recipe::new(w!("STATIC"), text)
+		};
+		Self::create(parent, &recipe)
 	}
 
 	pub fn button(parent: HWND, text: &str, id: u16) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("BUTTON"),
-				text,
-				style: WS_TABSTOP.0 | BS_PUSHBUTTON as u32,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id,
-			},
-		)
+		Self::create(parent, &Recipe::button(text, BS_PUSHBUTTON, id))
 	}
 
 	/// The button that Enter presses.
 	pub fn default_button(parent: HWND, text: &str, id: u16) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("BUTTON"),
-				text,
-				style: WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id,
-			},
-		)
+		Self::create(parent, &Recipe::button(text, BS_DEFPUSHBUTTON, id))
 	}
 
 	/// A check box the user ticks and clears, with a tip that tells what ticking it
 	/// does; the theme draws it, marked as having a tip.
 	pub fn check_box(parent: HWND, text: &str, tip: &str, id: u16) -> Self {
-		let check_box = Self::create(
-			parent,
-			&Recipe {
-				class: w!("BUTTON"),
-				text,
-				style: WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id,
-			},
-		);
+		let check_box = Self::create(parent, &Recipe::button(text, BS_AUTOCHECKBOX, id));
 		check_box.add_tip(parent, tip);
 		check_box
 	}
@@ -299,16 +282,13 @@ impl Control {
 	}
 
 	pub fn edit(parent: HWND, text: &str, id: u16) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("EDIT"),
-				text,
-				style: WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
-				ex_style: WS_EX_CLIENTEDGE,
-				id,
-			},
-		)
+		let recipe = Recipe {
+			style: WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
+			ex_style: WS_EX_CLIENTEDGE,
+			id,
+			..Recipe::new(w!("EDIT"), text)
+		};
+		Self::create(parent, &recipe)
 	}
 
 	/// An empty edit box that shows `cue` until the user types.
@@ -321,30 +301,21 @@ impl Control {
 
 	/// A thin bar the theme draws, filled as far as [`Control::set_progress`] says.
 	pub fn progress_bar(parent: HWND) -> Self {
-		Self::create(
-			parent,
-			&Recipe {
-				class: w!("STATIC"),
-				text: "",
-				style: SS_OWNERDRAW.0,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id: ID_NONE,
-			},
-		)
+		let recipe = Recipe {
+			style: SS_OWNERDRAW.0,
+			..Recipe::new(w!("STATIC"), "")
+		};
+		Self::create(parent, &recipe)
 	}
 
 	/// A drop-down list to pick one of `choices` from, none of them picked yet.
 	pub fn choice(parent: HWND, id: u16, choices: &[String]) -> Self {
-		let choice = Self::create(
-			parent,
-			&Recipe {
-				class: WC_COMBOBOXW,
-				text: "",
-				style: WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id,
-			},
-		);
+		let recipe = Recipe {
+			style: WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32,
+			id,
+			..Recipe::new(WC_COMBOBOXW, "")
+		};
+		let choice = Self::create(parent, &recipe);
 		for text in choices {
 			let text = HSTRING::from(text);
 			choice.send(CB_ADDSTRING, 0, text.as_ptr() as isize);
@@ -380,16 +351,12 @@ impl Control {
 	}
 
 	fn list_view(parent: HWND, id: u16, style: u32, columns: &[Column]) -> Self {
-		let list = Self::create(
-			parent,
-			&Recipe {
-				class: WC_LISTVIEWW,
-				text: "",
-				style: WS_TABSTOP.0 | LVS_REPORT | style,
-				ex_style: WINDOW_EX_STYLE::default(),
-				id,
-			},
-		);
+		let recipe = Recipe {
+			style: WS_TABSTOP.0 | LVS_REPORT | style,
+			id,
+			..Recipe::new(WC_LISTVIEWW, "")
+		};
+		let list = Self::create(parent, &recipe);
 		let row_style = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
 		list.send(LVM_SETEXTENDEDLISTVIEWSTYLE, 0, row_style);
 		let scale = Scale::of(parent);

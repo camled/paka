@@ -6,7 +6,7 @@ use paka::default_threads;
 use windows::Win32::Foundation::HWND;
 
 use crate::controls::{
-	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, Fonts, Rectangle, TIP_MARK_GAP, TIP_MARK_SIZE,
+	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, Fonts, ID_NONE, Rectangle, TIP_MARK_GAP, TIP_MARK_SIZE,
 };
 use crate::layout::{Frame, GAP, SECTION_GAP};
 use crate::strings::Text;
@@ -16,7 +16,6 @@ use crate::strings::Text;
 const CHOICE_WIDTH: i32 = 100;
 const BROWSE_WIDTH: i32 = 28;
 const BROWSE_TEXT: &str = "…";
-const ID_NONE: u16 = 0;
 
 /// Values to pick one of, by their names.
 pub struct Choices<T> {
