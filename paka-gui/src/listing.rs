@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use paka::{Archive, Error, PackedSize, Statistics, report};
 use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
@@ -83,6 +84,9 @@ pub fn stretch_path_column(list: Control, scale: Scale) {
 /// An open archive and the files of it that pass the search.
 pub struct Listing {
 	path: PathBuf,
+	/// The size of the archive file and when it was last written, before it was
+	/// opened.
+	stamp: Option<FileStamp>,
 	archive: Arc<Archive>,
 	statistics: Statistics,
 	sorting: Sorting,
@@ -93,10 +97,12 @@ pub struct Listing {
 impl Listing {
 	/// Opens an archive; it lists no files until it is searched.
 	pub fn open(path: &Path, sorting: Sorting) -> Result<Self, Error> {
+		let stamp = file_stamp(path);
 		let archive = Arc::new(Archive::open(path)?);
 		let statistics = archive.statistics();
 		Ok(Listing {
 			path: path.to_owned(),
+			stamp,
 			archive,
 			statistics,
 			sorting,
@@ -104,10 +110,10 @@ impl Listing {
 		})
 	}
 
-	/// Whether the archive file has changed since it was opened, as adding files
-	/// changes it.
+	/// Whether the archive file has been written since it was opened, as adding
+	/// files writes it.
 	pub fn is_outdated(&self) -> bool {
-		fs::metadata(&self.path).is_ok_and(|file| file.len() != self.statistics.archive_size)
+		file_stamp(&self.path) != self.stamp
 	}
 
 	pub fn path(&self) -> &Path {
@@ -262,6 +268,16 @@ fn bytes(size: PackedSize) -> u64 {
 	match size {
 		PackedSize::Exact(bytes) | PackedSize::Estimated(bytes) => bytes,
 	}
+}
+
+/// The size of a file and when it was last written: a coarse clock may miss a
+/// write that the size shows.
+type FileStamp = (u64, SystemTime);
+
+/// The stamp of a file; `None` when it cannot be told.
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+	let metadata = fs::metadata(path).ok()?;
+	Some((metadata.len(), metadata.modified().ok()?))
 }
 
 #[cfg(test)]
