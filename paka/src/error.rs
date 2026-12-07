@@ -5,7 +5,12 @@ use std::io;
 #[derive(Debug)]
 pub enum Error {
 	/// An I/O error together with what was being done when it happened.
-	Io { context: String, source: io::Error },
+	Io {
+		/// What was being done.
+		context: String,
+		/// What went wrong.
+		source: io::Error,
+	},
 	/// The file is not a Paka archive or its contents are damaged.
 	Corrupt(String),
 	/// Invalid input supplied by the caller.

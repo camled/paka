@@ -63,6 +63,9 @@ impl BlockLoader {
 	}
 }
 
+/// The first `len` bytes of a buffer, which grows to hold them. The buffers follow
+/// the blocks that a thread meets, so extracting a small file takes little memory
+/// whatever else the archive holds.
 fn sized(buffer: &mut Vec<u8>, len: u32) -> Result<&mut [u8], Error> {
 	let len = len as usize;
 	if let Some(missing) = len.checked_sub(buffer.len()) {

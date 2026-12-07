@@ -360,9 +360,6 @@ impl LastDirectory {
 	}
 }
 
-/// The first `len` bytes of a buffer, which grows to hold them. The buffers follow
-/// the blocks that a thread meets, so extracting a small file takes little memory
-/// whatever else the archive holds.
 /// One extracting thread: its decompressor and buffers live for the whole run.
 struct BlockExtractor<'a> {
 	extractor: &'a Extractor<'a>,

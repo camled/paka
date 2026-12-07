@@ -27,6 +27,7 @@ struct Piece {
 }
 
 impl ContentReader {
+	/// A reader of the files of the archive; it reads nothing yet.
 	pub fn new(archive: Arc<Archive>) -> Result<Self, Error> {
 		Ok(ContentReader {
 			archive,
