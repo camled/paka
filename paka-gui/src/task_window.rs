@@ -206,14 +206,14 @@ impl<F: Form> TaskWindow<F> {
 				Ok(())
 			}
 			Some(Err(error)) => self.end(&Ending::Failed(error.to_string())),
-			None => self.end(&Ending::Whole),
+			None => self.end(&self.progress.completion()),
 		}
 	}
 
 	fn finish_task(&self, result: Result<paka::Outcome, paka::Error>) -> Handled {
 		self.set_busy(false);
 		match self.progress.finish(result) {
-			Ending::Whole => self.start_next_task(),
+			Ending::Whole | Ending::Partial => self.start_next_task(),
 			ending => self.end(&ending),
 		}
 	}

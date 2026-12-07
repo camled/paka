@@ -136,6 +136,15 @@ impl ProgressView {
 		}
 	}
 
+	/// How the tasks that ran to the end ended together: partly when any of them
+	/// skipped something.
+	pub fn completion(&self) -> Ending {
+		match self.failures.borrow().is_empty() {
+			true => Ending::Whole,
+			false => Ending::Partial,
+		}
+	}
+
 	/// Shows the summary of all the tasks that ran.
 	pub fn show_summary(&self, ending: &Ending) {
 		let failures = self.failures.borrow();
