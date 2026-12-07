@@ -11,6 +11,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{GUID, HSTRING, PCWSTR, Result};
 
+use paka_naming::EXTENSION;
+
 use crate::{launch, module};
 
 /// The class of the menu of selected items.
@@ -33,17 +35,10 @@ pub fn register() -> Result<()> {
 	let gui = module::sibling(launch::GUI).ok_or(E_FAIL)?;
 	for (class, name) in [(SELECTION_MENU, "Paka menu"), (DROP_MENU, "Paka drop menu")] {
 		let key = class_key(class);
+		let server = format!(r"{key}\InprocServer32");
 		set(&key, None, name)?;
-		set(
-			&format!(r"{key}\InprocServer32"),
-			None,
-			&library.to_string_lossy(),
-		)?;
-		set(
-			&format!(r"{key}\InprocServer32"),
-			Some("ThreadingModel"),
-			"Apartment",
-		)?;
+		set(&server, None, &library.to_string_lossy())?;
+		set(&server, Some("ThreadingModel"), "Apartment")?;
 	}
 	for (key, class) in handler_keys() {
 		set(&key, None, &braced(class))?;
@@ -55,8 +50,7 @@ pub fn register() -> Result<()> {
 
 /// Removes the entries.
 pub fn unregister() -> Result<()> {
-	let mut keys: Vec<String> = handler_keys().into_iter().map(|(key, _)| key).collect();
-	keys.extend([
+	let keys = handler_keys().map(|(key, _)| key).chain([
 		class_key(SELECTION_MENU),
 		class_key(DROP_MENU),
 		PROGRAM_ID.to_owned(),
@@ -65,7 +59,7 @@ pub fn unregister() -> Result<()> {
 		delete_tree(&key)?;
 	}
 	// The extension may hold entries of other programs, so only its default goes.
-	let extension = HSTRING::from(format!(r"{CLASSES}\.paka"));
+	let extension = classes_key(&extension_key());
 	// SAFETY: the strings are NUL-terminated and outlive the call.
 	let deleted = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &extension, PCWSTR::null()) };
 	absent_or_done(deleted)?;
@@ -75,7 +69,7 @@ pub fn unregister() -> Result<()> {
 
 fn register_archive_type(gui: &Path) -> Result<()> {
 	let gui = gui.to_string_lossy();
-	set(".paka", None, PROGRAM_ID)?;
+	set(&extension_key(), None, PROGRAM_ID)?;
 	set(PROGRAM_ID, None, ARCHIVE_TYPE)?;
 	set(
 		&format!(r"{PROGRAM_ID}\DefaultIcon"),
@@ -90,7 +84,7 @@ fn register_archive_type(gui: &Path) -> Result<()> {
 }
 
 /// The keys that name a menu class for a file type, and the class.
-fn handler_keys() -> Vec<(String, GUID)> {
+fn handler_keys() -> impl Iterator<Item = (String, GUID)> {
 	let selection = SELECTION_TYPES.iter().map(|kind| {
 		let key = format!(r"{kind}\shellex\ContextMenuHandlers\{HANDLER_NAME}");
 		(key, SELECTION_MENU)
@@ -99,7 +93,12 @@ fn handler_keys() -> Vec<(String, GUID)> {
 		let key = format!(r"{kind}\shellex\DragDropHandlers\{HANDLER_NAME}");
 		(key, DROP_MENU)
 	});
-	selection.chain(drop).collect()
+	selection.chain(drop)
+}
+
+/// The key of the extension of archives.
+fn extension_key() -> String {
+	format!(".{EXTENSION}")
 }
 
 fn class_key(class: GUID) -> String {
@@ -113,7 +112,7 @@ fn braced(class: GUID) -> String {
 /// Sets a text value of a key under the classes of the current user, creating
 /// the key; `None` is the default value.
 fn set(key: &str, name: Option<&str>, value: &str) -> Result<()> {
-	let key = HSTRING::from(format!(r"{CLASSES}\{key}"));
+	let key = classes_key(key);
 	let name = name.map(HSTRING::from);
 	let name = name
 		.as_ref()
@@ -136,9 +135,14 @@ fn set(key: &str, name: Option<&str>, value: &str) -> Result<()> {
 }
 
 fn delete_tree(key: &str) -> Result<()> {
-	let key = HSTRING::from(format!(r"{CLASSES}\{key}"));
+	let key = classes_key(key);
 	// SAFETY: the string is NUL-terminated and outlives the call.
 	absent_or_done(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) })
+}
+
+/// The full path of a key under the classes of the current user.
+fn classes_key(key: &str) -> HSTRING {
+	HSTRING::from(format!(r"{CLASSES}\{key}"))
 }
 
 /// Success, also when there was nothing to delete.
