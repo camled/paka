@@ -13,7 +13,7 @@ use windows::core::PWSTR;
 /// `LoadStringW` returns a pointer to the text in the resources for this length.
 const READ_ONLY_POINTER: i32 = 0;
 /// The longest path Windows accepts.
-const MAXIMUM_PATH: usize = 32_768;
+pub const MAXIMUM_PATH: usize = 32_768;
 /// The place of the argument in a text: `%1`.
 const PLACEHOLDER: &[u16] = &[b'%' as u16, b'1' as u16];
 

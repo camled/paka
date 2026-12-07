@@ -2,11 +2,12 @@
 //! menu that dragging with the right mouse button shows.
 
 use std::ffi::OsString;
+use std::ops::RangeInclusive;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, S_OK};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
 use windows::Win32::System::Registry::HKEY;
@@ -25,12 +26,10 @@ use crate::LiveObject;
 use crate::action::Action;
 use crate::launch;
 use crate::menu_icon::MenuBitmap;
-use crate::module::Text;
+use crate::module::{MAXIMUM_PATH, Text};
 
 /// `DragQueryFileW` returns the number of dropped files for this index.
 const ITEM_COUNT: u32 = u32::MAX;
-/// The longest path Windows accepts.
-const MAXIMUM_PATH: usize = 32_768;
 
 /// Where the menu shows.
 #[derive(Clone, Copy)]
@@ -98,7 +97,10 @@ impl IContextMenu_Impl for PakaMenu_Impl {
 		last_identifier: u32,
 		flags: u32,
 	) -> HRESULT {
-		let used = self.add_submenu(menu, position, first_identifier, last_identifier, flags);
+		if flags & CMF_DEFAULTONLY != 0 {
+			return S_OK;
+		}
+		let used = self.add_submenu(menu, position, first_identifier..=last_identifier);
 		match used {
 			Ok(used) => HRESULT(used as i32),
 			Err(error) => error.code(),
@@ -140,18 +142,17 @@ impl PakaMenu_Impl {
 		&self,
 		menu: HMENU,
 		position: u32,
-		first_identifier: u32,
-		last_identifier: u32,
-		flags: u32,
+		identifiers: RangeInclusive<u32>,
 	) -> Result<u32> {
 		let choice = self.choice.lock().map_err(|_| E_FAIL)?;
-		let Some(choice) = choice.as_ref().filter(|_| flags & CMF_DEFAULTONLY == 0) else {
+		let Some(choice) = choice.as_ref() else {
 			return Ok(0);
 		};
+		let first_identifier = *identifiers.start();
 		let count = u32::try_from(choice.actions.len()).map_err(|_| E_FAIL)?;
 		let Some(submenu_identifier) = first_identifier
 			.checked_add(count)
-			.filter(|&identifier| identifier <= last_identifier)
+			.filter(|identifier| identifiers.contains(identifier))
 		else {
 			return Ok(0);
 		};
@@ -252,11 +253,11 @@ unsafe fn folder_path(folder: *const ITEMIDLIST) -> Option<PathBuf> {
 	}
 	let mut buffer = vec![0; MAXIMUM_PATH];
 	// SAFETY: guaranteed by the caller; the buffer is as long as the function is told.
-	let found = unsafe { SHGetPathFromIDListEx(folder, &mut buffer, GPFIDL_DEFAULT) };
+	if !unsafe { SHGetPathFromIDListEx(folder, &mut buffer, GPFIDL_DEFAULT) }.as_bool() {
+		return None;
+	}
 	let len = buffer.iter().position(|&unit| unit == 0)?;
-	found
-		.as_bool()
-		.then(|| PathBuf::from(OsString::from_wide(buffer.get(..len).unwrap_or_default())))
+	Some(PathBuf::from(OsString::from_wide(buffer.get(..len)?)))
 }
 
 /// Tells the user that paka-gui could not be started.
