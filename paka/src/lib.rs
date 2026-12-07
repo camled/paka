@@ -3,12 +3,14 @@
 //! Packing: [`scan`] enumerates the sources, [`Scan::pack`] writes a new archive and
 //! [`Scan::add_to`] appends them to an existing one.
 //! Reading: [`Archive::open`], then searching ([`Archive::find`]) and extracting
-//! ([`Archive::extract`]). Every operation reports its course through [`Progress`].
+//! ([`Archive::extract`]) or reading single files with a [`ContentReader`]. Every
+//! operation reports its course through [`Progress`].
 //!
 //! A front end runs whole operations as a [`Task`] and shows them with [`report`].
 
 mod archive;
 mod block;
+mod contents;
 mod duplicates;
 mod error;
 mod extract;
@@ -29,6 +31,7 @@ mod win32;
 use std::thread;
 
 pub use archive::{Archive, Entry, PackedSize, Selection};
+pub use contents::ContentReader;
 pub use error::{Error, Failure};
 pub use extract::ExtractOptions;
 pub use pack::{BLOCK_SIZES, BlockSizes, DEFAULT_LEVEL, LEVELS, PackOptions, PackSummary};

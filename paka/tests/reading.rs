@@ -3,10 +3,11 @@
 mod common;
 
 use std::fs::{self, File};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::{Fixture, KIBIBYTE, MEBIBYTE, data};
-use paka::{Archive, PackedSize, Statistics};
+use paka::{Archive, ContentReader, PackedSize, Statistics};
 
 /// Seconds between 1601-01-01, where FILETIME starts, and the Unix epoch.
 const FILETIME_EPOCH_OFFSET: u64 = 11_644_473_600;
@@ -309,4 +310,61 @@ fn statistics_count_the_files_the_directories_and_their_sizes() {
 		archive_size: fs::metadata(fixture.archive()).unwrap().len(),
 	};
 	assert_eq!(statistics, expected);
+}
+
+/// The whole contents of a file, read the way a stream is read.
+fn read_whole(reader: &mut ContentReader, file: u32) -> Vec<u8> {
+	let mut contents = Vec::new();
+	let mut buffer = vec![0; MEBIBYTE];
+	loop {
+		let position = contents.len() as u64;
+		let len = reader
+			.read(file, position, &mut buffer)
+			.expect("the file can be read");
+		if len == 0 {
+			return contents;
+		}
+		contents.extend_from_slice(&buffer[..len]);
+	}
+}
+
+fn content_reader(fixture: &Fixture) -> ContentReader {
+	ContentReader::new(Arc::new(fixture.open())).expect("a reader can be made")
+}
+
+#[test]
+fn a_content_reader_gives_the_files_that_share_a_block() {
+	let fixture = Fixture::new();
+	fixture.write(r"source\a.txt", b"first");
+	fixture.write(r"source\b.txt", b"second");
+	fixture.pack();
+	let mut reader = content_reader(&fixture);
+
+	let contents = [read_whole(&mut reader, 0), read_whole(&mut reader, 1)];
+
+	assert_eq!(contents, [b"first".to_vec(), b"second".to_vec()]);
+}
+
+#[test]
+fn a_content_reader_gives_a_large_file_across_its_blocks() {
+	let fixture = Fixture::new();
+	let large = data(9 * MEBIBYTE + 5, 3);
+	fixture.write(r"source\large.bin", &large);
+	fixture.pack();
+
+	let contents = read_whole(&mut content_reader(&fixture), 0);
+
+	assert_eq!(contents, large);
+}
+
+#[test]
+fn a_content_reader_gives_nothing_past_the_end_of_a_file() {
+	let fixture = Fixture::new();
+	fixture.write(r"source\a.txt", b"first");
+	fixture.pack();
+	let mut buffer = [0; 8];
+
+	let len = content_reader(&fixture).read(0, 5, &mut buffer).unwrap();
+
+	assert_eq!(len, 0);
 }
