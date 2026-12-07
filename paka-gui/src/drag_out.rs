@@ -2,6 +2,7 @@
 //! as virtual files and reads each one straight from the archive, with no copy on
 //! the disk in between.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
@@ -80,15 +81,14 @@ fn items(archive: &Archive, files: &[u32]) -> std::result::Result<Vec<Item>, Str
 		.collect();
 	let common = common_directory(entries.iter().map(|(_, entry)| entry.path));
 	let mut items = Vec::new();
-	let mut directories_listed = Vec::<String>::new();
+	let mut directories_listed = HashSet::new();
 	for (file, entry) in &entries {
 		let relative = &entry.path[common.len()..];
 		let mut directory_end = 0;
 		while let Some(found) = relative[directory_end..].find(SEPARATOR) {
 			directory_end += found;
 			let directory = &relative[..directory_end];
-			if !directories_listed.iter().any(|listed| listed == directory) {
-				directories_listed.push(directory.to_owned());
+			if directories_listed.insert(directory) {
 				items.push(Item {
 					name: utf16_name(directory)?,
 					file: None,
