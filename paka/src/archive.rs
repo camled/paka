@@ -170,9 +170,7 @@ impl Archive {
 	///
 	/// If a number is not below [`Archive::file_count`].
 	pub fn select_files(&self, files: impl IntoIterator<Item = u32>) -> Selection {
-		let mut files: Vec<u32> = files.into_iter().collect();
-		files.sort_unstable();
-		files.dedup();
+		let files = ascending_unique(files.into_iter().collect());
 		assert!(
 			files.last().is_none_or(|&last| last < self.file_count()),
 			"a selected file is not in the archive"
@@ -186,27 +184,21 @@ impl Archive {
 	/// Selects the named files and directories; a directory brings everything below it.
 	/// Paths are matched exactly, including case.
 	pub fn select_paths(&self, paths: &[impl AsRef<str>]) -> Result<Selection, Error> {
-		let mut selection = Selection {
-			files: Vec::new(),
-			empty_directories: Vec::new(),
-		};
+		let (mut files, mut empty_directories) = (Vec::new(), Vec::new());
 		for path in paths {
 			let path = normalized(path.as_ref());
-			let selected_before = selection.files.len() + selection.empty_directories.len();
-			selection.files.extend(self.file(&path));
-			selection.files.extend(self.directory(&path));
-			selection
-				.empty_directories
-				.extend(self.empty_directories_at(&path));
-			if selection.files.len() + selection.empty_directories.len() == selected_before {
+			let selected_before = files.len() + empty_directories.len();
+			files.extend(self.file(&path));
+			files.extend(self.directory(&path));
+			empty_directories.extend(self.empty_directories_at(&path));
+			if files.len() + empty_directories.len() == selected_before {
 				return Err(Error::Invalid(format!("{path} is not in the archive")));
 			}
 		}
-		selection.files.sort_unstable();
-		selection.files.dedup();
-		selection.empty_directories.sort_unstable();
-		selection.empty_directories.dedup();
-		Ok(selection)
+		Ok(Selection {
+			files: ascending_unique(files),
+			empty_directories: ascending_unique(empty_directories),
+		})
 	}
 
 	/// Writes the selected files below the destination directory.
@@ -273,6 +265,12 @@ fn originals(index: &Index) -> Vec<u32> {
 			}
 		})
 		.collect()
+}
+
+fn ascending_unique(mut numbers: Vec<u32>) -> Vec<u32> {
+	numbers.sort_unstable();
+	numbers.dedup();
+	numbers
 }
 
 /// An archive path as stored: `\` separators, none trailing.
