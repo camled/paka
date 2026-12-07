@@ -4,13 +4,14 @@
 //! because thousands of them would not fit on a command line.
 
 use std::ffi::OsString;
-use std::fs;
-use std::io;
+use std::fs::OpenOptions;
+use std::io::{self, ErrorKind, Read};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-/// The separator of the paths in a list file: a character no path can contain.
-const LIST_SEPARATOR: u16 = b'\n' as u16;
+use paka_naming::{LIST_SEPARATOR, is_list_path};
+use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_READ};
 
 /// What the program was started for.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,10 +69,19 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Launch> {
 }
 
 /// The paths in a list file, which is deleted: UTF-16 in the byte order of the
-/// processor, separated by [`LIST_SEPARATOR`].
+/// processor, separated by [`LIST_SEPARATOR`]. Any other file is refused.
 pub fn take_list(list: &Path) -> io::Result<Vec<PathBuf>> {
-	let bytes = fs::read(list)?;
-	fs::remove_file(list)?;
+	if !is_list_path(list) {
+		let message = format!("{} is not a list of paths", list.display());
+		return Err(io::Error::new(ErrorKind::InvalidInput, message));
+	}
+	// The file goes when it is closed, so it is read only if it can be deleted.
+	let mut file = OpenOptions::new()
+		.access_mode(FILE_GENERIC_READ.0 | DELETE.0)
+		.custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+		.open(list)?;
+	let mut bytes = Vec::new();
+	file.read_to_end(&mut bytes)?;
 	let units: Vec<u16> = bytes
 		.as_chunks::<2>()
 		.0
@@ -88,6 +98,7 @@ pub fn take_list(list: &Path) -> io::Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+	use std::fs;
 	use std::os::windows::ffi::OsStrExt;
 	use std::process;
 
@@ -165,7 +176,7 @@ mod tests {
 
 	#[test]
 	fn a_list_file_gives_its_paths_and_is_deleted() {
-		let list = std::env::temp_dir().join(format!("paka-list-test-{}", process::id()));
+		let list = paka_naming::list_path(process::id(), u32::MAX);
 		let text: Vec<u16> = OsString::from("C:\\zdjęcia\nD:\\a b.txt\n")
 			.encode_wide()
 			.collect();
@@ -177,5 +188,16 @@ mod tests {
 			[PathBuf::from("C:\\zdjęcia"), PathBuf::from("D:\\a b.txt")]
 		);
 		assert!(!list.exists());
+	}
+
+	#[test]
+	fn a_file_that_is_not_a_list_is_refused_and_kept() {
+		let file = std::env::temp_dir().join(format!("paka-gui-test-{}.txt", process::id()));
+		fs::write(&file, b"contents").unwrap();
+		let taken = take_list(&file);
+		let is_kept = file.exists();
+		fs::remove_file(&file).unwrap();
+		assert!(taken.is_err());
+		assert!(is_kept);
 	}
 }

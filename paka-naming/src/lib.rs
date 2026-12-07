@@ -1,11 +1,17 @@
 //! The names Paka gives new archives, shared by its window and its Explorer
-//! menus, so that the menu names the archive the window would suggest.
+//! menus, so that the menu names the archive the window would suggest; and the
+//! list files through which the menus pass paths to the window.
 
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The extension of archives, without the dot.
 pub const EXTENSION: &str = "paka";
+/// The separator of the paths in a list file: a character no path can contain.
+pub const LIST_SEPARATOR: u16 = b'\n' as u16;
+const LIST_PREFIX: &str = "paka-";
+const LIST_EXTENSION: &str = "list";
 
 /// The file name of the archive for packing the sources: named after the only
 /// source (a file without its extension), or after the folder the sources are
@@ -31,6 +37,21 @@ pub fn archive_file_name(name: &OsStr) -> OsString {
 pub fn is_archive(path: &Path) -> bool {
 	path.extension()
 		.is_some_and(|extension| extension.eq_ignore_ascii_case(EXTENSION))
+}
+
+/// A list file, through which the Explorer menus pass the selected paths to the
+/// window: in the temporary folder, told apart by the process that writes it and
+/// a number.
+pub fn list_path(process: u32, number: u32) -> PathBuf {
+	env::temp_dir().join(format!("{LIST_PREFIX}{process}-{number}.{LIST_EXTENSION}"))
+}
+
+/// Whether the path names a list file, as [`list_path`] gives them.
+pub fn is_list_path(path: &Path) -> bool {
+	let name = path.file_name().and_then(OsStr::to_str);
+	path.parent() == Some(env::temp_dir().as_path())
+		&& name.is_some_and(|name| name.starts_with(LIST_PREFIX))
+		&& path.extension() == Some(OsStr::new(LIST_EXTENSION))
 }
 
 #[cfg(test)]
@@ -75,5 +96,20 @@ mod tests {
 	#[test]
 	fn other_files_are_not_archives() {
 		assert!(!is_archive(Path::new(r"C:\a.paka.txt")));
+	}
+
+	#[test]
+	fn a_list_path_is_recognized() {
+		assert!(is_list_path(&list_path(12, 3)));
+	}
+
+	#[test]
+	fn a_file_outside_the_temporary_folder_is_not_a_list() {
+		assert!(!is_list_path(Path::new(r"C:\documents\paka-12-3.list")));
+	}
+
+	#[test]
+	fn another_file_in_the_temporary_folder_is_not_a_list() {
+		assert!(!is_list_path(&env::temp_dir().join("notes.txt")));
 	}
 }
