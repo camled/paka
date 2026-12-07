@@ -168,13 +168,6 @@ impl Listing {
 			.map(|(row, _)| row)
 	}
 
-	/// What the list says about a row when the mouse rests on it: the original of a
-	/// duplicate; `None` for any other row.
-	pub fn tip(&self, row: usize) -> Option<String> {
-		let original = self.archive.original(*self.rows.get(row)?)?;
-		Some(Text::DuplicateOf.format(&[self.archive.entry(original).path]))
-	}
-
 	/// The text of a cell; empty for a row the list no longer has.
 	pub fn cell(&self, row: usize, column: usize) -> String {
 		let Some(&file) = self.rows.get(row) else {

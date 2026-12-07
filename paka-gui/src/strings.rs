@@ -97,7 +97,6 @@ pub enum Text {
 	DuplicateMark = 76,
 	DuplicatesLabel = 77,
 	DuplicatesValue = 78,
-	DuplicateOf = 79,
 }
 
 impl Text {
