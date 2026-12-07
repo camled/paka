@@ -50,7 +50,7 @@ impl Table {
 	}
 
 	pub fn row_count(self) -> usize {
-		self.list.send(LVM_GETITEMCOUNT, 0, 0) as usize
+		row_count(self.list)
 	}
 
 	/// The height that shows all the rows, in pixels; none for no rows.
@@ -74,7 +74,7 @@ impl Table {
 
 /// Shows the rows of a list view in place of the ones shown.
 pub fn fill(list: Control, rows: &[Row]) {
-	if list.send(LVM_GETITEMCOUNT, 0, 0) as usize != rows.len() {
+	if row_count(list) != rows.len() {
 		list.send(LVM_DELETEALLITEMS, 0, 0);
 		for position in 0..rows.len() {
 			let item = LVITEMW {
@@ -88,6 +88,10 @@ pub fn fill(list: Control, rows: &[Row]) {
 		set_cell(list, position, LABEL_COLUMN, label);
 		set_cell(list, position, VALUE_COLUMN, value);
 	}
+}
+
+fn row_count(list: Control) -> usize {
+	list.send(LVM_GETITEMCOUNT, 0, 0) as usize
 }
 
 fn set_cell(list: Control, row: usize, column: usize, text: &str) {
