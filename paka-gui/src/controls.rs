@@ -453,7 +453,7 @@ impl Control {
 
 	/// Width of the text of the control in its font, in pixels.
 	pub fn text_width(self) -> i32 {
-		let text: Vec<u16> = self.text().encode_utf16().collect();
+		let text = self.wide_text();
 		let mut size = SIZE::default();
 		// SAFETY: the device context is the control's own, released before the
 		// function returns; the font is the control's and outlives the call.
@@ -468,11 +468,16 @@ impl Control {
 	}
 
 	pub fn text(self) -> String {
+		String::from_utf16_lossy(&self.wide_text())
+	}
+
+	fn wide_text(self) -> Vec<u16> {
 		// SAFETY: the buffer is as long as the function is told it is.
 		unsafe {
 			let mut buffer = vec![0; GetWindowTextLengthW(self.0) as usize + 1];
 			let len = GetWindowTextW(self.0, &mut buffer);
-			String::from_utf16_lossy(&buffer[..len as usize])
+			buffer.truncate(len as usize);
+			buffer
 		}
 	}
 
