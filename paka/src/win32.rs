@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{self, Component, Path, PathBuf, Prefix};
@@ -20,8 +21,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 	DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
 	FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
 	FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_WRITE,
-	FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-	FileBasicInfo, FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle,
+	FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ,
+	FILE_SHARE_WRITE, FILE_TRAVERSE, FileBasicInfo, FileDispositionInfo, GetFinalPathNameByHandleW,
+	SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Threading::{
@@ -43,6 +45,8 @@ const DELETE_ON_CLOSE: FILE_DISPOSITION_INFO = FILE_DISPOSITION_INFO { DeleteFil
 const KEEP_ON_CLOSE: FILE_DISPOSITION_INFO = FILE_DISPOSITION_INFO { DeleteFile: 0 };
 /// The longest name NTFS gives a file, in UTF-16 units.
 const MAX_NAME_LEN: usize = 255;
+/// The longest path Windows accepts, in UTF-16 units.
+const MAX_PATH_LEN: usize = 32_768;
 
 /// Creates a new file that the system deletes when its handle is closed — even if
 /// the process is killed — until it is committed with [`keep`].
@@ -52,13 +56,7 @@ pub(crate) fn create_pending(path: &Path) -> io::Result<File> {
 		.create_new(true)
 		.access_mode(GENERIC_WRITE | DELETE)
 		.open(path)?;
-	if let Err(error) = set_information(&file, FileDispositionInfo, &DELETE_ON_CLOSE) {
-		drop(file);
-		// The file is new and empty; unmarked, it would stay behind.
-		fs::remove_file(path)?;
-		return Err(error);
-	}
-	Ok(file)
+	mark_pending(file)
 }
 
 /// The absolute form of a path that Win32 takes literally. Below an ordinary path
@@ -156,9 +154,48 @@ pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
 /// The name is taken literally, so it must be a single component that Win32 would
 /// not rewrite.
 pub(crate) fn create_pending_in(directory: &File, name: &str, len: u64) -> io::Result<File> {
-	let file = create_in(directory, name, len)?;
-	set_information(&file, FileDispositionInfo, &DELETE_ON_CLOSE)?;
-	Ok(file)
+	mark_pending(create_in(directory, name, len)?)
+}
+
+/// Marks a new file to be deleted on closing. A file that cannot be marked is
+/// removed, since it would stay behind.
+fn mark_pending(file: File) -> io::Result<File> {
+	let Err(error) = set_information(&file, FileDispositionInfo, &DELETE_ON_CLOSE) else {
+		return Ok(file);
+	};
+	match remove(file) {
+		Ok(()) => Err(error),
+		Err(removal) => Err(io::Error::new(
+			error.kind(),
+			format!("{error}; the new file cannot be removed either: {removal}"),
+		)),
+	}
+}
+
+/// Closes the file and deletes it.
+fn remove(file: File) -> io::Result<()> {
+	let path = final_path(&file)?;
+	drop(file);
+	fs::remove_file(path)
+}
+
+/// The path the system opened the file at.
+fn final_path(file: &File) -> io::Result<PathBuf> {
+	let mut buffer = vec![0; MAX_PATH_LEN];
+	// SAFETY: the handle is valid for the lifetime of `file`, and the buffer is as
+	// long as the function is told.
+	let len = unsafe {
+		GetFinalPathNameByHandleW(
+			file.as_raw_handle(),
+			buffer.as_mut_ptr(),
+			buffer.len() as u32,
+			FILE_NAME_NORMALIZED,
+		)
+	} as usize;
+	match buffer.get(..len) {
+		Some(path) if len != 0 => Ok(PathBuf::from(OsString::from_wide(path))),
+		_ => Err(io::Error::last_os_error()),
+	}
 }
 
 fn create_in(directory: &File, name: &str, len: u64) -> io::Result<File> {
