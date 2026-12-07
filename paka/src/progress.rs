@@ -45,6 +45,9 @@ pub struct Counters {
 	pub bytes_done: u64,
 	/// Compressed bytes: written to the archive or read from it.
 	pub packed_bytes: u64,
+	/// When extracting, bytes of the files written; unlike `bytes_done`, without
+	/// the files that could not be written.
+	pub extracted_bytes: u64,
 	/// Files and directories skipped.
 	pub skipped: u64,
 	/// Number of the most recently started file.
@@ -72,6 +75,7 @@ pub struct Progress {
 	bytes_total: AtomicU64,
 	bytes_done: AtomicU64,
 	packed_bytes: AtomicU64,
+	extracted_bytes: AtomicU64,
 	skipped: AtomicU64,
 	current_file: AtomicU32,
 	read_nanos: AtomicU64,
@@ -116,6 +120,7 @@ impl Progress {
 			bytes_total: self.bytes_total.load(Relaxed),
 			bytes_done: self.bytes_done.load(Relaxed),
 			packed_bytes: self.packed_bytes.load(Relaxed),
+			extracted_bytes: self.extracted_bytes.load(Relaxed),
 			skipped: self.skipped.load(Relaxed),
 			current_file: self.current_file.load(Relaxed),
 			read_time: Duration::from_nanos(self.read_nanos.load(Relaxed)),
@@ -152,6 +157,10 @@ impl Progress {
 
 	pub(crate) fn file_skipped(&self) {
 		self.skipped.fetch_add(1, Relaxed);
+	}
+
+	pub(crate) fn add_extracted_bytes(&self, bytes: u64) {
+		self.extracted_bytes.fetch_add(bytes, Relaxed);
 	}
 
 	pub(crate) fn block_done(&self, report: &BlockReport) {

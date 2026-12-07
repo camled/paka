@@ -445,18 +445,23 @@ impl<'a> BlockExtractor<'a> {
 		let extractor = self.extractor;
 		let index = &extractor.archive.index;
 		let write_started = Instant::now();
+		let mut extracted_bytes = 0;
 		for &file in files {
 			extractor.progress.file_started(file);
 			let start = index.file_offset[file as usize] as usize;
 			let size = index.lengths[file as usize];
 			let data = &self.raw[start..start + size as usize];
 			match extractor.write_file(&mut self.directory, file, data) {
-				Ok(()) => report.files += 1,
+				Ok(()) => {
+					report.files += 1;
+					extracted_bytes += size;
+				}
 				Err(error) => extractor.fail(extractor.path(file), &error.to_string()),
 			}
 			report.bytes += size;
 		}
 		report.write_time = write_started.elapsed();
+		extractor.progress.add_extracted_bytes(extracted_bytes);
 		extractor.progress.block_done(&report);
 		Ok(())
 	}
@@ -483,6 +488,11 @@ impl<'a> BlockExtractor<'a> {
 		state.next_chunk += 1;
 		if state.next_chunk == index.chunk_count(files[0]) {
 			report.files = extractor.commit_outputs(&mut state.outputs, files);
+			// The files of a sink have the same contents, so the same length.
+			let file_len = index.lengths[files[0] as usize];
+			extractor
+				.progress
+				.add_extracted_bytes(report.files * file_len);
 		}
 		drop(state);
 		sink.turn.notify_all();

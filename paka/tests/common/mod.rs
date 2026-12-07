@@ -83,12 +83,13 @@ impl Fixture {
 
 	/// Extracts the whole archive to `extracted`.
 	pub fn extract_all(&self) -> Vec<Failure> {
+		self.extract_all_with(&Progress::new())
+	}
+
+	/// Extracts the whole archive to `extracted`, counting on `progress`.
+	pub fn extract_all_with(&self, progress: &Progress) -> Vec<Failure> {
 		let archive = self.open();
-		let extracted = archive.extract(
-			&archive.select_all(),
-			&self.extract_options(),
-			&Progress::new(),
-		);
+		let extracted = archive.extract(&archive.select_all(), &self.extract_options(), progress);
 		extracted.expect("extracting succeeds")
 	}
 

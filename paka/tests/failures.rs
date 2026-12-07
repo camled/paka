@@ -205,6 +205,38 @@ fn an_existing_file_is_kept_and_reported() {
 }
 
 #[test]
+fn an_existing_file_is_not_counted_as_extracted() {
+	let fixture = Fixture::new();
+	fixture.write("source\\existing.txt", b"archived");
+	fixture.write("source\\new.txt", b"archived too");
+	fixture.pack();
+	fixture.write("extracted\\source\\existing.txt", b"already here");
+	let progress = Progress::new();
+
+	fixture.extract_all_with(&progress);
+
+	assert_eq!(
+		progress.counters().extracted_bytes,
+		b"archived too".len() as u64
+	);
+}
+
+#[test]
+fn an_existing_large_file_is_not_counted_as_extracted() {
+	let fixture = Fixture::new();
+	let contents = data(5 * MEBIBYTE, 1);
+	fixture.write("source\\existing.bin", &contents);
+	fixture.write("source\\new.bin", &contents);
+	fixture.pack();
+	fixture.write("extracted\\source\\existing.bin", b"already here");
+	let progress = Progress::new();
+
+	fixture.extract_all_with(&progress);
+
+	assert_eq!(progress.counters().extracted_bytes, contents.len() as u64);
+}
+
+#[test]
 fn an_existing_large_file_is_kept_and_reported() {
 	let fixture = Fixture::new();
 	fixture.write("source\\existing.bin", &data(5 * MEBIBYTE, 1));

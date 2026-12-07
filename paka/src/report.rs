@@ -245,7 +245,7 @@ impl ExtractReport {
 				"Size",
 				format!(
 					"{} unpacked from {}",
-					bytes(counters.bytes_done),
+					bytes(counters.extracted_bytes),
 					bytes(counters.packed_bytes)
 				),
 			),
