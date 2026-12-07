@@ -201,8 +201,8 @@ impl MainWindow {
 			([], _) => {}
 			(_, Some(archive)) => _ = add_window::add_to(&archive, paths)?,
 			([first, ..], None) => {
-				let folder = first.parent().unwrap_or(Path::new(""));
-				add_window::open(folder, paths.clone())?;
+				let folder = first.parent().unwrap_or(Path::new("")).to_owned();
+				add_window::open(&folder, paths)?;
 			}
 		}
 		Ok(())
