@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use paka::report::Snapshot;
-use paka::{Counters, Failure, Stage};
+use paka::{Counters, Failure, SettingUse, Stage};
 
 use crate::figures::{NumberFormat, UNKNOWN, clock};
+use crate::preset;
 use crate::strings::Text;
 use crate::table::Row;
 
@@ -23,7 +24,7 @@ pub enum Ending {
 }
 
 /// The figures of the finished operations of a window, added up.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub struct Totals {
 	/// Bytes of file data processed.
 	bytes: u64,
@@ -33,16 +34,38 @@ pub struct Totals {
 	extracted: u64,
 	time: Duration,
 	is_extraction: bool,
+	/// The settings the blocks packed were compressed with, in the order of their
+	/// first use.
+	settings: Vec<SettingUse>,
 }
 
 impl Totals {
-	/// Adds the counters of an operation that took `time`.
-	pub fn add(&mut self, counters: &Counters, time: Duration) {
+	/// Adds the counters of an operation that took `time` and compressed blocks
+	/// with `settings`.
+	pub fn add(&mut self, counters: &Counters, time: Duration, settings: &[SettingUse]) {
 		self.bytes += counters.bytes_done;
 		self.packed += counters.packed_bytes;
 		self.extracted += counters.extracted_bytes;
 		self.time += time;
 		self.is_extraction = counters.stage == Stage::Extracting;
+		for used in settings {
+			self.add_setting(used);
+		}
+	}
+
+	fn add_setting(&mut self, added: &SettingUse) {
+		match self
+			.settings
+			.iter_mut()
+			.find(|used| used.setting == added.setting)
+		{
+			Some(used) => {
+				used.blocks += added.blocks;
+				used.bytes += added.bytes;
+				used.packed_bytes += added.packed_bytes;
+			}
+			None => self.settings.push(*added),
+		}
 	}
 
 	/// Bytes of the file data that came out whole: extracted, or read to be packed.
@@ -103,8 +126,9 @@ pub fn live(snapshot: &Snapshot, current_path: &str) -> Vec<Row> {
 	]
 }
 
-/// The summary of the finished operations, which skipped `skipped` files and folders.
-pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> [Row; 4] {
+/// The summary of the finished operations, which skipped `skipped` files and
+/// folders; the codecs, when they packed anything.
+pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Row> {
 	let format = NumberFormat::user();
 	let (source, target) = match totals.is_extraction {
 		true => (totals.packed, totals.unpacked()),
@@ -114,7 +138,7 @@ pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> [Row; 4] {
 		0.0 => 0.0,
 		seconds => totals.bytes as f64 / seconds,
 	};
-	[
+	let mut rows = vec![
 		(Text::ResultLabel.load(), result(ending, skipped)),
 		(
 			Text::SizeColumn.load(),
@@ -126,7 +150,25 @@ pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> [Row; 4] {
 		),
 		(Text::TimeLabel.load(), clock(totals.time)),
 		(Text::SpeedLabel.load(), format.speed(average_speed)),
-	]
+	];
+	if !totals.settings.is_empty() {
+		rows.insert(
+			2,
+			(Text::CodecsLabel.load(), setting_shares(&totals.settings)),
+		);
+	}
+	rows
+}
+
+/// Every setting the blocks were compressed with, and its share of the data.
+fn setting_shares(settings: &[SettingUse]) -> String {
+	let format = NumberFormat::user();
+	let total = settings.iter().map(|used| used.bytes).sum();
+	let share = |used: &SettingUse| {
+		let name = preset::setting_name(used.setting);
+		format!("{name} {}", format.percent(used.bytes, total))
+	};
+	settings.iter().map(share).collect::<Vec<_>>().join("; ")
 }
 
 /// The files and folders skipped, each with the reason.

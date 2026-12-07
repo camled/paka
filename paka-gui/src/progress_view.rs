@@ -37,7 +37,7 @@ pub struct ProgressView {
 	gap: i32,
 	taskbar: TaskbarProgress,
 	job: RefCell<Option<Job>>,
-	totals: Cell<Totals>,
+	totals: RefCell<Totals>,
 	failures: RefCell<Vec<Failure>>,
 }
 
@@ -52,7 +52,7 @@ impl ProgressView {
 			gap: Scale::of(window).pixels(SECTION_GAP),
 			taskbar: TaskbarProgress::new(window),
 			job: RefCell::default(),
-			totals: Cell::default(),
+			totals: RefCell::default(),
 			failures: RefCell::default(),
 		}
 	}
@@ -119,9 +119,13 @@ impl ProgressView {
 	/// Adds the figures of the task that ended to the totals; returns how it ended.
 	pub fn finish(&self, result: Result<Outcome, paka::Error>) -> Ending {
 		if let Some(mut job) = self.job.take() {
-			let mut totals = self.totals.get();
-			totals.add(&job.snapshot().counters, job.elapsed());
-			self.totals.set(totals);
+			let settings = result
+				.as_ref()
+				.map_or(&[][..], |outcome| &outcome.settings[..]);
+			let counters = job.snapshot().counters;
+			self.totals
+				.borrow_mut()
+				.add(&counters, job.elapsed(), settings);
 		}
 		// SAFETY: the window is live; a timer that is no longer set is no harm.
 		let _killed = unsafe { KillTimer(Some(self.window), REFRESH_TIMER) };
@@ -148,7 +152,7 @@ impl ProgressView {
 	/// Shows the summary of all the tasks that ran.
 	pub fn show_summary(&self, ending: &Ending) {
 		let failures = self.failures.borrow();
-		let figures = operation_report::summary(&self.totals.get(), ending, failures.len());
+		let figures = operation_report::summary(&self.totals.borrow(), ending, failures.len());
 		self.show_figures(&figures);
 		if !failures.is_empty() {
 			let titles = [Text::SkippedColumn, Text::ReasonColumn];

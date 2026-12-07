@@ -8,7 +8,7 @@ use std::time::Instant;
 use crate::archive::{Archive, Selection};
 use crate::error::{Error, Failure};
 use crate::extract::ExtractOptions;
-use crate::pack::{PackOptions, PackSummary};
+use crate::pack::{PackOptions, PackSummary, SettingUse};
 use crate::progress::Progress;
 use crate::report::{ExtractReport, PackReport, Row};
 use crate::scan::{Scan, SourceFile, scan};
@@ -19,6 +19,8 @@ pub struct Outcome {
 	pub summary: Vec<Row>,
 	/// The files and directories that were skipped.
 	pub failures: Vec<Failure>,
+	/// The settings the blocks were compressed with; none for extracting.
+	pub settings: Vec<SettingUse>,
 }
 
 /// An operation that one thread runs while another shows its progress.
@@ -105,6 +107,7 @@ impl Task for PackTask {
 		Ok(Outcome {
 			summary: rows,
 			failures,
+			settings: summary.settings,
 		})
 	}
 }
@@ -153,6 +156,7 @@ impl Task for ExtractTask {
 		Ok(Outcome {
 			summary: report.rows(),
 			failures,
+			settings: Vec::new(),
 		})
 	}
 }

@@ -97,6 +97,7 @@ BEGIN
 	93, "LZMA2 normal"
 	94, "LZMA2 strong"
 	95, "LZMA2 maximum"
+	96, "Codecs"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -188,4 +189,5 @@ BEGIN
 	93, "LZMA2 normalny"
 	94, "LZMA2 mocny"
 	95, "LZMA2 maksymalny"
+	96, "Kodeki"
 END

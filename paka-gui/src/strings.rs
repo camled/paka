@@ -112,6 +112,7 @@ pub enum Text {
 	Lzma2Normal = 93,
 	Lzma2Strong = 94,
 	Lzma2Maximum = 95,
+	CodecsLabel = 96,
 }
 
 impl Text {
