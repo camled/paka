@@ -2,27 +2,31 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-	CreateFontIndirectW, FW_SEMIBOLD, HFONT, HGDIOBJ, InvalidateRect, LOGFONTW,
+	CreateFontIndirectW, FW_SEMIBOLD, GetDC, GetTextExtentPoint32W, HFONT, HGDIOBJ, InvalidateRect,
+	LOGFONTW, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
-	EM_SETCUEBANNER, HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMW,
-	HDM_SETITEMW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW,
-	LVIS_SELECTED, LVITEMW, LVM_GETHEADER, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE,
-	LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_OWNERDATA,
-	LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_COMBOBOXW, WC_LISTVIEWW,
+	BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER, HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW,
+	HDM_GETITEMCOUNT, HDM_GETITEMW, HDM_SETITEMW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT,
+	LVCFMT_RIGHT, LVCOLUMNW, LVIS_SELECTED, LVITEMW, LVM_GETHEADER, LVM_INSERTCOLUMNW,
+	LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
+	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL,
+	TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP,
+	TTS_NOPREFIX, TTTOOLINFOW, WC_COMBOBOXW, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-	BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_SETCURSEL,
-	CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA,
-	GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU,
-	MoveWindow, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW,
-	SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT,
-	WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE,
+	BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
+	CB_GETCURSEL, CB_GETITEMHEIGHT, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST,
+	CW_USEDEFAULT, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA, GetClientRect,
+	GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow,
+	NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW,
+	SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD,
+	WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -37,6 +41,17 @@ const SELECTION_FIELD: usize = usize::MAX;
 const ALL_ROWS: usize = usize::MAX;
 /// A progress bar counts in thousandths of the work.
 pub const PROGRESS_RANGE: isize = 1000;
+/// The side of the box of a check box, at the design resolution.
+pub const CHECK_BOX_SIZE: i32 = 16;
+/// Between the box of a check box and its label, at the design resolution.
+pub const CHECK_BOX_GAP: i32 = 8;
+/// The side of the mark after the label of a control that has a tip, at the
+/// design resolution.
+pub const TIP_MARK_SIZE: i32 = 14;
+/// Between a label and the mark of its tip, at the design resolution.
+pub const TIP_MARK_GAP: i32 = 5;
+/// Width at which a tip wraps, at the design resolution.
+const TIP_WIDTH: i32 = 320;
 
 /// A rectangle in pixels, relative to the parent window.
 #[derive(Clone, Copy, Default)]
@@ -217,6 +232,72 @@ impl Control {
 		)
 	}
 
+	/// A check box the user ticks and clears, with a tip that tells what ticking it
+	/// does; the theme draws it, marked as having a tip.
+	pub fn check_box(parent: HWND, text: &str, tip: &str, id: u16) -> Self {
+		let check_box = Self::create(
+			parent,
+			&Recipe {
+				class: w!("BUTTON"),
+				text,
+				style: WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+				ex_style: WINDOW_EX_STYLE::default(),
+				id,
+			},
+		);
+		check_box.add_tip(parent, tip);
+		check_box
+	}
+
+	/// Shows `tip` while the mouse rests on the control.
+	fn add_tip(self, parent: HWND, tip: &str) {
+		let style = WINDOW_STYLE(WS_POPUP.0 | TTS_ALWAYSTIP | TTS_NOPREFIX);
+		// SAFETY: the class name is static; the parent, which owns the tip window
+		// and destroys it with itself, is a live window of this thread.
+		let tips = unsafe {
+			CreateWindowExW(
+				WS_EX_TOPMOST,
+				TOOLTIPS_CLASSW,
+				PCWSTR::null(),
+				style,
+				CW_USEDEFAULT,
+				CW_USEDEFAULT,
+				CW_USEDEFAULT,
+				CW_USEDEFAULT,
+				Some(parent),
+				None,
+				None,
+				None,
+			)
+		};
+		let tips = Control(tips.expect("a tip window can always be created"));
+		let text = HSTRING::from(tip);
+		let tool = TTTOOLINFOW {
+			cbSize: size_of::<TTTOOLINFOW>() as u32,
+			uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+			hwnd: parent,
+			uId: self.0.0 as usize,
+			lpszText: PWSTR(text.as_ptr().cast_mut()),
+			..Default::default()
+		};
+		// The tip window keeps a copy of the text.
+		tips.send(TTM_ADDTOOLW, 0, &raw const tool as isize);
+		let width = Scale::of(parent).pixels(TIP_WIDTH) as isize;
+		tips.send(TTM_SETMAXTIPWIDTH, 0, width);
+	}
+
+	pub fn is_checked(self) -> bool {
+		self.send(BM_GETCHECK, 0, 0) == BST_CHECKED.0 as isize
+	}
+
+	pub fn set_checked(self, is_checked: bool) {
+		let state = match is_checked {
+			true => BST_CHECKED,
+			false => BST_UNCHECKED,
+		};
+		self.send(BM_SETCHECK, state.0 as usize, 0);
+	}
+
 	pub fn edit(parent: HWND, text: &str, id: u16) -> Self {
 		Self::create(
 			parent,
@@ -252,7 +333,7 @@ impl Control {
 		)
 	}
 
-	/// A drop-down list to pick one of `choices` from, the first of them picked.
+	/// A drop-down list to pick one of `choices` from, none of them picked yet.
 	pub fn choice(parent: HWND, id: u16, choices: &[String]) -> Self {
 		let choice = Self::create(
 			parent,
@@ -268,13 +349,17 @@ impl Control {
 			let text = HSTRING::from(text);
 			choice.send(CB_ADDSTRING, 0, text.as_ptr() as isize);
 		}
-		choice.send(CB_SETCURSEL, 0, 0);
 		choice
 	}
 
 	/// The position of the choice picked in a drop-down list.
 	pub fn picked(self) -> usize {
 		self.send(CB_GETCURSEL, 0, 0) as usize
+	}
+
+	/// Picks the choice at `position` in a drop-down list.
+	pub fn pick(self, position: usize) {
+		self.send(CB_SETCURSEL, position, 0);
 	}
 
 	/// A list view that asks its parent for the text of each row it draws.
@@ -386,6 +471,22 @@ impl Control {
 	pub fn style(self) -> i32 {
 		// SAFETY: the function only reads a value of the control.
 		unsafe { GetWindowLongPtrW(self.0, GWL_STYLE) as i32 }
+	}
+
+	/// Width of the text of the control in its font, in pixels.
+	pub fn text_width(self) -> i32 {
+		let text: Vec<u16> = self.text().encode_utf16().collect();
+		let mut size = SIZE::default();
+		// SAFETY: the device context is the control's own, released before the
+		// function returns; the font is the control's and outlives the call.
+		unsafe {
+			let hdc = GetDC(Some(self.0));
+			let previous_font = SelectObject(hdc, self.font());
+			let _measured = GetTextExtentPoint32W(hdc, &text, &mut size);
+			SelectObject(hdc, previous_font);
+			ReleaseDC(Some(self.0), hdc);
+		}
+		size.cx
 	}
 
 	pub fn text(self) -> String {

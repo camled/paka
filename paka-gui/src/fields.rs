@@ -1,58 +1,96 @@
-//! Input fields with their labels above them, which the windows are built from.
+//! Input fields with their labels, which the windows are built from.
 
-use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
+use paka::default_threads;
 use windows::Win32::Foundation::HWND;
 
-use crate::controls::{Control, Fonts, Rectangle};
+use crate::controls::{
+	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, Fonts, Rectangle, TIP_MARK_GAP, TIP_MARK_SIZE,
+};
 use crate::layout::{Frame, GAP, SECTION_GAP};
 use crate::strings::Text;
 
 // Sizes at the design resolution.
-const NUMBER_WIDTH: i32 = 64;
+/// Room for the longest value of a drop-down list and its arrow.
+const CHOICE_WIDTH: i32 = 100;
 const BROWSE_WIDTH: i32 = 28;
 const BROWSE_TEXT: &str = "…";
 const ID_NONE: u16 = 0;
 
-/// A label and a box for a number.
-#[derive(Clone, Copy)]
-pub struct NumberField {
-	label: Control,
-	edit: Control,
+/// Values to pick one of, by their names.
+pub struct Choices<T> {
+	pub values: Vec<T>,
+	pub name: fn(T) -> String,
+	/// The value picked until the user picks another; one of the values.
+	pub picked: T,
 }
 
-impl NumberField {
-	pub fn new(window: HWND, label: Text, value: &str) -> Self {
-		NumberField {
-			label: Control::label(window, &label.load()),
-			edit: Control::edit(window, value, ID_NONE),
+impl Choices<usize> {
+	/// Numbers of threads from one to [`default_threads`], which is picked.
+	pub fn threads() -> Self {
+		let threads = default_threads();
+		Choices {
+			values: (1..=threads).collect(),
+			name: |count| count.to_string(),
+			picked: threads,
 		}
 	}
+}
 
-	pub fn set_fonts(self, fonts: Fonts) {
+/// A label and a drop-down list below it to pick a value from.
+pub struct ChoiceField<T> {
+	label: Control,
+	list: Control,
+	values: Vec<T>,
+}
+
+impl<T: Copy + PartialEq> ChoiceField<T> {
+	/// `id` is the command the list sends when the user picks a value.
+	pub fn new(window: HWND, label: Text, choices: Choices<T>, id: u16) -> Self {
+		let names: Vec<String> = choices
+			.values
+			.iter()
+			.map(|&value| (choices.name)(value))
+			.collect();
+		let field = ChoiceField {
+			label: Control::label(window, &label.load()),
+			list: Control::choice(window, id, &names),
+			values: choices.values,
+		};
+		field.set_value(choices.picked);
+		field
+	}
+
+	pub fn set_fonts(&self, fonts: Fonts) {
 		self.label.set_font(fonts.text);
-		self.edit.set_font(fonts.text);
+		self.list.set_font(fonts.text);
 	}
 
-	pub fn set_enabled(self, is_enabled: bool) {
-		self.edit.set_enabled(is_enabled);
+	pub fn set_enabled(&self, is_enabled: bool) {
+		self.list.set_enabled(is_enabled);
 	}
 
-	/// Places the field with its label at `y` from `x`; returns where the next
-	/// one goes.
-	pub fn place(self, frame: &Frame, x: i32, y: i32) -> i32 {
-		let width = frame.pixels(NUMBER_WIDTH);
+	/// Places the field with its label at `y` from `x`, as wide as the wider of the
+	/// two; returns where the next field goes.
+	pub fn place(&self, frame: &Frame, x: i32, y: i32) -> i32 {
+		let list_width = frame.pixels(CHOICE_WIDTH);
+		let width = self.label.text_width().max(list_width);
 		self.label.place(frame.label(x, y, width));
-		self.edit.place(frame.cell(x, frame.below_label(y), width));
+		self.list
+			.place_choice(frame.cell(x, frame.below_label(y), list_width));
 		x + width + frame.pixels(SECTION_GAP)
 	}
 
-	/// The number typed in; `not_number` tells the user what is wrong otherwise.
-	pub fn value<T: FromStr>(self, not_number: Text) -> Result<T, Box<dyn Error>> {
-		let parsed = self.edit.text().trim().parse();
-		parsed.map_err(|_| not_number.load().into())
+	pub fn value(&self) -> T {
+		self.values[self.list.picked()]
+	}
+
+	/// Picks `value`, which is one of the values of the list.
+	pub fn set_value(&self, value: T) {
+		let position = self.values.iter().position(|&each| each == value);
+		self.list
+			.pick(position.expect("a value picked is one of the values"));
 	}
 }
 
@@ -104,5 +142,43 @@ impl PathField {
 
 	pub fn set_path(self, path: &Path) {
 		self.edit.set_text(&path.to_string_lossy());
+	}
+}
+
+/// A check box with a tip that tells what ticking it does.
+#[derive(Clone, Copy)]
+pub struct CheckBoxField {
+	check_box: Control,
+}
+
+impl CheckBoxField {
+	/// `id` is the command the check box sends when it is clicked.
+	pub fn new(window: HWND, label: Text, tip: Text, id: u16) -> Self {
+		CheckBoxField {
+			check_box: Control::check_box(window, &label.load(), &tip.load(), id),
+		}
+	}
+
+	pub fn set_fonts(self, fonts: Fonts) {
+		self.check_box.set_font(fonts.text);
+	}
+
+	pub fn set_enabled(self, is_enabled: bool) {
+		self.check_box.set_enabled(is_enabled);
+	}
+
+	/// Places the field in the row at `y`, from `x`.
+	pub fn place(self, frame: &Frame, x: i32, y: i32) {
+		let marks = frame.pixels(CHECK_BOX_SIZE + CHECK_BOX_GAP + TIP_MARK_GAP + TIP_MARK_SIZE);
+		let width = marks + self.check_box.text_width();
+		self.check_box.place(frame.cell(x, y, width));
+	}
+
+	pub fn is_checked(self) -> bool {
+		self.check_box.is_checked()
+	}
+
+	pub fn set_checked(self, is_checked: bool) {
+		self.check_box.set_checked(is_checked);
 	}
 }

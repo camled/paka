@@ -1,7 +1,7 @@
 //! A small window that runs what its form describes: OK starts the tasks one
 //! after another and shows their progress; when they end, the window shows
-//! their summary until the user closes it. The priority picked in the window
-//! is given to the process when the tasks start and whenever it is changed.
+//! their summary until the user closes it. The priority set in the window is
+//! given to the process when the tasks start and whenever it is changed.
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -11,12 +11,13 @@ use std::sync::Arc;
 use paka::{Priority, Task};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BM_SETSTYLE, BN_CLICKED, BS_DEFPUSHBUTTON, CBN_SELCHANGE, DestroyWindow, IDCANCEL, IDOK,
-	PostMessageW, WM_CLOSE, WM_COMMAND, WM_SIZE, WM_TIMER,
+	BM_SETSTYLE, BN_CLICKED, BS_DEFPUSHBUTTON, DestroyWindow, IDCANCEL, IDOK, PostMessageW,
+	WM_CLOSE, WM_COMMAND, WM_SIZE, WM_TIMER,
 };
 
 use crate::controls::{Control, Fonts, Scale};
 use crate::dialogs::{self, Handled};
+use crate::fields::CheckBoxField;
 use crate::job::{WM_JOB_DONE, take_result};
 use crate::layout::{Frame, GAP, ROW_HEIGHT, SECTION_GAP};
 use crate::operation_report::Ending;
@@ -29,12 +30,8 @@ use crate::top_window::{self, Blueprint, Handler};
 const BAR_HEIGHT: i32 = 8;
 /// `BM_SETSTYLE` redraws the button when told so.
 const REDRAW: isize = 1;
-/// Width of the priority list at the design resolution.
-const PRIORITY_WIDTH: i32 = 140;
-/// The identifier of the priority list; the forms use identifiers from 100.
+/// The identifier of the low priority check box; the forms use identifiers from 100.
 const ID_PRIORITY: u16 = 90;
-/// The priorities to pick from, in the order of the list; the default first.
-const PRIORITIES: [Priority; 2] = [Priority::Low, Priority::Normal];
 
 /// The tasks a form describes, created as they are run.
 pub type Tasks = Box<dyn Iterator<Item = Result<Arc<dyn Task>, paka::Error>>>;
@@ -43,8 +40,10 @@ pub type Tasks = Box<dyn Iterator<Item = Result<Arc<dyn Task>, paka::Error>>>;
 pub trait Form {
 	fn set_fonts(&self, fonts: Fonts);
 	fn set_enabled(&self, is_enabled: bool);
-	/// Places the controls from the top of the frame; returns where they end.
-	fn lay_out(&self, frame: &Frame) -> i32;
+	/// Places the controls from the top of the frame, with `priority`, the
+	/// window's own check box, beside the number of threads; returns where they
+	/// end.
+	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32;
 	/// Handles a command from one of the form's own controls.
 	fn run_command(&self, id: u16, notification: u32) -> Handled;
 	/// What the window will work on, shown until it starts.
@@ -61,6 +60,14 @@ pub fn open<F: Form + 'static>(
 	top_window::open(blueprint, |window| {
 		TaskWindow::new(window, make_form(window))
 	})
+}
+
+/// The check box that sets the low priority, ticked when it is the default.
+fn priority_box(window: HWND) -> CheckBoxField {
+	let low_priority =
+		CheckBoxField::new(window, Text::LowPriority, Text::LowPriorityTip, ID_PRIORITY);
+	low_priority.set_checked(Priority::default() == Priority::Low);
+	low_priority
 }
 
 /// Rows naming the files or folders a window works on, and where they are.
@@ -89,7 +96,8 @@ struct TaskWindow<F> {
 	form: F,
 	ok: Control,
 	cancel: Control,
-	priority: Control,
+	/// Ticked for the low priority.
+	priority: CheckBoxField,
 	progress: ProgressView,
 	/// The tasks not started yet, from OK until the last of them ends.
 	tasks: RefCell<Option<Tasks>>,
@@ -126,18 +134,18 @@ impl<F: Form> TaskWindow<F> {
 			window,
 			scale,
 			form,
+			priority: priority_box(window),
 			ok: Control::default_button(window, &Text::Ok.load(), IDOK.0 as u16),
 			cancel: Control::button(window, &Text::Cancel.load(), IDCANCEL.0 as u16),
-			priority: Control::choice(window, ID_PRIORITY, &PRIORITIES.map(priority_name)),
 			progress: ProgressView::new(window),
 			tasks: RefCell::default(),
 			is_finished: Cell::new(false),
 		};
 		let fonts = Fonts::new(scale);
 		task_window.form.set_fonts(fonts);
+		task_window.priority.set_fonts(fonts);
 		task_window.ok.set_font(fonts.text);
 		task_window.cancel.set_font(fonts.text);
-		task_window.priority.set_font(fonts.text);
 		task_window.progress.set_fonts(fonts);
 		task_window.progress.show_plan(&task_window.form.plan());
 		task_window
@@ -151,7 +159,7 @@ impl<F: Form> TaskWindow<F> {
 				self.cancel_or_close();
 				Ok(())
 			}
-			(id, CBN_SELCHANGE) if id == i32::from(ID_PRIORITY) => self.apply_priority(),
+			(id, BN_CLICKED) if id == i32::from(ID_PRIORITY) => self.apply_priority(),
 			_ => {
 				self.form.run_command(id, notification)?;
 				self.progress.show_plan(&self.form.plan());
@@ -167,7 +175,11 @@ impl<F: Form> TaskWindow<F> {
 	}
 
 	fn apply_priority(&self) -> Handled {
-		PRIORITIES[self.priority.picked()].apply()?;
+		let priority = match self.priority.is_checked() {
+			true => Priority::Low,
+			false => Priority::Normal,
+		};
+		priority.apply()?;
 		Ok(())
 	}
 
@@ -233,33 +245,13 @@ impl<F: Form> TaskWindow<F> {
 		let frame = Frame::of(self.window, self.scale);
 		let [gap, section_gap, row, bar] =
 			[GAP, SECTION_GAP, ROW_HEIGHT, BAR_HEIGHT].map(|size| frame.pixels(size));
-		let bar_top = self.form.lay_out(&frame) + section_gap;
+		let bar_top = self.form.lay_out(&frame, self.priority) + section_gap;
 		let table_top = bar_top + bar + gap;
 		let buttons_top = frame.bottom - row;
 		frame.buttons_at_right(buttons_top, &[self.ok, self.cancel]);
-		let priority_width = frame.pixels(PRIORITY_WIDTH);
-		self.priority
-			.place_choice(frame.cell(frame.left, buttons_top, priority_width));
 		self.progress.place(
 			frame.span(bar_top, bar),
 			frame.span(table_top, buttons_top - section_gap - table_top),
 		);
-	}
-}
-
-fn priority_name(priority: Priority) -> String {
-	match priority {
-		Priority::Low => Text::LowPriority.load(),
-		Priority::Normal => Text::NormalPriority.load(),
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn the_priority_list_starts_with_the_default_priority() {
-		assert_eq!(PRIORITIES[0], Priority::default());
 	}
 }

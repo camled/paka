@@ -24,8 +24,6 @@ pub enum Text {
 	Hint = 14,
 	NothingToPack = 15,
 	OpenArchiveFirst = 16,
-	LevelNotNumber = 17,
-	ThreadsNotNumber = 18,
 	Cancelled = 19,
 	PathColumn = 20,
 	SizeColumn = 21,
@@ -88,7 +86,6 @@ pub enum Text {
 	/// packed size, `%5` its percent of their size.
 	StatusLine = 68,
 	LowPriority = 69,
-	NormalPriority = 70,
 	NameColumn = 71,
 	FolderColumn = 72,
 	SkippedColumn = 73,
@@ -97,6 +94,16 @@ pub enum Text {
 	DuplicateMark = 76,
 	DuplicatesLabel = 77,
 	DuplicatesValue = 78,
+	BlockSize = 79,
+	LongDistance = 81,
+	LongDistanceTip = 82,
+	LowPriorityTip = 83,
+	Preset = 84,
+	PresetFast = 85,
+	PresetNormal = 86,
+	PresetStrong = 87,
+	PresetCustom = 88,
+	PresetMaximum = 89,
 }
 
 impl Text {

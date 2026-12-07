@@ -5,14 +5,14 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{Archive, ExtractOptions, ExtractTask, Selection, Task, default_threads};
+use paka::{Archive, ExtractOptions, ExtractTask, Selection, Task};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::BN_CLICKED;
 use windows::core::w;
 
 use crate::controls::Fonts;
 use crate::dialogs::{self, Handled};
-use crate::fields::{NumberField, PathField};
+use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
 use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
 use crate::naming;
 use crate::strings::Text;
@@ -21,6 +21,7 @@ use crate::task_window::{self, Form, Tasks, path_rows};
 use crate::top_window::Blueprint;
 
 const ID_BROWSE: u16 = 100;
+const ID_THREADS: u16 = 101;
 // Size at the design resolution.
 const WIDTH: i32 = 520;
 const HEIGHT: i32 = 400;
@@ -89,7 +90,7 @@ fn open_for(
 	task_window::open(&blueprint, |window| ExtractForm {
 		window,
 		destination: PathField::new(window, Text::DestinationLabel, destination, ID_BROWSE),
-		threads: NumberField::new(window, Text::Threads, &default_threads().to_string()),
+		threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
 		extraction,
 	})
 }
@@ -172,7 +173,7 @@ fn extract_task(
 struct ExtractForm<E> {
 	window: HWND,
 	destination: PathField,
-	threads: NumberField,
+	threads: ChoiceField<usize>,
 	extraction: E,
 }
 
@@ -187,12 +188,14 @@ impl<E: Extraction> Form for ExtractForm<E> {
 		self.threads.set_enabled(is_enabled);
 	}
 
-	fn lay_out(&self, frame: &Frame) -> i32 {
+	/// From the top: where to extract, then how.
+	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32 {
 		let [field, section_gap] = [FIELD_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
 		self.destination.place(frame, frame.top);
-		let numbers_top = frame.top + field + section_gap;
-		self.threads.place(frame, frame.left, numbers_top);
-		numbers_top + field
+		let options_top = frame.top + field + section_gap;
+		let x = self.threads.place(frame, frame.left, options_top);
+		priority.place(frame, x, frame.below_label(options_top));
+		options_top + field
 	}
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
@@ -210,7 +213,7 @@ impl<E: Extraction> Form for ExtractForm<E> {
 	}
 
 	fn tasks(&self) -> Result<Tasks, Box<dyn Error>> {
-		let threads = self.threads.value(Text::ThreadsNotNumber)?;
+		let threads = self.threads.value();
 		Ok(self.extraction.tasks(&self.destination.path(), threads))
 	}
 }

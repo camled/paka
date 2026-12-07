@@ -16,6 +16,7 @@ mod layout;
 mod listing;
 mod naming;
 mod operation_report;
+mod preset;
 mod progress_view;
 mod strings;
 mod table;
