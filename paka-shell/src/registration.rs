@@ -2,11 +2,16 @@
 //! archives with paka-gui, for the current user only: `regsvr32` needs no
 //! administrator rights for them.
 
+use std::mem;
 use std::path::Path;
 
-use windows::Win32::Foundation::{E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{
+	E_FAIL, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE,
+	WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
-	HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW,
+	HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW,
+	RegSetKeyValueW,
 };
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{GUID, HSTRING, PCWSTR, Result};
@@ -58,11 +63,14 @@ pub fn unregister() -> Result<()> {
 	for key in keys {
 		delete_tree(&key)?;
 	}
-	// The extension may hold entries of other programs, so only its default goes.
-	let extension = classes_key(&extension_key());
-	// SAFETY: the strings are NUL-terminated and outlive the call.
-	let deleted = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &extension, PCWSTR::null()) };
-	absent_or_done(deleted)?;
+	// The extension may hold entries of other programs, and another program may
+	// have taken it since: only its default goes, and only while it names Paka.
+	if is_default(&extension_key(), PROGRAM_ID)? {
+		let extension = classes_key(&extension_key());
+		// SAFETY: the strings are NUL-terminated and outlive the call.
+		let deleted = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &extension, PCWSTR::null()) };
+		absent_or_done(deleted)?;
+	}
 	notify_explorer();
 	Ok(())
 }
@@ -132,6 +140,36 @@ fn set(key: &str, name: Option<&str>, value: &str) -> Result<()> {
 		)
 	};
 	set.ok()
+}
+
+/// Whether the default value of a key under the classes of the current user is
+/// the text.
+fn is_default(key: &str, value: &str) -> Result<bool> {
+	let key = classes_key(key);
+	let expected: Vec<u16> = value.encode_utf16().chain([0]).collect();
+	// One unit more than the text: a longer value does not fit and is another.
+	let mut buffer = vec![0u16; expected.len().saturating_add(1)];
+	let mut bytes = u32::try_from(mem::size_of_val(buffer.as_slice())).unwrap_or(u32::MAX);
+	// SAFETY: the strings are NUL-terminated and outlive the call; the buffer
+	// is as long as the function is told.
+	let read = unsafe {
+		RegGetValueW(
+			HKEY_CURRENT_USER,
+			&key,
+			PCWSTR::null(),
+			RRF_RT_REG_SZ,
+			None,
+			Some(buffer.as_mut_ptr().cast()),
+			Some(&mut bytes),
+		)
+	};
+	match read {
+		// The value read ends with its terminator.
+		ERROR_SUCCESS => Ok(buffer.get(..expected.len()) == Some(expected.as_slice())),
+		// No value, a longer one or one that is not text: another.
+		ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA | ERROR_UNSUPPORTED_TYPE => Ok(false),
+		error => Err(error.into()),
+	}
 }
 
 fn delete_tree(key: &str) -> Result<()> {
