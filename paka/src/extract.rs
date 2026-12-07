@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::archive::{Archive, Selection};
@@ -14,7 +13,7 @@ use crate::error::{Error, Failure};
 use crate::format::{Index, NO_BLOCK};
 use crate::lanes::{Lanes, even_starts};
 use crate::progress::{BlockReport, Progress, Stage};
-use crate::win32;
+use crate::{win32, workers};
 
 const POISONED: &str = "an extracting thread panicked while holding a lock";
 /// How often a thread waiting to write its chunk checks whether the work was stopped.
@@ -194,15 +193,10 @@ impl Extractor<'_> {
 	}
 
 	fn run(&self, workers: usize) -> Result<(), Error> {
-		thread::scope(|scope| {
-			// Collected so that every worker is started before the first is joined.
-			let handles: Vec<_> = (0..workers)
-				.map(|worker| scope.spawn(move || self.work(worker)))
-				.collect();
-			handles
-				.into_iter()
-				.try_for_each(|handle| handle.join().expect("an extracting thread panicked"))
-		})?;
+		let results = workers::run(workers, "an extracting thread panicked", |worker| {
+			self.work(worker)
+		});
+		results.into_iter().collect::<Result<(), Error>>()?;
 		if self.progress.is_cancelled() {
 			return Err(Error::Cancelled);
 		}

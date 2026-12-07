@@ -27,6 +27,7 @@ mod search;
 mod statistics;
 mod task;
 mod win32;
+mod workers;
 
 use std::thread;
 

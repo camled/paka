@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use zstd::bulk::Compressor;
@@ -22,7 +21,7 @@ use crate::layout::Layout;
 use crate::positional::read_exact_at;
 use crate::progress::{BlockReport, Progress, Stage};
 use crate::scan::Scan;
-use crate::{default_threads, duplicates, layout, report, win32};
+use crate::{default_threads, duplicates, layout, report, win32, workers};
 
 /// Compression levels accepted by [`PackOptions`]: from fastest to strongest.
 pub const LEVELS: RangeInclusive<i32> = -7..=22;
@@ -440,17 +439,12 @@ impl<'a> Output<'a> {
 	}
 }
 
-impl<'a> Packer<'a> {
+impl Packer<'_> {
 	fn run(&self, workers: usize) -> Result<(), Error> {
-		thread::scope(|scope| {
-			// Collected so that every worker is started before the first is joined.
-			let handles: Vec<_> = (0..workers)
-				.map(|worker| scope.spawn(move || self.work(worker)))
-				.collect();
-			handles
-				.into_iter()
-				.try_for_each(|handle| handle.join().expect("a packing thread panicked"))
-		})?;
+		let results = workers::run(workers, "a packing thread panicked", |worker| {
+			self.work(worker)
+		});
+		results.into_iter().collect::<Result<(), Error>>()?;
 		if self.progress.is_cancelled() {
 			return Err(Error::Cancelled);
 		}

@@ -3,12 +3,12 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
-use std::thread;
 
 use crate::error::{Error, Failure};
 use crate::format::{NO_BLOCK, is_safe_component};
 use crate::progress::{Progress, Stage};
 use crate::win32::{self, FILE_ATTRIBUTE_REPARSE_POINT};
+use crate::workers;
 
 const POISONED: &str = "a scanning thread panicked while holding a lock";
 
@@ -135,15 +135,8 @@ pub fn scan(sources: &[PathBuf], threads: usize, progress: &Progress) -> Result<
 		roots.push(source.root);
 	}
 	let queue = Queue::new(walker.subdirectories);
-	let mut parts = thread::scope(|scope| {
-		// Collected so that every worker is started before the first is joined.
-		let handles: Vec<_> = (0..threads)
-			.map(|_| scope.spawn(|| Walker::new(progress).walk(&queue)))
-			.collect();
-		let join = |handle: thread::ScopedJoinHandle<Found>| {
-			handle.join().expect("a scanning thread panicked")
-		};
-		handles.into_iter().map(join).collect::<Vec<_>>()
+	let mut parts = workers::run(threads, "a scanning thread panicked", |_| {
+		Walker::new(progress).walk(&queue)
 	});
 	if progress.is_cancelled() {
 		return Err(Error::Cancelled);

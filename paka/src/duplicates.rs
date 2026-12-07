@@ -3,10 +3,10 @@
 use std::io::{self, Read};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
-use std::thread;
 
 use crate::progress::Progress;
 use crate::scan::{Scan, SourceFile};
+use crate::workers;
 
 /// Shorter files are not compared. Comparing means reading a file one more time, and
 /// with small files it is opening them that takes the time, while the space their
@@ -101,16 +101,9 @@ fn hash_candidates(scan: &Scan, threads: usize, progress: &Progress) -> Vec<Cont
 		}
 		hashed
 	};
-	thread::scope(|scope| {
-		// Collected so that every worker is started before the first is joined.
-		let handles: Vec<_> = (0..threads.min(candidates.len()))
-			.map(|_| scope.spawn(hash_remaining))
-			.collect();
-		let join = |handle: thread::ScopedJoinHandle<Vec<Contents>>| {
-			handle.join().expect("a comparing thread panicked")
-		};
-		handles.into_iter().flat_map(join).collect()
-	})
+	let workers = threads.min(candidates.len());
+	let hashed = workers::run(workers, "a comparing thread panicked", |_| hash_remaining());
+	hashed.into_iter().flatten().collect()
 }
 
 /// Hashes the file as the scan found it; a file that has changed since is an error.
