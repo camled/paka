@@ -500,7 +500,7 @@ impl Control {
 
 	/// Fills a progress bar up to `fraction`, from 0 to 1.
 	pub fn set_progress(self, fraction: f64) {
-		let done = (fraction.clamp(0.0, 1.0) * PROGRESS_RANGE as f64) as isize;
+		let done = progress_done(fraction);
 		// SAFETY: the control is a live window of this thread; the theme reads the
 		// value when it draws the bar.
 		unsafe {
@@ -545,4 +545,9 @@ impl Control {
 		let moved = unsafe { MoveWindow(self.0, x, y, width.max(0), height.max(0), true) };
 		moved.expect("a live control can be moved");
 	}
+}
+
+/// How much of [`PROGRESS_RANGE`] a bar filled up to `fraction`, from 0 to 1, shows.
+pub fn progress_done(fraction: f64) -> isize {
+	(fraction.clamp(0.0, 1.0) * PROGRESS_RANGE as f64) as isize
 }
