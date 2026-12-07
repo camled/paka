@@ -30,6 +30,8 @@ pub struct Totals {
 	bytes: u64,
 	/// Compressed bytes: written to the archives or read from them.
 	packed: u64,
+	/// Bytes of the files extracted, without those that could not be written.
+	extracted: u64,
 	time: Duration,
 	is_extraction: bool,
 }
@@ -41,8 +43,17 @@ impl Totals {
 		self.files_total += counters.files_total;
 		self.bytes += counters.bytes_done;
 		self.packed += counters.packed_bytes;
+		self.extracted += counters.extracted_bytes;
 		self.time += time;
 		self.is_extraction = counters.stage == Stage::Extracting;
+	}
+
+	/// Bytes of the file data that came out whole: extracted, or read to be packed.
+	fn unpacked(&self) -> u64 {
+		match self.is_extraction {
+			true => self.extracted,
+			false => self.bytes,
+		}
 	}
 }
 
@@ -99,8 +110,8 @@ pub fn live(snapshot: &Snapshot, current_path: &str) -> Vec<Row> {
 pub fn summary(totals: &Totals, ending: &Ending, failures: &[Failure]) -> Vec<Row> {
 	let format = NumberFormat::user();
 	let (source, target) = match totals.is_extraction {
-		true => (totals.packed, totals.bytes),
-		false => (totals.bytes, totals.packed),
+		true => (totals.packed, totals.unpacked()),
+		false => (totals.unpacked(), totals.packed),
 	};
 	let average_speed = match totals.time.as_secs_f64() {
 		0.0 => 0.0,
@@ -113,7 +124,7 @@ pub fn summary(totals: &Totals, ending: &Ending, failures: &[Failure]) -> Vec<Ro
 			Text::SizeChange.format(&[
 				&format.bytes(source),
 				&format.bytes(target),
-				&format.percent(totals.packed, totals.bytes),
+				&format.percent(totals.packed, totals.unpacked()),
 			]),
 		),
 		(Text::TimeLabel.load(), clock(totals.time)),
