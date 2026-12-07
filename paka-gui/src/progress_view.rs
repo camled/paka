@@ -18,7 +18,7 @@ use crate::taskbar::TaskbarProgress;
 const REFRESH_TIMER: usize = 1;
 const REFRESH_INTERVAL_MILLISECONDS: u32 = 100;
 /// Width of the labels of the table at the design resolution.
-const LABEL_WIDTH: i32 = 130;
+const LABEL_WIDTH: i32 = 110;
 
 /// The progress bar, the statistics and the task that runs while they show it.
 pub struct ProgressView {

@@ -4,9 +4,7 @@ use std::ffi::c_void;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-	CLEARTYPE_QUALITY, CreateCompatibleDC, CreateFontW, DEFAULT_CHARSET, DeleteDC, DeleteObject,
-	FONT_WEIGHT, FW_NORMAL, FW_SEMIBOLD, GetTextFaceW, HFONT, HGDIOBJ, InvalidateRect,
-	OUT_DEFAULT_PRECIS, SelectObject,
+	CreateFontIndirectW, FW_SEMIBOLD, HFONT, HGDIOBJ, InvalidateRect, LOGFONTW,
 };
 use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
@@ -15,24 +13,20 @@ use windows::Win32::UI::Controls::{
 	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_COMBOBOXW,
 	WC_LISTVIEWW,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
 	BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_SETCURSEL,
 	CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA,
 	GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU,
-	MoveWindow, SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-	WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
-	WS_VISIBLE,
+	MoveWindow, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW,
+	SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT,
+	WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 /// The resolution all sizes in the code are written for.
 const DESIGN_DPI: i32 = 96;
-/// Height of the text in pixels at the design resolution: the body text of
-/// Windows 11.
-const FONT_HEIGHT: i32 = 14;
-const LONGEST_FACE_NAME: usize = 32;
 const ID_NONE: u16 = 0;
 /// The identifier of the labels drawn in the muted text colour.
 pub const MUTED_LABEL_ID: u16 = 1;
@@ -74,6 +68,10 @@ impl Scale {
 	pub fn pixels(self, size: i32) -> i32 {
 		size * self.dpi / DESIGN_DPI
 	}
+
+	fn dpi(self) -> u32 {
+		self.dpi as u32
+	}
 }
 
 /// The fonts of a window; they live as long as the process.
@@ -85,56 +83,35 @@ pub struct Fonts {
 }
 
 impl Fonts {
+	/// The font the system gives to messages, as Explorer uses it.
 	pub fn new(scale: Scale) -> Self {
-		// The variable face of Windows 11; the systems before it have the older one.
-		let face = match is_installed(w!("Segoe UI Variable Text")) {
-			true => w!("Segoe UI Variable Text"),
-			false => w!("Segoe UI"),
+		let mut metrics = NONCLIENTMETRICSW {
+			cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+			..Default::default()
 		};
-		let height = -scale.pixels(FONT_HEIGHT);
-		Fonts {
-			text: font(face, height, FW_NORMAL),
-			strong: font(face, height, FW_SEMIBOLD),
+		// SAFETY: the structure is as long as it says and outlives the call.
+		let read = unsafe {
+			SystemParametersInfoForDpi(
+				SPI_GETNONCLIENTMETRICS.0,
+				metrics.cbSize,
+				Some((&raw mut metrics).cast()),
+				0,
+				scale.dpi(),
+			)
+		};
+		read.expect("the system tells its fonts");
+		let text = metrics.lfMessageFont;
+		let strong = LOGFONTW {
+			lfWeight: FW_SEMIBOLD.0 as i32,
+			..text
+		};
+		// SAFETY: the descriptions are live variables.
+		unsafe {
+			Fonts {
+				text: CreateFontIndirectW(&text),
+				strong: CreateFontIndirectW(&strong),
+			}
 		}
-	}
-}
-
-fn font(face: PCWSTR, height: i32, weight: FONT_WEIGHT) -> HFONT {
-	// SAFETY: `face` is a NUL-terminated literal; the other arguments are plain values.
-	unsafe {
-		CreateFontW(
-			height,
-			0,
-			0,
-			0,
-			weight.0 as i32,
-			0,
-			0,
-			0,
-			DEFAULT_CHARSET,
-			OUT_DEFAULT_PRECIS,
-			Default::default(),
-			CLEARTYPE_QUALITY,
-			0,
-			face,
-		)
-	}
-}
-
-/// Whether the system has the face rather than a substitute for it.
-fn is_installed(face: PCWSTR) -> bool {
-	let font = font(face, FONT_HEIGHT, FW_NORMAL);
-	let mut chosen = [0; LONGEST_FACE_NAME];
-	// SAFETY: the device context and the font are created, used and deleted here;
-	// the buffer is as long as the function is told; `face` is NUL-terminated.
-	unsafe {
-		let context = CreateCompatibleDC(None);
-		let previous = SelectObject(context, font.into());
-		let len = GetTextFaceW(context, Some(&mut chosen)).max(1) as usize - 1;
-		SelectObject(context, previous);
-		let _deleted = DeleteDC(context);
-		let _deleted = DeleteObject(font.into());
-		chosen[..len] == *face.as_wide()
 	}
 }
 

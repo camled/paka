@@ -48,14 +48,14 @@ const ID_SEARCH: u16 = 104;
 const ID_FILES: u16 = 105;
 
 // Sizes at the design resolution.
-const INITIAL_WIDTH: i32 = 1100;
-const INITIAL_HEIGHT: i32 = 680;
+const INITIAL_WIDTH: i32 = 960;
+const INITIAL_HEIGHT: i32 = 600;
 const MINIMUM_WIDTH: i32 = 800;
 const MINIMUM_HEIGHT: i32 = 420;
-const COMMAND_WIDTH: i32 = 160;
-const SEARCH_WIDTH: i32 = 240;
-const PANEL_WIDTH: i32 = 320;
-const PANEL_LABEL_WIDTH: i32 = 180;
+const COMMAND_WIDTH: i32 = 140;
+const SEARCH_WIDTH: i32 = 200;
+const PANEL_WIDTH: i32 = 260;
+const PANEL_LABEL_WIDTH: i32 = 150;
 
 /// Creates and shows the main window.
 pub fn open() -> windows::core::Result<HWND> {

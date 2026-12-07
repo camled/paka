@@ -11,8 +11,8 @@ use crate::layout::{Frame, GAP, SECTION_GAP};
 use crate::strings::Text;
 
 // Sizes at the design resolution.
-const NUMBER_WIDTH: i32 = 90;
-const BROWSE_WIDTH: i32 = 40;
+const NUMBER_WIDTH: i32 = 64;
+const BROWSE_WIDTH: i32 = 28;
 const BROWSE_TEXT: &str = "…";
 const ID_NONE: u16 = 0;
 

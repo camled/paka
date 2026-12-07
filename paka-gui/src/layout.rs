@@ -6,16 +6,16 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use crate::controls::{Rectangle, Scale};
 
 // Sizes at the design resolution.
-pub const MARGIN: i32 = 20;
+pub const MARGIN: i32 = 12;
 /// Between controls that belong together.
-pub const GAP: i32 = 8;
+pub const GAP: i32 = 6;
 /// Between groups of controls.
-pub const SECTION_GAP: i32 = 20;
-pub const ROW_HEIGHT: i32 = 30;
-pub const LABEL_HEIGHT: i32 = 20;
+pub const SECTION_GAP: i32 = 14;
+pub const ROW_HEIGHT: i32 = 24;
+pub const LABEL_HEIGHT: i32 = 16;
 /// Between a label and the control below it.
-const LABEL_GAP: i32 = 4;
-pub const BUTTON_WIDTH: i32 = 120;
+const LABEL_GAP: i32 = 3;
+pub const BUTTON_WIDTH: i32 = 88;
 /// Height of a label with the control below it.
 pub const FIELD_HEIGHT: i32 = LABEL_HEIGHT + LABEL_GAP + ROW_HEIGHT;
 

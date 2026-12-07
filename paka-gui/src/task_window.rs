@@ -26,11 +26,11 @@ use crate::table::Row;
 use crate::top_window::{self, Blueprint, Handler};
 
 /// Height of the progress bar at the design resolution.
-const BAR_HEIGHT: i32 = 12;
+const BAR_HEIGHT: i32 = 8;
 /// `BM_SETSTYLE` redraws the button when told so.
 const REDRAW: isize = 1;
 /// Width of the priority list at the design resolution.
-const PRIORITY_WIDTH: i32 = 180;
+const PRIORITY_WIDTH: i32 = 140;
 /// The identifier of the priority list; the forms use identifiers from 100.
 const ID_PRIORITY: u16 = 90;
 /// The priorities to pick from, in the order of the list; the default first.

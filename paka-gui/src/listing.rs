@@ -18,22 +18,22 @@ pub fn columns() -> [Column; 4] {
 	[
 		Column {
 			title: Text::PathColumn.load(),
-			width: 320,
+			width: 300,
 			is_right_aligned: false,
 		},
 		Column {
 			title: Text::SizeColumn.load(),
-			width: 90,
+			width: 80,
 			is_right_aligned: true,
 		},
 		Column {
 			title: Text::PackedColumn.load(),
-			width: 100,
+			width: 90,
 			is_right_aligned: true,
 		},
 		Column {
 			title: Text::ModifiedColumn.load(),
-			width: 150,
+			width: 130,
 			is_right_aligned: false,
 		},
 	]
