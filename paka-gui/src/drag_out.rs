@@ -13,7 +13,7 @@ use paka::{Archive, ContentReader};
 use windows::Win32::Foundation::{
 	DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
 	DV_E_FORMATETC, E_NOTIMPL, FILETIME, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK,
-	STG_E_INVALIDFUNCTION, STG_E_READFAULT,
+	STG_E_INVALIDFUNCTION, STG_E_INVALIDPOINTER, STG_E_READFAULT,
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::{
@@ -23,6 +23,7 @@ use windows::Win32::System::Com::{
 	STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::System::Memory::{
 	GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
 };
@@ -35,7 +36,7 @@ use windows::Win32::UI::Shell::{
 	FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, IDataObjectAsyncCapability,
 	IDataObjectAsyncCapability_Impl, SHCreateStdEnumFmtEtc,
 };
-use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
+use windows::core::{BOOL, Error, HRESULT, HSTRING, Ref, Result, implement};
 
 use crate::dialogs::Handled;
 use crate::strings::Text;
@@ -360,6 +361,16 @@ impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
 	}
 }
 
+/// Writes why a file could not be read to the debugger log: the Explorer learns
+/// only that reading failed.
+fn log_read_failure(file: u32, error: &paka::Error) {
+	let line = HSTRING::from(format!(
+		"Paka: cannot read file {file} of the archive: {error}\n"
+	));
+	// SAFETY: the string is NUL-terminated and outlives the call.
+	unsafe { OutputDebugStringW(&line) };
+}
+
 /// The contents of one archived file, read from the archive as they are asked for.
 #[implement(IStream)]
 struct FileStream {
@@ -372,8 +383,15 @@ struct FileStream {
 
 impl ISequentialStream_Impl for FileStream_Impl {
 	fn Read(&self, buffer: *mut c_void, len: u32, read: *mut u32) -> HRESULT {
-		// SAFETY: the caller passes a buffer of `len` bytes.
-		let target = unsafe { std::slice::from_raw_parts_mut(buffer as *mut u8, len as usize) };
+		let target: &mut [u8] = match (buffer.is_null(), len) {
+			// A slice may not start at null, even an empty one.
+			(_, 0) => &mut [],
+			(true, _) => return STG_E_INVALIDPOINTER,
+			// SAFETY: the caller passes a buffer of `len` bytes.
+			(false, _) => unsafe {
+				std::slice::from_raw_parts_mut(buffer as *mut u8, len as usize)
+			},
+		};
 		let mut filled = 0;
 		let Ok(mut reader) = self.reader.lock() else {
 			return STG_E_READFAULT;
@@ -389,7 +407,10 @@ impl ISequentialStream_Impl for FileStream_Impl {
 					filled += copied;
 					self.position.fetch_add(copied as u64, Relaxed);
 				}
-				Err(_) => return STG_E_READFAULT,
+				Err(error) => {
+					log_read_failure(self.file, &error);
+					return STG_E_READFAULT;
+				}
 			}
 		}
 		if !read.is_null() {
