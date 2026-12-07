@@ -1,0 +1,37 @@
+name: Release
+
+# A tag v1.2.3 publishes the programs of that version as a zip and an installer.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --workspace
+      - name: Zip
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $programs = 'paka.exe', 'paka-gui.exe', 'paka_shell.dll' | ForEach-Object { "target/release/$_" }
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path $programs -DestinationPath "dist/Paka-$version-x64.zip"
+      - name: Installer
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          choco install innosetup --yes --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "/O$PWD\dist" installer\paka.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Paka $GITHUB_REF_NAME" --generate-notes
