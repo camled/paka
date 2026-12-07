@@ -48,7 +48,26 @@ pub fn columns() -> [Column; COLUMN_COUNT] {
 const PATH_COLUMN: usize = 0;
 const SIZE_COLUMN: usize = 1;
 const PACKED_COLUMN: usize = 2;
+const MODIFIED_COLUMN: usize = 3;
 const COLUMN_COUNT: usize = 4;
+
+/// The column the rows are ordered by, and which way; by path, ascending, at first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sorting {
+	pub column: usize,
+	pub is_descending: bool,
+}
+
+impl Sorting {
+	/// The order after a click on the title of a column: the other way round for
+	/// the column the rows are ordered by, ascending by another one.
+	pub fn clicked(self, column: usize) -> Self {
+		Sorting {
+			column,
+			is_descending: column == self.column && !self.is_descending,
+		}
+	}
+}
 
 /// Widens the path column of the list to the room the other columns leave, so
 /// long paths are not cut while there is space for them.
@@ -65,21 +84,22 @@ pub struct Listing {
 	path: PathBuf,
 	archive: Arc<Archive>,
 	statistics: Statistics,
+	sorting: Sorting,
 	/// The file shown in each row.
 	rows: Vec<u32>,
 }
 
 impl Listing {
-	/// Opens an archive and lists all of its files.
-	pub fn open(path: &Path) -> Result<Self, Error> {
+	/// Opens an archive; it lists no files until it is searched.
+	pub fn open(path: &Path, sorting: Sorting) -> Result<Self, Error> {
 		let archive = Arc::new(Archive::open(path)?);
 		let statistics = archive.statistics();
-		let rows = (0..archive.file_count()).collect();
 		Ok(Listing {
 			path: path.to_owned(),
 			archive,
 			statistics,
-			rows,
+			sorting,
+			rows: Vec::new(),
 		})
 	}
 
@@ -109,6 +129,33 @@ impl Listing {
 	/// Lists only the files whose path contains the fragment; all for an empty one.
 	pub fn search(&mut self, fragment: &str) {
 		self.rows = self.archive.find(fragment).collect();
+		self.order_rows();
+	}
+
+	pub fn sorting(&self) -> Sorting {
+		self.sorting
+	}
+
+	/// Orders the rows, now and after each search.
+	pub fn sort(&mut self, sorting: Sorting) {
+		self.sorting = sorting;
+		self.order_rows();
+	}
+
+	fn order_rows(&mut self) {
+		let key: fn(&Archive, u32) -> u64 = match self.sorting.column {
+			SIZE_COLUMN => |archive, file| archive.entry(file).size,
+			PACKED_COLUMN => |archive, file| bytes(archive.packed_size(file)),
+			MODIFIED_COLUMN => |archive, file| archive.entry(file).modified,
+			// Files are numbered in path order.
+			_ => |_, _| 0,
+		};
+		let archive = &self.archive;
+		self.rows
+			.sort_unstable_by_key(|&file| (key(archive, file), file));
+		if self.sorting.is_descending {
+			self.rows.reverse();
+		}
 	}
 
 	/// The text of a cell; empty for a row the list no longer has.
@@ -136,13 +183,9 @@ impl Listing {
 		let (mut size, mut packed, mut is_estimated) = (0, 0, false);
 		for &file in &self.rows {
 			size += self.archive.entry(file).size;
-			match self.archive.packed_size(file) {
-				PackedSize::Exact(file_packed) => packed += file_packed,
-				PackedSize::Estimated(file_packed) => {
-					packed += file_packed;
-					is_estimated = true;
-				}
-			}
+			let file_packed = self.archive.packed_size(file);
+			packed += bytes(file_packed);
+			is_estimated |= matches!(file_packed, PackedSize::Estimated(_));
 		}
 		let mark = if is_estimated { ESTIMATE_MARK } else { "" };
 		Text::StatusLine.format(&[
@@ -185,5 +228,40 @@ impl Listing {
 				format.count(statistics.unstored),
 			),
 		]
+	}
+}
+
+fn bytes(size: PackedSize) -> u64 {
+	match size {
+		PackedSize::Exact(bytes) | PackedSize::Estimated(bytes) => bytes,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{MODIFIED_COLUMN, SIZE_COLUMN, Sorting};
+
+	#[test]
+	fn clicking_the_sorted_column_reverses_the_order() {
+		let ascending = Sorting {
+			column: SIZE_COLUMN,
+			is_descending: false,
+		};
+		let clicked = ascending.clicked(SIZE_COLUMN);
+		assert!(clicked.is_descending);
+		assert!(!clicked.clicked(SIZE_COLUMN).is_descending);
+	}
+
+	#[test]
+	fn clicking_another_column_sorts_by_it_ascending() {
+		let descending = Sorting {
+			column: SIZE_COLUMN,
+			is_descending: true,
+		};
+		let expected = Sorting {
+			column: MODIFIED_COLUMN,
+			is_descending: false,
+		};
+		assert_eq!(descending.clicked(MODIFIED_COLUMN), expected);
 	}
 }

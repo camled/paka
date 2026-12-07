@@ -13,8 +13,8 @@ use paka::{Archive, Selection};
 use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
-	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_GETDISPINFOW, LVNI_SELECTED,
-	NMHDR, NMLVDISPINFOW,
+	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW,
+	LVNI_SELECTED, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -28,7 +28,7 @@ use crate::dialogs::{self, Handled};
 use crate::drag_out;
 use crate::extract_window;
 use crate::layout::{Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT, SECTION_GAP};
-use crate::listing::{self, Listing, columns};
+use crate::listing::{self, Listing, Sorting, columns};
 use crate::strings::Text;
 use crate::table::Table;
 use crate::top_window::{self, Blueprint, Handler};
@@ -228,13 +228,36 @@ impl MainWindow {
 		}
 	}
 
-	/// Opens an archive and lists its files.
+	/// Opens an archive and lists its files, in the order of the archive shown before.
 	fn show_archive(&self, path: &Path) -> Handled {
-		let listing = Listing::open(path)?;
+		let sorting = self
+			.listing
+			.borrow()
+			.as_ref()
+			.map_or_else(Sorting::default, Listing::sorting);
+		let listing = Listing::open(path, sorting)?;
 		self.statistics.show(&listing.statistics());
 		self.listing.replace(Some(listing));
+		self.files
+			.mark_sorted_column(sorting.column, sorting.is_descending);
 		self.search_archive();
 		Ok(())
+	}
+
+	/// Orders the list by a column, or the other way round if it already is.
+	fn sort_by_column(&self, column: usize) {
+		let sorted = self.listing.borrow_mut().as_mut().map(|listing| {
+			let sorting = listing.sorting().clicked(column);
+			listing.sort(sorting);
+			(sorting, listing.row_count())
+		});
+		if let Some((sorting, rows)) = sorted {
+			self.files
+				.mark_sorted_column(sorting.column, sorting.is_descending);
+			// The selection marks rows, which now show other files.
+			self.files.deselect_all();
+			self.files.send(LVM_SETITEMCOUNT, rows, 0);
+		}
 	}
 
 	/// Narrows the list to the files matching the search box.
@@ -310,13 +333,18 @@ impl MainWindow {
 	}
 
 	fn answer_notification(&self, lparam: LPARAM) {
-		// SAFETY: the parameter of WM_NOTIFY points to a notification header, and a
-		// header of LVN_GETDISPINFOW from the list view begins a display request.
+		// SAFETY: the parameter of WM_NOTIFY points to a notification header, which
+		// begins a display request for LVN_GETDISPINFOW and a list view
+		// notification for LVN_COLUMNCLICK.
 		unsafe {
 			let header = &*(lparam.0 as *const NMHDR);
 			match (header.idFrom == usize::from(ID_FILES), header.code) {
 				(true, LVN_GETDISPINFOW) => self.fill_cell(&mut *(lparam.0 as *mut NMLVDISPINFOW)),
 				(true, LVN_BEGINDRAG) => dialogs::show_failure(self.window, self.drag_selected()),
+				(true, LVN_COLUMNCLICK) => {
+					let click = &*(lparam.0 as *const NMLISTVIEW);
+					self.sort_by_column(click.iSubItem as usize);
+				}
 				_ => {}
 			}
 		}

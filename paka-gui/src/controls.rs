@@ -8,10 +8,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
-	EM_SETCUEBANNER, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW,
-	LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_COMBOBOXW,
-	WC_LISTVIEWW,
+	EM_SETCUEBANNER, HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMW,
+	HDM_SETITEMW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW,
+	LVIS_SELECTED, LVITEMW, LVM_GETHEADER, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE,
+	LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_OWNERDATA,
+	LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, WC_COMBOBOXW, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -32,6 +33,8 @@ const ID_NONE: u16 = 0;
 pub const MUTED_LABEL_ID: u16 = 1;
 /// The item a drop-down list means by -1: its box, which shows the choice picked.
 const SELECTION_FIELD: usize = usize::MAX;
+/// The item a list view means by -1: every row.
+const ALL_ROWS: usize = usize::MAX;
 /// A progress bar counts in thousandths of the work.
 pub const PROGRESS_RANGE: isize = 1000;
 
@@ -321,6 +324,38 @@ impl Control {
 			list.send(LVM_INSERTCOLUMNW, position, description as isize);
 		}
 		list
+	}
+
+	/// Shows an arrow in the title of the column a list view is ordered by,
+	/// pointing up for ascending order, and none in the other titles.
+	pub fn mark_sorted_column(self, sorted: usize, is_descending: bool) {
+		let arrow = match is_descending {
+			true => HDF_SORTDOWN,
+			false => HDF_SORTUP,
+		};
+		let header = Control(HWND(self.send(LVM_GETHEADER, 0, 0) as *mut c_void));
+		for column in 0..header.send(HDM_GETITEMCOUNT, 0, 0).max(0) as usize {
+			let mut title = HDITEMW {
+				mask: HDI_FORMAT,
+				..Default::default()
+			};
+			header.send(HDM_GETITEMW, column, &raw mut title as isize);
+			let without_arrow = title.fmt.0 & !(HDF_SORTUP.0 | HDF_SORTDOWN.0);
+			title.fmt.0 = match column == sorted {
+				true => without_arrow | arrow.0,
+				false => without_arrow,
+			};
+			header.send(HDM_SETITEMW, column, &raw const title as isize);
+		}
+	}
+
+	/// Clears the selection of a list view.
+	pub fn deselect_all(self) {
+		let state = LVITEMW {
+			stateMask: LVIS_SELECTED,
+			..Default::default()
+		};
+		self.send(LVM_SETITEMSTATE, ALL_ROWS, &raw const state as isize);
 	}
 
 	pub fn send(self, message: u32, wparam: usize, lparam: isize) -> isize {
