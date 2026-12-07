@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::Arc;
 
-use paka::{Archive, Selection};
+use paka::Selection;
 use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
@@ -251,8 +251,7 @@ impl MainWindow {
 		// The listing is not borrowed while the list is told about the change: it
 		// may ask for the text of a row at once.
 		let sorted = self.listing.borrow_mut().as_mut().map(|listing| {
-			let selected: HashSet<u32> =
-				self.selected_rows().map(|row| listing.file(row)).collect();
+			let selected: HashSet<u32> = self.selected_files(listing).collect();
 			let sorting = listing.sorting().clicked(column);
 			listing.sort(sorting);
 			let selected_rows: Vec<usize> = listing.rows_of(&selected).collect();
@@ -287,22 +286,13 @@ impl MainWindow {
 	}
 
 	fn extract_selected(&self) -> Handled {
-		let chosen = self.listing.borrow().as_ref().map(|listing| {
-			let files = self.selected_rows().map(|row| listing.file(row));
-			let selection = listing.archive().select_files(files);
-			(
-				listing.path().to_owned(),
-				Arc::clone(listing.archive()),
-				selection,
-			)
-		});
-		self.extract(chosen)
+		self.extract(|listing| listing.archive().select_files(self.selected_files(listing)))
 	}
 
 	/// Lets the user drag the selected files out to the Explorer.
 	fn drag_selected(&self) -> Handled {
 		let chosen = self.listing.borrow().as_ref().map(|listing| {
-			let files: Vec<u32> = self.selected_rows().map(|row| listing.file(row)).collect();
+			let files: Vec<u32> = self.selected_files(listing).collect();
 			(Arc::clone(listing.archive()), files)
 		});
 		// The listing is not borrowed during the drag: the window handles its
@@ -314,21 +304,24 @@ impl MainWindow {
 	}
 
 	fn extract_all(&self) -> Handled {
-		let chosen = self.listing.borrow().as_ref().map(|listing| {
-			let selection = listing.archive().select_all();
-			(
-				listing.path().to_owned(),
-				Arc::clone(listing.archive()),
-				selection,
-			)
-		});
-		self.extract(chosen)
+		self.extract(|listing| listing.archive().select_all())
 	}
 
-	fn extract(&self, chosen: Option<(PathBuf, Arc<Archive>, Selection)>) -> Handled {
+	/// Opens the window that extracts the files `select` picks from the listing.
+	fn extract(&self, select: impl FnOnce(&Listing) -> Selection) -> Handled {
+		let chosen = self.listing.borrow().as_ref().map(|listing| {
+			let path = listing.path().to_owned();
+			(path, Arc::clone(listing.archive()), select(listing))
+		});
 		let (path, archive, selection) = chosen.ok_or_else(|| Text::OpenArchiveFirst.load())?;
 		extract_window::open_selection(&path, archive, selection)?;
 		Ok(())
+	}
+
+	/// The archive's numbers of the files selected in the list, in the order of
+	/// the rows.
+	fn selected_files<'a>(&'a self, listing: &'a Listing) -> impl Iterator<Item = u32> + 'a {
+		self.selected_rows().map(|row| listing.file(row))
 	}
 
 	/// The rows selected in the list, ascending.
@@ -344,20 +337,20 @@ impl MainWindow {
 	}
 
 	fn answer_notification(&self, lparam: LPARAM) {
-		// SAFETY: the parameter of WM_NOTIFY points to a notification header, which
-		// begins a display request for LVN_GETDISPINFOW and a list view
-		// notification for LVN_COLUMNCLICK.
-		unsafe {
-			let header = &*(lparam.0 as *const NMHDR);
-			match (header.idFrom == usize::from(ID_FILES), header.code) {
-				(true, LVN_GETDISPINFOW) => self.fill_cell(&mut *(lparam.0 as *mut NMLVDISPINFOW)),
-				(true, LVN_BEGINDRAG) => dialogs::show_failure(self.window, self.drag_selected()),
-				(true, LVN_COLUMNCLICK) => {
-					let click = &*(lparam.0 as *const NMLISTVIEW);
-					self.sort_by_column(click.iSubItem as usize);
-				}
-				_ => {}
+		// SAFETY: the parameter of WM_NOTIFY points to a notification header.
+		let header = unsafe { &*(lparam.0 as *const NMHDR) };
+		match (header.idFrom == usize::from(ID_FILES), header.code) {
+			(true, LVN_GETDISPINFOW) => {
+				// SAFETY: the header begins a display request.
+				self.fill_cell(unsafe { &mut *(lparam.0 as *mut NMLVDISPINFOW) });
 			}
+			(true, LVN_BEGINDRAG) => dialogs::show_failure(self.window, self.drag_selected()),
+			(true, LVN_COLUMNCLICK) => {
+				// SAFETY: the header begins a list view notification.
+				let click = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
+				self.sort_by_column(click.iSubItem as usize);
+			}
+			_ => {}
 		}
 	}
 
