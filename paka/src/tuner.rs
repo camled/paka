@@ -11,8 +11,12 @@ use crate::progress::BlockReport;
 use crate::regulator::PriceRegulator;
 
 /// A block whose slices the probe cannot shrink below this share of their size
-/// would gain nothing from a stronger rung.
+/// is packed with [`INCOMPRESSIBLE_RUNG`].
 const INCOMPRESSIBLE: f64 = 0.95;
+/// Zstandard level 5 with long distance matching: no stronger rung shrinks the
+/// slices of an incompressible block, yet this one finds repeats far apart in it,
+/// such as the same files packed twice, as fast as the fastest rung passes over it.
+const INCOMPRESSIBLE_RUNG: usize = 2;
 /// Data that the strongest rung packs within this many seconds is packed with it:
 /// there is no time worth saving.
 const SMALL_DATA_SECONDS: f64 = 0.5;
@@ -157,7 +161,7 @@ impl Tuner {
 	pub fn advise(&mut self, raw_len: u64, compressibility: f64) -> Advice {
 		self.remaining -= raw_len as f64;
 		let (rung, trial) = if compressibility > INCOMPRESSIBLE {
-			(0, None)
+			(INCOMPRESSIBLE_RUNG, None)
 		} else if self.is_small {
 			(self.rungs.len() - 1, None)
 		} else {
@@ -620,8 +624,21 @@ mod tests {
 	}
 
 	#[test]
-	fn a_block_that_hardly_compresses_takes_the_fastest_rung() {
-		assert_eq!(first_rung(Preference::Maximum, 0.99), 0);
+	fn a_block_that_hardly_compresses_takes_the_fastest_rung_with_long_distance_matching() {
+		for preference in Preference::ALL {
+			let rung = first_rung(preference, 0.99);
+
+			let is_long = |rung: usize| {
+				matches!(
+					preference.rungs()[rung].setting,
+					CodecSetting::Zstd { long: true, .. }
+				)
+			};
+			assert!(
+				is_long(rung) && !(0..rung).any(is_long),
+				"{preference}: {rung}"
+			);
+		}
 	}
 
 	#[test]
