@@ -11,7 +11,8 @@ use crate::progress::BlockReport;
 use crate::regulator::PriceRegulator;
 
 /// A block whose slices the probe cannot shrink below this share of their size
-/// is packed with [`INCOMPRESSIBLE_RUNG`].
+/// is packed with [`INCOMPRESSIBLE_RUNG`], and teaches nothing: the codecs pass
+/// over such data far faster than over data that compresses.
 const INCOMPRESSIBLE: f64 = 0.95;
 /// Zstandard level 5 with long distance matching: no stronger rung shrinks the
 /// slices of an incompressible block, yet this one finds repeats far apart in it,
@@ -184,7 +185,7 @@ impl Tuner {
 		report: &BlockReport,
 	) {
 		self.regulator.observe(report);
-		if report.bytes < SHORTEST_LEARNED {
+		if report.bytes < SHORTEST_LEARNED || advice.compressibility > INCOMPRESSIBLE {
 			return;
 		}
 		let raw_len = report.bytes as f64;
@@ -639,6 +640,21 @@ mod tests {
 				"{preference}: {rung}"
 			);
 		}
+	}
+
+	#[test]
+	fn blocks_that_hardly_compress_teach_nothing_of_data_that_compresses() {
+		let mut tuner = tuner(Preference::Normal, ENDLESS);
+		let world = World {
+			compressibility: 0.99,
+			size_truth: |_| 1.0,
+			slowness: 0.25,
+		};
+		pack(&mut tuner, 64, &world);
+
+		let other = tuner.advise(BLOCK as u64, 0.45).rung;
+
+		assert_eq!(other, first_rung(Preference::Normal, 0.45));
 	}
 
 	#[test]
