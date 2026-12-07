@@ -368,3 +368,40 @@ fn a_content_reader_gives_nothing_past_the_end_of_a_file() {
 
 	assert_eq!(len, 0);
 }
+
+#[test]
+fn a_copy_of_a_file_names_the_file_as_its_original() {
+	let fixture = Fixture::new();
+	let contents = data(100 * KIBIBYTE, 1);
+	fixture.write(r"source\a.bin", &contents);
+	fixture.write(r"source\b.bin", &contents);
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(archive.original(1), Some(0));
+}
+
+#[test]
+fn a_file_with_contents_of_its_own_has_no_original() {
+	let fixture = Fixture::new();
+	fixture.write(r"source\a.bin", &data(100 * KIBIBYTE, 1));
+	fixture.write(r"source\b.bin", &data(100 * KIBIBYTE, 2));
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!([archive.original(0), archive.original(1)], [None, None]);
+}
+
+#[test]
+fn empty_files_have_no_original() {
+	let fixture = Fixture::new();
+	fixture.write(r"source\a.txt", b"");
+	fixture.write(r"source\b.txt", b"");
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(archive.original(1), None);
+}

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::ops::Range;
@@ -22,6 +23,9 @@ pub struct Archive {
 	len: u64,
 	/// Built on the first search.
 	folded_paths: OnceLock<FoldedPaths>,
+	/// For every file, the first file in path order with the same data; built on
+	/// the first question about it.
+	originals: OnceLock<Vec<u32>>,
 }
 
 /// One file of an archive.
@@ -70,6 +74,7 @@ impl Archive {
 			index,
 			len,
 			folded_paths: OnceLock::new(),
+			originals: OnceLock::new(),
 		})
 	}
 
@@ -114,6 +119,17 @@ impl Archive {
 			* u128::from(index.lengths[file as usize])
 			/ u128::from(index.block_raw[block as usize]);
 		PackedSize::Estimated(share as u64)
+	}
+
+	/// The file before this one in path order whose data this file shares, having
+	/// the same contents; `None` for a file whose data is its own.
+	///
+	/// # Panics
+	///
+	/// If `file` is not below [`Archive::file_count`].
+	pub fn original(&self, file: u32) -> Option<u32> {
+		let original = self.originals.get_or_init(|| originals(&self.index))[file as usize];
+		(original != file).then_some(original)
 	}
 
 	/// Figures about the whole archive.
@@ -233,6 +249,26 @@ impl Archive {
 		}
 		low
 	}
+}
+
+/// For every file, the first file with the same data: the same place in the same
+/// block, of the same length. Empty files hold no data to share.
+fn originals(index: &Index) -> Vec<u32> {
+	let mut first_at = HashMap::new();
+	(0..index.file_count())
+		.map(|file| {
+			let position = file as usize;
+			let place = (
+				index.file_block[position],
+				index.file_offset[position],
+				index.lengths[position],
+			);
+			match place {
+				(NO_BLOCK, _, _) | (_, _, 0) => file,
+				_ => *first_at.entry(place).or_insert(file),
+			}
+		})
+		.collect()
 }
 
 /// An archive path as stored: `\` separators, none trailing.
