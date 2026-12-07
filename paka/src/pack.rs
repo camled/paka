@@ -33,6 +33,8 @@ pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
 
 /// The index is small, so its level is fixed instead of following the data level.
 const INDEX_LEVEL: i32 = 3;
+/// The shortest window, as a power of two, that Zstandard accepts.
+const MIN_WINDOW_LOG: u32 = 10;
 const POISONED: &str = "a packing thread panicked while holding a lock";
 
 /// Sizes of the blocks an archive is made of, in bytes, each within [`BLOCK_SIZES`].
@@ -65,6 +67,9 @@ pub struct PackOptions {
 	pub threads: usize,
 	/// Sizes of the blocks of the archive.
 	pub blocks: BlockSizes,
+	/// Whether to find repeats across the whole block, not only within the window of
+	/// the level: slower, but large blocks then compress far better.
+	pub long_distance: bool,
 }
 
 impl Default for PackOptions {
@@ -73,6 +78,7 @@ impl Default for PackOptions {
 			level: DEFAULT_LEVEL,
 			threads: default_threads(),
 			blocks: BlockSizes::default(),
+			long_distance: false,
 		}
 	}
 }
@@ -205,6 +211,7 @@ impl Scan {
 			layout: &layout,
 			duplicates: &duplicates,
 			level: options.level,
+			long_distance: options.long_distance,
 			progress,
 			lanes: Lanes::new(&lane_starts, blocks),
 			has_failed: AtomicBool::new(false),
@@ -315,6 +322,27 @@ fn compressor(level: i32) -> Result<Compressor<'static>, Error> {
 	Ok(compressor)
 }
 
+/// A [`compressor`] whose window spans the whole of the longest block, and which
+/// finds repeats that lie far apart in it.
+fn long_distance_compressor(
+	level: i32,
+	longest_block: usize,
+) -> Result<Compressor<'static>, Error> {
+	let describe = |error| Error::io("Cannot start the compressor", error);
+	let window_log = longest_block
+		.next_power_of_two()
+		.trailing_zeros()
+		.max(MIN_WINDOW_LOG);
+	let mut compressor = compressor(level)?;
+	compressor
+		.set_parameter(CParameter::WindowLog(window_log))
+		.map_err(describe)?;
+	compressor
+		.set_parameter(CParameter::EnableLongDistanceMatching(true))
+		.map_err(describe)?;
+	Ok(compressor)
+}
+
 /// Appends to the archive file, strictly sequentially. Until [`ArchiveWriter::keep`]
 /// the system deletes the file as soon as the writer is gone.
 struct ArchiveWriter {
@@ -394,6 +422,7 @@ struct Packer<'a> {
 	layout: &'a Layout,
 	duplicates: &'a Duplicates,
 	level: i32,
+	long_distance: bool,
 	progress: &'a Progress,
 	lanes: Lanes,
 	has_failed: AtomicBool,
@@ -512,7 +541,10 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		let largest_block = block_lengths.copied().max().unwrap_or(0) as usize;
 		Ok(BlockPacker {
 			packer,
-			compressor: compressor(packer.level)?,
+			compressor: match packer.long_distance {
+				true => long_distance_compressor(packer.level, largest_block)?,
+				false => compressor(packer.level)?,
+			},
 			raw: vec![0; largest_block],
 			packed: vec![0; compress_bound(largest_block)],
 		})

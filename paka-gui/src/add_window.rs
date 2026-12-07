@@ -159,6 +159,7 @@ impl Form for AddForm {
 			level: self.level.value(Text::LevelNotNumber)?,
 			threads: self.threads.value(Text::ThreadsNotNumber)?,
 			blocks: BlockSizes::default(),
+			long_distance: false,
 		};
 		let archive = self.archive.path();
 		// Packing into an archive that exists adds to it, as in other archivers.

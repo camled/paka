@@ -45,6 +45,7 @@ fn pack(mut parser: Parser) -> Parsed {
 			Short('p') | Long("priority") => priority = parser.value()?.parse()?,
 			Short('s') | Long("small-block") => options.blocks.small = size(&mut parser)?,
 			Short('b') | Long("large-block") => options.blocks.large = size(&mut parser)?,
+			Long("long") => options.long_distance = true,
 			Value(value) => values.push(value),
 			option => return Err(option.unexpected()),
 		}

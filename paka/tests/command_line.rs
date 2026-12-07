@@ -178,6 +178,30 @@ fn block_sizes_given_on_the_command_line_are_used() {
 }
 
 #[test]
+fn long_distance_matching_given_on_the_command_line_is_used() {
+	let fixture = Fixture::new();
+	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
+	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
+
+	let packed = paka([
+		"pack".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("source").as_os_str(),
+		"--long".as_ref(),
+	]);
+	let extracted = paka([
+		"extract".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("extracted").as_os_str(),
+	]);
+
+	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
+	assert!(stderr(&packed).contains(", long distance"));
+	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
 fn a_block_size_that_is_not_a_size_gives_exit_code_two() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", b"x");

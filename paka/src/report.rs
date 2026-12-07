@@ -215,11 +215,16 @@ impl PackReport<'_> {
 			(
 				"Settings",
 				format!(
-					"level {}, {} threads, blocks {} and {}",
+					"level {}, {} threads, blocks {} and {}{}",
 					self.options.level,
 					self.options.threads,
 					bytes(u64::from(self.options.blocks.small)),
-					bytes(u64::from(self.options.blocks.large))
+					bytes(u64::from(self.options.blocks.large)),
+					if self.options.long_distance {
+						", long distance"
+					} else {
+						""
+					}
 				),
 			),
 			("Skipped", count(self.counters.skipped)),

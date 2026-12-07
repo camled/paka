@@ -54,6 +54,8 @@ Options of pack:
                            blocks make one file faster to extract, larger ones
                            compress better; default {}
   -b, --large-block SIZE   block size of the other files; default {}
+      --long               find repeats across the whole block, not only near each
+                           other: slower, but large blocks compress far better
   SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G;
   from {} to {}
 

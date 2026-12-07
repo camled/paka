@@ -333,6 +333,24 @@ fn a_stronger_level_makes_a_smaller_archive() {
 }
 
 #[test]
+fn long_distance_matching_finds_repeats_beyond_the_window_of_the_level() {
+	let fixture = Fixture::new();
+	let half = data(2 * MEBIBYTE, 1);
+	fixture.write("source\\twice.bin", &[&half[..], &half[..]].concat());
+	let with_long_distance = |long_distance| PackOptions {
+		level: 1,
+		long_distance,
+		..PackOptions::default()
+	};
+
+	let near = fixture.pack_with(&with_long_distance(false)).archive_bytes;
+	fs::remove_file(fixture.archive()).unwrap();
+	let far = fixture.pack_with(&with_long_distance(true)).archive_bytes;
+
+	assert!(far < near * 3 / 4, "{far} is not well below {near}");
+}
+
+#[test]
 fn one_thread_restores_the_same_data_as_many() {
 	let fixture = Fixture::new();
 	fixture.write("source\\small.txt", &data(50 * KIBIBYTE, 1));
