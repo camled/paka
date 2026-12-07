@@ -69,10 +69,8 @@ pub enum Text {
 	ExtractionTimeShares = 52,
 	ResultLabel = 53,
 	Done = 54,
-	/// `%1` is the files packed, `%2` all the files.
-	PackedPartially = 55,
-	/// `%1` is the files extracted, `%2` all the files.
-	ExtractedPartially = 56,
+	/// `%1` is the files and folders skipped.
+	DoneWithSkipped = 55,
 	/// `%1` is the size before, `%2` after, `%3` the compressed percent.
 	SizeChange = 57,
 	Close = 58,
@@ -91,6 +89,10 @@ pub enum Text {
 	StatusLine = 68,
 	LowPriority = 69,
 	NormalPriority = 70,
+	NameColumn = 71,
+	FolderColumn = 72,
+	SkippedColumn = 73,
+	ReasonColumn = 74,
 }
 
 impl Text {

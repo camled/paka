@@ -8,6 +8,7 @@ mod dialogs;
 mod extract_window;
 mod fields;
 mod figures;
+mod file_list;
 mod job;
 mod launch;
 mod layout;

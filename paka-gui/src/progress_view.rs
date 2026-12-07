@@ -1,5 +1,6 @@
-//! The progress bar and the statistics table of a task window, and the task
-//! they show.
+//! The progress bar, the figures and the file list of a task window, and the
+//! task they show. The figures take the height of their rows, the files the
+//! rest.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -8,9 +9,12 @@ use paka::{Failure, Outcome, Task};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use crate::controls::{Control, Fonts, Rectangle};
+use crate::controls::{Control, Fonts, Rectangle, Scale};
+use crate::file_list::FileList;
 use crate::job::Job;
+use crate::layout::SECTION_GAP;
 use crate::operation_report::{self, Ending, Totals};
+use crate::strings::Text;
 use crate::table::{Row, Table};
 use crate::taskbar::TaskbarProgress;
 
@@ -20,11 +24,17 @@ const REFRESH_INTERVAL_MILLISECONDS: u32 = 100;
 /// Width of the labels of the table at the design resolution.
 const LABEL_WIDTH: i32 = 110;
 
-/// The progress bar, the statistics and the task that runs while they show it.
+/// The progress bar, the figures, the files and the task that runs while they
+/// show it.
 pub struct ProgressView {
 	window: HWND,
 	bar: Control,
-	table: Table,
+	figures: Table,
+	files: FileList,
+	/// Where the figures and the files go, in pixels.
+	area: Cell<Rectangle>,
+	/// Between the figures and the files, in pixels.
+	gap: i32,
 	taskbar: TaskbarProgress,
 	job: RefCell<Option<Job>>,
 	totals: Cell<Totals>,
@@ -36,7 +46,10 @@ impl ProgressView {
 		ProgressView {
 			window,
 			bar: Control::progress_bar(window),
-			table: Table::new(window, LABEL_WIDTH),
+			figures: Table::new(window, LABEL_WIDTH),
+			files: FileList::new(window),
+			area: Cell::default(),
+			gap: Scale::of(window).pixels(SECTION_GAP),
 			taskbar: TaskbarProgress::new(window),
 			job: RefCell::default(),
 			totals: Cell::default(),
@@ -45,17 +58,22 @@ impl ProgressView {
 	}
 
 	pub fn set_fonts(&self, fonts: Fonts) {
-		self.table.set_font(fonts.text);
+		self.figures.set_font(fonts.text);
+		self.files.set_font(fonts.text);
 	}
 
-	pub fn place(&self, bar: Rectangle, table: Rectangle) {
+	/// Places the bar, and the figures with the files in `area`.
+	pub fn place(&self, bar: Rectangle, area: Rectangle) {
 		self.bar.place(bar);
-		self.table.place(table);
+		self.area.set(area);
+		self.arrange();
 	}
 
-	/// Shows rows in the table, such as what the window is about to do.
-	pub fn show(&self, rows: &[Row]) {
-		self.table.show(rows);
+	/// Shows the files and folders the window is about to work on, each with the
+	/// folder it is in.
+	pub fn show_plan(&self, rows: &[Row]) {
+		let titles = [Text::NameColumn.load(), Text::FolderColumn.load()];
+		self.files.show(titles, rows);
 	}
 
 	/// Runs the task; the window gets `WM_JOB_DONE` when it ends and should pass
@@ -94,7 +112,7 @@ impl ProgressView {
 		if let Some((fraction, rows)) = shown {
 			self.bar.set_progress(fraction);
 			self.taskbar.show(fraction);
-			self.table.show(&rows);
+			self.show_figures(&rows);
 		}
 	}
 
@@ -120,12 +138,45 @@ impl ProgressView {
 
 	/// Shows the summary of all the tasks that ran.
 	pub fn show_summary(&self, ending: &Ending) {
-		let rows = operation_report::summary(&self.totals.get(), ending, &self.failures.borrow());
-		self.table.show(&rows);
+		let failures = self.failures.borrow();
+		let figures = operation_report::summary(&self.totals.get(), ending, failures.len());
+		self.show_figures(&figures);
+		if !failures.is_empty() {
+			let titles = [Text::SkippedColumn.load(), Text::ReasonColumn.load()];
+			self.files
+				.show(titles, &operation_report::skipped(&failures));
+		}
 		self.bar.set_progress(match ending {
 			Ending::Whole => 1.0,
 			_ => 0.0,
 		});
 		self.taskbar.clear();
+	}
+
+	/// Shows the figures; the files make room when their number of rows changes.
+	fn show_figures(&self, rows: &[Row]) {
+		let is_resized = rows.len() != self.figures.row_count();
+		self.figures.show(rows);
+		if is_resized {
+			self.arrange();
+		}
+	}
+
+	fn arrange(&self) {
+		let area = self.area.get();
+		let figures_height = self.figures.fitting_height();
+		self.figures.place(Rectangle {
+			height: figures_height,
+			..area
+		});
+		let files_top = match figures_height {
+			0 => area.y,
+			height => area.y + height + self.gap,
+		};
+		self.files.place(Rectangle {
+			y: files_top,
+			height: area.y + area.height - files_top,
+			..area
+		});
 	}
 }

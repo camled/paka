@@ -1,5 +1,6 @@
-//! What the task windows say about an operation: live statistics while it runs
-//! and a summary once it ends, in the language of the user interface.
+//! What the task windows say about an operation: live statistics while it runs,
+//! a summary once it ends and what it skipped, in the language of the user
+//! interface.
 
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use crate::table::Row;
 pub enum Ending {
 	/// Every file was processed.
 	Whole,
-	/// Some files were skipped.
+	/// Some files or folders were skipped.
 	Partial,
 	Cancelled,
 	/// It stopped with this error.
@@ -24,8 +25,6 @@ pub enum Ending {
 /// The figures of the finished operations of a window, added up.
 #[derive(Clone, Copy, Default)]
 pub struct Totals {
-	files_done: u64,
-	files_total: u64,
 	/// Bytes of file data processed.
 	bytes: u64,
 	/// Compressed bytes: written to the archives or read from them.
@@ -39,8 +38,6 @@ pub struct Totals {
 impl Totals {
 	/// Adds the counters of an operation that took `time`.
 	pub fn add(&mut self, counters: &Counters, time: Duration) {
-		self.files_done += counters.files_done;
-		self.files_total += counters.files_total;
 		self.bytes += counters.bytes_done;
 		self.packed += counters.packed_bytes;
 		self.extracted += counters.extracted_bytes;
@@ -106,8 +103,8 @@ pub fn live(snapshot: &Snapshot, current_path: &str) -> Vec<Row> {
 	]
 }
 
-/// The summary of the finished operations, then the files they skipped.
-pub fn summary(totals: &Totals, ending: &Ending, failures: &[Failure]) -> Vec<Row> {
+/// The summary of the finished operations, which skipped `skipped` files and folders.
+pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> [Row; 4] {
 	let format = NumberFormat::user();
 	let (source, target) = match totals.is_extraction {
 		true => (totals.packed, totals.unpacked()),
@@ -117,8 +114,8 @@ pub fn summary(totals: &Totals, ending: &Ending, failures: &[Failure]) -> Vec<Ro
 		0.0 => 0.0,
 		seconds => totals.bytes as f64 / seconds,
 	};
-	let rows = [
-		(Text::ResultLabel.load(), result(totals, ending)),
+	[
+		(Text::ResultLabel.load(), result(ending, skipped)),
 		(
 			Text::SizeColumn.load(),
 			Text::SizeChange.format(&[
@@ -129,25 +126,22 @@ pub fn summary(totals: &Totals, ending: &Ending, failures: &[Failure]) -> Vec<Ro
 		),
 		(Text::TimeLabel.load(), clock(totals.time)),
 		(Text::SpeedLabel.load(), format.speed(average_speed)),
-	];
-	let skipped = failures
-		.iter()
-		.map(|failure| (failure.path.clone(), failure.reason.clone()));
-	rows.into_iter().chain(skipped).collect()
+	]
 }
 
-fn result(totals: &Totals, ending: &Ending) -> String {
-	let format = NumberFormat::user();
-	let partially = match totals.is_extraction {
-		true => Text::ExtractedPartially,
-		false => Text::PackedPartially,
-	};
+/// The files and folders skipped, each with the reason.
+pub fn skipped(failures: &[Failure]) -> Vec<Row> {
+	let row = |failure: &Failure| (failure.path.clone(), failure.reason.clone());
+	failures.iter().map(row).collect()
+}
+
+fn result(ending: &Ending, skipped: usize) -> String {
 	match ending {
 		Ending::Whole => Text::Done.load(),
-		Ending::Partial => partially.format(&[
-			&format.count(totals.files_done),
-			&format.count(totals.files_total),
-		]),
+		Ending::Partial => {
+			let skipped = NumberFormat::user().count(skipped as u64);
+			Text::DoneWithSkipped.format(&[&skipped])
+		}
 		Ending::Cancelled => Text::Cancelled.load(),
 		Ending::Failed(error) => error.clone(),
 	}

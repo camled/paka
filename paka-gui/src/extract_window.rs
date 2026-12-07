@@ -13,7 +13,6 @@ use windows::core::w;
 use crate::controls::Fonts;
 use crate::dialogs::{self, Handled};
 use crate::fields::{NumberField, PathField};
-use crate::figures::NumberFormat;
 use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
 use crate::naming;
 use crate::strings::Text;
@@ -24,7 +23,7 @@ use crate::top_window::Blueprint;
 const ID_BROWSE: u16 = 100;
 // Size at the design resolution.
 const WIDTH: i32 = 520;
-const HEIGHT: i32 = 400;
+const HEIGHT: i32 = 500;
 
 /// Where each archive goes, given the destination in the window.
 type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
@@ -139,10 +138,7 @@ struct ArchivePart {
 
 impl Extraction for ArchivePart {
 	fn plan(&self) -> Vec<Row> {
-		let files = NumberFormat::user().count(self.selection.file_count());
-		let mut rows = path_rows(std::slice::from_ref(&self.path));
-		rows.push((Text::FilesLabel.load(), files));
-		rows
+		path_rows(std::slice::from_ref(&self.path))
 	}
 
 	fn tasks(&self, destination: &Path, threads: usize) -> Tasks {

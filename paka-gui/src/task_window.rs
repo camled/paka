@@ -139,7 +139,7 @@ impl<F: Form> TaskWindow<F> {
 		task_window.cancel.set_font(fonts.text);
 		task_window.priority.set_font(fonts.text);
 		task_window.progress.set_fonts(fonts);
-		task_window.progress.show(&task_window.form.plan());
+		task_window.progress.show_plan(&task_window.form.plan());
 		task_window
 	}
 
@@ -154,7 +154,7 @@ impl<F: Form> TaskWindow<F> {
 			(id, CBN_SELCHANGE) if id == i32::from(ID_PRIORITY) => self.apply_priority(),
 			_ => {
 				self.form.run_command(id, notification)?;
-				self.progress.show(&self.form.plan());
+				self.progress.show_plan(&self.form.plan());
 				Ok(())
 			}
 		}

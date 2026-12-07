@@ -36,7 +36,7 @@ const SELECTION_FIELD: usize = usize::MAX;
 pub const PROGRESS_RANGE: isize = 1000;
 
 /// A rectangle in pixels, relative to the parent window.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Rectangle {
 	pub x: i32,
 	pub y: i32,
@@ -278,6 +278,11 @@ impl Control {
 	pub fn virtual_list(parent: HWND, id: u16, columns: &[Column]) -> Self {
 		let style = LVS_OWNERDATA | LVS_SHOWSELALWAYS;
 		Self::list_view(parent, id, style, columns)
+	}
+
+	/// A list view of rows given in advance, under column titles.
+	pub fn titled_table(parent: HWND, columns: &[Column]) -> Self {
+		Self::list_view(parent, ID_NONE, LVS_SINGLESEL, columns)
 	}
 
 	/// A list view of rows given in advance, without column titles.

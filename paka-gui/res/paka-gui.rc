@@ -61,8 +61,7 @@ BEGIN
 	52, "reading %1 · decompressing %2 · writing %3"
 	53, "Result"
 	54, "Done"
-	55, "Packed %1 of %2 files"
-	56, "Extracted %1 of %2 files"
+	55, "Done, %1 skipped"
 	57, "%1 → %2 (%3)"
 	58, "Close"
 	59, "Packed"
@@ -77,6 +76,10 @@ BEGIN
 	68, "%1 of %2 files · %3 · packed %4 (%5)"
 	69, "Low priority"
 	70, "Normal priority"
+	71, "Name"
+	72, "Folder"
+	73, "Skipped"
+	74, "Reason"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -132,8 +135,7 @@ BEGIN
 	52, "odczyt %1 · dekompresja %2 · zapis %3"
 	53, "Wynik"
 	54, "Gotowe"
-	55, "Spakowano %1 z %2 plików"
-	56, "Wypakowano %1 z %2 plików"
+	55, "Gotowe, pominięte: %1"
 	57, "%1 → %2 (%3)"
 	58, "Zamknij"
 	59, "Spakowany"
@@ -148,4 +150,8 @@ BEGIN
 	68, "%1 z %2 plików · %3 · spakowane %4 (%5)"
 	69, "Niski priorytet"
 	70, "Normalny priorytet"
+	71, "Nazwa"
+	72, "Folder"
+	73, "Pominięte"
+	74, "Powód"
 END
