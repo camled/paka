@@ -8,13 +8,11 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use zstd::bulk::Decompressor;
-
 use crate::archive::{Archive, Selection};
+use crate::block::BlockLoader;
 use crate::error::{Error, Failure};
 use crate::format::{Index, NO_BLOCK};
 use crate::lanes::{Lanes, even_starts};
-use crate::positional::read_exact_at;
 use crate::progress::{BlockReport, Progress, Stage};
 use crate::win32;
 
@@ -371,23 +369,10 @@ impl LastDirectory {
 /// The first `len` bytes of a buffer, which grows to hold them. The buffers follow
 /// the blocks that a thread meets, so extracting a small file takes little memory
 /// whatever else the archive holds.
-fn sized(buffer: &mut Vec<u8>, len: u32) -> Result<&mut [u8], Error> {
-	let len = len as usize;
-	if let Some(missing) = len.checked_sub(buffer.len()) {
-		let out_of_memory =
-			|_| Error::io("Cannot extract a block", io::ErrorKind::OutOfMemory.into());
-		buffer.try_reserve_exact(missing).map_err(out_of_memory)?;
-		buffer.resize(len, 0);
-	}
-	Ok(&mut buffer[..len])
-}
-
 /// One extracting thread: its decompressor and buffers live for the whole run.
 struct BlockExtractor<'a> {
 	extractor: &'a Extractor<'a>,
-	decompressor: Decompressor<'static>,
-	packed: Vec<u8>,
-	raw: Vec<u8>,
+	loader: BlockLoader,
 	directory: LastDirectory,
 }
 
@@ -395,10 +380,7 @@ impl<'a> BlockExtractor<'a> {
 	fn new(extractor: &'a Extractor<'a>) -> Result<Self, Error> {
 		Ok(BlockExtractor {
 			extractor,
-			decompressor: Decompressor::new()
-				.map_err(|error| Error::io("Cannot start the decompressor", error))?,
-			packed: Vec::new(),
-			raw: Vec::new(),
+			loader: BlockLoader::new()?,
 			directory: LastDirectory::default(),
 		})
 	}
@@ -412,30 +394,17 @@ impl<'a> BlockExtractor<'a> {
 		}
 	}
 
-	/// Reads a block from the archive and decompresses it into the raw buffer.
-	/// The returned report covers the reading and the decompression.
+	/// Reads a block from the archive and decompresses it into the loader. The
+	/// returned report covers the reading and the decompression.
 	fn load(&mut self, block: u32) -> Result<BlockReport, Error> {
 		let archive = self.extractor.archive;
-		let packed = sized(&mut self.packed, archive.index.block_packed[block as usize])?;
-		let raw = sized(&mut self.raw, archive.index.block_raw[block as usize])?;
-		let read_started = Instant::now();
-		read_exact_at(
-			&archive.file,
-			archive.index.block_position[block as usize],
-			packed,
-		)
-		.map_err(|error| Error::io("Cannot read the archive", error))?;
-		let decompress_started = Instant::now();
-		let decompressed = self.decompressor.decompress_to_buffer(packed, raw);
-		if decompressed.ok() != Some(raw.len()) {
-			return Err(Error::Corrupt(format!("block {block} is damaged")));
-		}
+		let times = self.loader.load(archive, block)?;
 		Ok(BlockReport {
 			files: 0,
 			bytes: 0,
-			packed_bytes: packed.len() as u64,
-			read_time: decompress_started - read_started,
-			codec_time: decompress_started.elapsed(),
+			packed_bytes: u64::from(archive.index.block_packed[block as usize]),
+			read_time: times.read,
+			codec_time: times.decompression,
 			write_time: Duration::ZERO,
 		})
 	}
@@ -450,7 +419,7 @@ impl<'a> BlockExtractor<'a> {
 			extractor.progress.file_started(file);
 			let start = index.file_offset[file as usize] as usize;
 			let size = index.lengths[file as usize];
-			let data = &self.raw[start..start + size as usize];
+			let data = &self.loader.raw()[start..start + size as usize];
 			match extractor.write_file(&mut self.directory, file, data) {
 				Ok(()) => {
 					report.files += 1;
@@ -473,7 +442,7 @@ impl<'a> BlockExtractor<'a> {
 		let files = &extractor.plan.files[sink.files.clone()];
 		let block = index.file_block[files[0] as usize] + chunk;
 		let mut report = self.load(block)?;
-		let data = &self.raw[..index.block_raw[block as usize] as usize];
+		let data = self.loader.raw();
 		extractor.progress.file_started(files[0]);
 		let write_started = Instant::now();
 		let Some(mut state) = extractor.wait_for_turn(sink, chunk) else {

@@ -8,6 +8,7 @@
 //! A front end runs whole operations as a [`Task`] and shows them with [`report`].
 
 mod archive;
+mod block;
 mod duplicates;
 mod error;
 mod extract;
