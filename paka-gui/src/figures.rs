@@ -8,6 +8,8 @@ use windows::core::PCWSTR;
 
 const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
 const UNIT_STEP: f64 = 1024.0;
+/// Sizes in units above bytes show tenths.
+const TENTHS: f64 = 10.0;
 const DIGITS_PER_GROUP: usize = 3;
 const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 3600;
@@ -50,7 +52,7 @@ impl NumberFormat {
 	pub fn bytes(&self, size: u64) -> String {
 		let mut value = size as f64;
 		let mut unit = 0;
-		while value >= UNIT_STEP && unit < UNITS.len() - 1 {
+		while rounded_to_tenths(value) >= UNIT_STEP && unit < UNITS.len() - 1 {
 			value /= UNIT_STEP;
 			unit += 1;
 		}
@@ -76,6 +78,11 @@ impl NumberFormat {
 	fn decimal_number(&self, value: f64) -> String {
 		format!("{value:.1}").replace('.', &self.decimal)
 	}
+}
+
+/// The value as [`NumberFormat::bytes`] shows it.
+fn rounded_to_tenths(value: f64) -> f64 {
+	(value * TENTHS).round() / TENTHS
 }
 
 /// A duration as a clock shows it, such as `4:05` or `1:04:05`.
@@ -120,6 +127,11 @@ mod tests {
 	#[test]
 	fn a_size_takes_the_largest_unit_below_it_and_the_decimal_separator() {
 		assert_eq!(polish().bytes(1536 * 1024), "1,5 MB");
+	}
+
+	#[test]
+	fn a_size_that_rounds_up_to_the_next_unit_takes_that_unit() {
+		assert_eq!(polish().bytes(1024 * 1024 - 1), "1,0 MB");
 	}
 
 	#[test]
