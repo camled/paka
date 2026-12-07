@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use common::{Fixture, KIBIBYTE, MEBIBYTE, data};
-use paka::{BlockSizes, PackOptions};
+use paka::PackOptions;
 
 /// Files up to this size share blocks; larger ones get blocks of their own.
 const SHARED_LIMIT: usize = 4 * MEBIBYTE;
@@ -108,17 +108,13 @@ fn files_of_one_and_of_several_chunks_are_restored_byte_for_byte() {
 }
 
 #[test]
-fn files_around_block_sizes_other_than_the_default_are_restored_byte_for_byte() {
+fn files_around_a_block_size_other_than_the_default_are_restored_byte_for_byte() {
 	let fixture = Fixture::new();
-	let blocks = BlockSizes {
-		small: 8 * KIBIBYTE as u32,
-		large: 32 * KIBIBYTE as u32,
-	};
 	for (number, len) in [
 		1,
-		8 * KIBIBYTE - 1,
-		8 * KIBIBYTE,
+		32 * KIBIBYTE - 1,
 		32 * KIBIBYTE,
+		32 * KIBIBYTE + 1,
 		100 * KIBIBYTE + 1,
 	]
 	.into_iter()
@@ -127,15 +123,15 @@ fn files_around_block_sizes_other_than_the_default_are_restored_byte_for_byte() 
 		fixture.write(&format!("source\\{number}.bin"), &data(len, number as u64));
 	}
 	let options = PackOptions {
-		blocks,
+		block_size: 32 * KIBIBYTE as u32,
 		..PackOptions::default()
 	};
 
 	let summary = fixture.pack_with(&options);
 	fixture.extract_all();
 
-	// One shared block of the two short files, then 1 + 1 + 4 blocks of the others.
-	assert_eq!(summary.blocks, 7);
+	// One shared block of the two short files, then 1 + 2 + 4 blocks of the others.
+	assert_eq!(summary.blocks, 8);
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }
 

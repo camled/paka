@@ -28,7 +28,7 @@ use crate::{default_threads, duplicates, layout, report, win32};
 pub const LEVELS: RangeInclusive<i32> = -7..=22;
 /// Compression level used unless another is requested.
 pub const DEFAULT_LEVEL: i32 = 5;
-/// Block sizes accepted by [`BlockSizes`], in bytes.
+/// Block sizes accepted by [`PackOptions::block_size`], in bytes.
 pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
 
 /// The index is small, so its level is fixed instead of following the data level.
@@ -37,23 +37,24 @@ const INDEX_LEVEL: i32 = 3;
 const MIN_WINDOW_LOG: u32 = 10;
 const POISONED: &str = "a packing thread panicked while holding a lock";
 
-/// Sizes of the blocks an archive is made of, in bytes, each within [`BLOCK_SIZES`].
-/// Larger blocks compress better; smaller ones make a single file cheaper to extract
-/// and spread the work over more threads.
+/// Block size used unless another is requested, in bytes.
+const DEFAULT_BLOCK_SIZE: u32 = 4 << 20;
+
+/// Sizes of the blocks an archive is made of, in bytes. Archives packed so far have
+/// both equal, but the format keeps them apart.
 #[derive(Clone, Copy, Debug)]
-pub struct BlockSizes {
-	/// Files shorter than this share blocks, and a shared block never exceeds it,
-	/// which bounds the cost of extracting a single small file.
+pub(crate) struct BlockSizes {
+	/// Files shorter than this share blocks, and a shared block never exceeds it.
 	pub small: u32,
 	/// Block length of the files that have blocks of their own.
 	pub large: u32,
 }
 
-impl Default for BlockSizes {
-	fn default() -> Self {
+impl BlockSizes {
+	fn equal(size: u32) -> Self {
 		BlockSizes {
-			small: 4 << 20,
-			large: 4 << 20,
+			small: size,
+			large: size,
 		}
 	}
 }
@@ -65,8 +66,11 @@ pub struct PackOptions {
 	pub level: i32,
 	/// Number of worker threads, at least one.
 	pub threads: usize,
-	/// Sizes of the blocks of the archive.
-	pub blocks: BlockSizes,
+	/// Size of the blocks of the archive in bytes, within [`BLOCK_SIZES`]: files
+	/// shorter than it share blocks of up to this size, longer ones are cut into
+	/// blocks of it. Larger blocks compress better; smaller ones make a single file
+	/// cheaper to extract and spread the work over more threads.
+	pub block_size: u32,
 	/// Whether to find repeats across the whole block, not only within the window of
 	/// the level: slower, but large blocks then compress far better.
 	pub long_distance: bool,
@@ -77,7 +81,7 @@ impl Default for PackOptions {
 		PackOptions {
 			level: DEFAULT_LEVEL,
 			threads: default_threads(),
-			blocks: BlockSizes::default(),
+			block_size: DEFAULT_BLOCK_SIZE,
 			long_distance: false,
 		}
 	}
@@ -95,10 +99,7 @@ impl PackOptions {
 		if self.threads == 0 {
 			return Err(Error::Invalid("At least one thread is needed".into()));
 		}
-		if [self.blocks.small, self.blocks.large]
-			.iter()
-			.any(|size| !BLOCK_SIZES.contains(size))
-		{
+		if !BLOCK_SIZES.contains(&self.block_size) {
 			return Err(Error::Invalid(format!(
 				"A block size must be between {} and {}",
 				report::bytes(u64::from(*BLOCK_SIZES.start())),
@@ -140,7 +141,8 @@ impl Scan {
 		options.validate()?;
 		let mut writer = ArchiveWriter::create(archive)?;
 		writer.append(&HEADER)?;
-		let written = self.write_blocks(&mut writer, options, progress)?;
+		let blocks = BlockSizes::equal(options.block_size);
+		let written = self.write_blocks(&mut writer, options, blocks, progress)?;
 		let index_started = Instant::now();
 		write_index(&mut writer, &written.index)?;
 		writer.keep()?;
@@ -162,13 +164,9 @@ impl Scan {
 	) -> Result<PackSummary, Error> {
 		options.validate()?;
 		let existing = Archive::open(archive)?.index;
-		let options = PackOptions {
-			blocks: block_sizes_of(&existing),
-			..*options
-		};
 		let mut writer = ArchiveWriter::extend(archive)?;
 		let original_len = writer.position;
-		let added = self.extend_archive(&mut writer, &existing, &options, progress);
+		let added = self.extend_archive(&mut writer, &existing, options, progress);
 		if added.is_err() {
 			writer.truncate(original_len)?;
 		}
@@ -182,25 +180,26 @@ impl Scan {
 		options: &PackOptions,
 		progress: &Progress,
 	) -> Result<PackSummary, Error> {
-		let written = self.write_blocks(writer, options, progress)?;
+		let written = self.write_blocks(writer, options, block_sizes_of(existing), progress)?;
 		let index_started = Instant::now();
 		write_index(writer, &existing.with_added(&written.index)?)?;
 		Ok(written.summary(writer.position, index_started.elapsed()))
 	}
 
-	/// Writes the blocks of the scanned files where the writer stands and describes
-	/// them.
+	/// Writes the blocks of the scanned files, of the given sizes, where the writer
+	/// stands and describes them.
 	fn write_blocks(
 		&self,
 		writer: &mut ArchiveWriter,
 		options: &PackOptions,
+		blocks: BlockSizes,
 		progress: &Progress,
 	) -> Result<Written, Error> {
 		progress.set_threads(options.threads);
 		progress.enter(Stage::Comparing);
 		let duplicates = duplicates::find(self, options.threads, progress);
 		let originals = duplicates.originals();
-		let layout = layout::plan(self, options.blocks, originals)?;
+		let layout = layout::plan(self, blocks, originals)?;
 		progress.enter(Stage::Packing);
 		progress.block_done(&duplicates_report(&layout.index, originals));
 		let blocks = layout.index.block_count() as usize;

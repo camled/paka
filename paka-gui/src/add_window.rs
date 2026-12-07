@@ -7,7 +7,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{BlockSizes, DEFAULT_LEVEL, PackOptions, PackTask, Task, default_threads};
+use paka::{DEFAULT_LEVEL, PackOptions, PackTask, Task, default_threads};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::BN_CLICKED;
 use windows::core::w;
@@ -158,8 +158,7 @@ impl Form for AddForm {
 		let options = PackOptions {
 			level: self.level.value(Text::LevelNotNumber)?,
 			threads: self.threads.value(Text::ThreadsNotNumber)?,
-			blocks: BlockSizes::default(),
-			long_distance: false,
+			..PackOptions::default()
 		};
 		let archive = self.archive.path();
 		// Packing into an archive that exists adds to it, as in other archivers.

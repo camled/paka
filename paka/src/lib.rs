@@ -34,7 +34,7 @@ pub use archive::{Archive, Entry, PackedSize, Selection};
 pub use contents::ContentReader;
 pub use error::{Error, Failure};
 pub use extract::ExtractOptions;
-pub use pack::{BLOCK_SIZES, BlockSizes, DEFAULT_LEVEL, LEVELS, PackOptions, PackSummary};
+pub use pack::{BLOCK_SIZES, DEFAULT_LEVEL, LEVELS, PackOptions, PackSummary};
 pub use priority::Priority;
 pub use progress::{Counters, Progress, Stage};
 pub use scan::{Scan, SourceFile, scan};

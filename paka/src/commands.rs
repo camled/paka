@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use paka::report;
 use paka::{
-	Archive, BLOCK_SIZES, BlockSizes, DEFAULT_LEVEL, Error, ExtractOptions, ExtractTask, LEVELS,
+	Archive, BLOCK_SIZES, DEFAULT_LEVEL, Error, ExtractOptions, ExtractTask, LEVELS, PackOptions,
 	PackTask, Priority, Selection, Task,
 };
 
@@ -30,7 +30,6 @@ pub trait Command {
 
 /// Describes the command line.
 pub fn usage() -> String {
-	let blocks = BlockSizes::default();
 	format!(
 		"\
 Paka — a file and directory archiver built for speed
@@ -50,10 +49,10 @@ Options:
 Options of pack:
   -l, --level N            compression level from {} (fastest) to {} (strongest);
                            default {DEFAULT_LEVEL}
-  -s, --small-block SIZE   files shorter than SIZE share blocks of up to SIZE; smaller
-                           blocks make one file faster to extract, larger ones
-                           compress better; default {}
-  -b, --large-block SIZE   block size of the other files; default {}
+  -b, --block SIZE         files shorter than SIZE share blocks of up to SIZE, longer
+                           ones are cut into blocks of SIZE; smaller blocks make one
+                           file faster to extract, larger ones compress better;
+                           default {}
       --long               find repeats across the whole block, not only near each
                            other: slower, but large blocks compress far better
   SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G;
@@ -62,8 +61,7 @@ Options of pack:
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed",
 		LEVELS.start(),
 		LEVELS.end(),
-		report::bytes(u64::from(blocks.small)),
-		report::bytes(u64::from(blocks.large)),
+		report::bytes(u64::from(PackOptions::default().block_size)),
 		report::bytes(u64::from(*BLOCK_SIZES.start())),
 		report::bytes(u64::from(*BLOCK_SIZES.end())),
 	)

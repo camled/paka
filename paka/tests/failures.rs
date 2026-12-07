@@ -7,7 +7,7 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::time::{Duration, SystemTime};
 
 use common::{Fixture, KIBIBYTE, MEBIBYTE, data, failed_paths};
-use paka::{Archive, BlockSizes, Error, PackOptions, PackedSize, Progress, default_threads};
+use paka::{Archive, Error, PackOptions, PackedSize, Progress, default_threads};
 
 const SHARE_WITH_NO_ONE: u32 = 0;
 /// A position inside the first block: just past the archive header.
@@ -395,26 +395,16 @@ fn a_block_size_outside_the_range_is_rejected() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", b"x");
 	let sizes = paka::BLOCK_SIZES;
-	let outside = [
-		BlockSizes {
-			small: sizes.start() - 1,
-			..BlockSizes::default()
-		},
-		BlockSizes {
-			large: sizes.end() + 1,
-			..BlockSizes::default()
-		},
-	];
 
-	for blocks in outside {
+	for block_size in [sizes.start() - 1, sizes.end() + 1] {
 		let options = PackOptions {
-			blocks,
+			block_size,
 			..PackOptions::default()
 		};
 
 		let packed = fixture.pack_sources(&["source"], &options);
 
-		assert!(matches!(packed, Err(Error::Invalid(_))), "{blocks:?}");
+		assert!(matches!(packed, Err(Error::Invalid(_))), "{block_size}");
 	}
 }
 

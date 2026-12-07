@@ -151,7 +151,7 @@ fn level_and_threads_given_on_the_command_line_are_used() {
 }
 
 #[test]
-fn block_sizes_given_on_the_command_line_are_used() {
+fn a_block_size_given_on_the_command_line_is_used_for_all_files() {
 	let fixture = Fixture::new();
 	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
 	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
@@ -160,10 +160,8 @@ fn block_sizes_given_on_the_command_line_are_used() {
 		"pack".as_ref(),
 		fixture.archive().as_os_str(),
 		fixture.path("source").as_os_str(),
-		"--small-block".as_ref(),
-		"64K".as_ref(),
-		"-b".as_ref(),
-		"262144".as_ref(),
+		"--block".as_ref(),
+		"256K".as_ref(),
 	]);
 	let extracted = paka([
 		"extract".as_ref(),
@@ -172,7 +170,7 @@ fn block_sizes_given_on_the_command_line_are_used() {
 	]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
-	assert!(stderr(&packed).contains("blocks 64.0 KB and 256.0 KB"));
+	assert!(stderr(&packed).contains("block size 256.0 KB"));
 	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }
@@ -210,7 +208,7 @@ fn a_block_size_that_is_not_a_size_gives_exit_code_two() {
 		"pack".as_ref(),
 		fixture.archive().as_os_str(),
 		fixture.path("source").as_os_str(),
-		"--large-block".as_ref(),
+		"-b".as_ref(),
 		"4X".as_ref(),
 	]);
 
