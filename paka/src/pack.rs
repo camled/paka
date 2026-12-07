@@ -132,23 +132,27 @@ impl Scan {
 	) -> Result<PackSummary, Error> {
 		options.validate()?;
 		let mut writer = ArchiveWriter::create(archive)?;
-		let summary = self.write_archive(&mut writer, options, progress)?;
+		writer.append(&HEADER)?;
+		let written = self.write_blocks(&mut writer, options, progress)?;
+		let index_started = Instant::now();
+		write_index(&mut writer, &written.index)?;
 		writer.keep()?;
-		Ok(summary)
+		Ok(written.summary(writer.position, index_started.elapsed()))
 	}
 
-	fn write_archive(
+	/// Writes the blocks of the scanned files where the writer stands and describes
+	/// them.
+	fn write_blocks(
 		&self,
 		writer: &mut ArchiveWriter,
 		options: &PackOptions,
 		progress: &Progress,
-	) -> Result<PackSummary, Error> {
+	) -> Result<Written, Error> {
 		progress.set_threads(options.threads);
 		progress.enter(Stage::Comparing);
 		let duplicates = duplicates::find(self, options.threads, progress);
 		let originals = duplicates.originals();
 		let layout = layout::plan(self, options.blocks, originals)?;
-		writer.append(&HEADER)?;
 		progress.enter(Stage::Packing);
 		progress.block_done(&duplicates_report(&layout.index, originals));
 		let blocks = layout.index.block_count() as usize;
@@ -171,17 +175,29 @@ impl Scan {
 		index.block_position = packed.block_position;
 		index.block_packed = packed.block_packed;
 		progress.enter(Stage::Indexing);
-		let index_started = Instant::now();
 		let failures = leave_out(&mut index, &packed.skipped);
-		write_index(writer, &index)?;
-		Ok(PackSummary {
-			files: u64::from(index.file_count()) - failures.len() as u64,
-			source_bytes: stored_bytes(&index),
-			archive_bytes: writer.position,
-			blocks: index.block_count(),
-			index_time: index_started.elapsed(),
-			failures,
-		})
+		Ok(Written { index, failures })
+	}
+}
+
+/// The scanned files once their blocks are written.
+struct Written {
+	/// The files and the blocks written for them, as if they were all of an archive.
+	index: Index,
+	/// Files that could not be read and were left out.
+	failures: Vec<Failure>,
+}
+
+impl Written {
+	fn summary(self, archive_bytes: u64, index_time: Duration) -> PackSummary {
+		PackSummary {
+			files: u64::from(self.index.file_count()) - self.failures.len() as u64,
+			source_bytes: stored_bytes(&self.index),
+			archive_bytes,
+			blocks: self.index.block_count(),
+			index_time,
+			failures: self.failures,
+		}
 	}
 }
 
