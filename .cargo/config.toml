@@ -3,3 +3,8 @@
 # do not run on processors without these instructions.
 [env]
 CFLAGS_x86_64_pc_windows_msvc = "/arch:AVX2"
+
+# The C runtime is linked into the programs: Windows does not ship VCRUNTIME140.dll,
+# and without it neither the programs start nor the menu library registers.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
