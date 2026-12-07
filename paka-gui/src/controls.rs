@@ -21,12 +21,13 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
 	BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
-	CB_GETCURSEL, CB_GETITEMHEIGHT, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST,
-	CW_USEDEFAULT, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA, GetClientRect,
-	GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow,
-	NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW, SetWindowLongPtrW,
-	SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD,
-	WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+	CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
+	CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE,
+	GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+	GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE,
+	SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
+	WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP,
+	WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -464,14 +465,36 @@ impl Control {
 
 	/// Width of the text of the control in its font, in pixels.
 	pub fn text_width(self) -> i32 {
-		let text = self.wide_text();
+		self.width_of(&self.wide_text())
+	}
+
+	/// Width of the widest choice of a drop-down list in its font, in pixels.
+	pub fn widest_choice_width(self) -> i32 {
+		let count = self.send(CB_GETCOUNT, 0, 0).max(0) as usize;
+		(0..count)
+			.map(|position| self.width_of(&self.choice_text(position)))
+			.max()
+			.unwrap_or(0)
+	}
+
+	fn choice_text(self, position: usize) -> Vec<u16> {
+		let len = self.send(CB_GETLBTEXTLEN, position, 0).max(0) as usize;
+		let mut buffer = vec![0; len + 1];
+		// The list copies the text with its NUL into the buffer, which has room for both.
+		let copied = self.send(CB_GETLBTEXT, position, buffer.as_mut_ptr() as isize);
+		buffer.truncate(copied.max(0) as usize);
+		buffer
+	}
+
+	/// Width of `text` in the font of the control, in pixels.
+	fn width_of(self, text: &[u16]) -> i32 {
 		let mut size = SIZE::default();
 		// SAFETY: the device context is the control's own, released before the
 		// function returns; the font is the control's and outlives the call.
 		unsafe {
 			let hdc = GetDC(Some(self.0));
 			let previous_font = SelectObject(hdc, self.font());
-			let _measured = GetTextExtentPoint32W(hdc, &text, &mut size);
+			let _measured = GetTextExtentPoint32W(hdc, text, &mut size);
 			SelectObject(hdc, previous_font);
 			ReleaseDC(Some(self.0), hdc);
 		}

@@ -9,8 +9,9 @@ single file do not touch the rest of the archive.
 
 ## Features
 
-- **Fast packing and extracting** on every core, with zstd levels from -7 to 22. The window offers presets:
-  Fast, Normal, Strong and Maximum.
+- **Fast packing and extracting** on every core. The presets Fast, Normal, Strong and Maximum choose zstd or
+  LZMA2 and their setting for each block from its data and from how fast the disk reads it; the Custom preset
+  packs every block with one codec, level and block size the user picks.
 - **Duplicates stored once**: files with the same contents take the space of one.
 - **Quick access to single files**: small files share blocks, large ones are cut into blocks, so a file is
   extracted without unpacking everything before it.

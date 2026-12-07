@@ -14,7 +14,7 @@ const READ_ONLY_POINTER: i32 = 0;
 pub enum Text {
 	AddFiles = 2,
 	AddFolder = 3,
-	Level = 5,
+	Codec = 5,
 	Threads = 6,
 	OpenArchive = 8,
 	Search = 9,
@@ -104,6 +104,14 @@ pub enum Text {
 	PresetStrong = 87,
 	PresetCustom = 88,
 	PresetMaximum = 89,
+	/// `%1` is the level.
+	ZstdSetting = 90,
+	/// `%1` is the setting without long distance matching.
+	LongDistanceSetting = 91,
+	Lzma2Fast = 92,
+	Lzma2Normal = 93,
+	Lzma2Strong = 94,
+	Lzma2Maximum = 95,
 }
 
 impl Text {

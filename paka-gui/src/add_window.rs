@@ -7,7 +7,10 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{CodecSetting, FixedCompression, PackOptions, PackTask, Task};
+use paka::{
+	AutoCompression, CodecSetting, Compression, FixedCompression, Lzma2Level, PackOptions,
+	PackTask, Task,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{BN_CLICKED, CBN_SELCHANGE};
 use windows::core::w;
@@ -17,7 +20,7 @@ use crate::dialogs::{self, Handled};
 use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
 use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
 use crate::naming;
-use crate::preset::{Compression, Preset};
+use crate::preset::{self, CUSTOM, Preset};
 use crate::strings::Text;
 use crate::table::Row;
 use crate::task_window::{self, Form, Tasks, path_rows};
@@ -28,7 +31,7 @@ const ID_ADD_FILES: u16 = 101;
 const ID_ADD_FOLDER: u16 = 102;
 const ID_LONG_DISTANCE: u16 = 103;
 const ID_PRESET: u16 = 104;
-const ID_LEVEL: u16 = 105;
+const ID_CODEC: u16 = 105;
 const ID_BLOCK_SIZE: u16 = 106;
 const ID_THREADS: u16 = 107;
 // Size at the design resolution.
@@ -36,10 +39,10 @@ const WIDTH: i32 = 560;
 const HEIGHT: i32 = 460;
 const MINIMUM_WIDTH: i32 = 500;
 const MINIMUM_HEIGHT: i32 = 360;
-/// The compression levels to pick from, from fastest to strongest; those of the
-/// presets among them.
-const LEVELS: [i32; 6] = [1, 3, 5, 9, 15, 19];
-/// The block sizes to pick from, in bytes; those of the presets among them.
+/// The levels of Zstandard to pick from, from fastest to strongest; that of the
+/// custom preset among them.
+const ZSTD_LEVELS: [i32; 6] = [1, 3, 5, 9, 15, 19];
+/// The block sizes to pick from, in bytes; that of the custom preset among them.
 const BLOCK_SIZES: [u32; 5] = [1 << 20, 4 << 20, 16 << 20, 64 << 20, 256 << 20];
 const MEBIBYTE: u32 = 1 << 20;
 
@@ -79,18 +82,22 @@ fn open_for(
 		minimum_width: MINIMUM_WIDTH,
 		minimum_height: MINIMUM_HEIGHT,
 	};
-	task_window::open(&blueprint, |window| AddForm {
-		window,
-		archive: PathField::new(window, Text::ArchiveLabel, archive, ID_BROWSE),
-		preset: ChoiceField::new(window, Text::Preset, preset_choices(), ID_PRESET),
-		level: ChoiceField::new(window, Text::Level, level_choices(), ID_LEVEL),
-		block_size: ChoiceField::new(window, Text::BlockSize, block_choices(), ID_BLOCK_SIZE),
-		long_distance: long_distance_box(window),
-		threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
-		add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
-		add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
-		sources: RefCell::new(sources),
-		suggestion: RefCell::new(suggestion),
+	task_window::open(&blueprint, |window| {
+		let form = AddForm {
+			window,
+			archive: PathField::new(window, Text::ArchiveLabel, archive, ID_BROWSE),
+			preset: ChoiceField::new(window, Text::Preset, preset_choices(), ID_PRESET),
+			codec: ChoiceField::new(window, Text::Codec, codec_choices(), ID_CODEC),
+			block_size: ChoiceField::new(window, Text::BlockSize, block_choices(), ID_BLOCK_SIZE),
+			long_distance: long_distance_box(window),
+			threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
+			add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
+			add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
+			sources: RefCell::new(sources),
+			suggestion: RefCell::new(suggestion),
+		};
+		form.enable_fixed_settings(true);
+		form
 	})
 }
 
@@ -103,11 +110,23 @@ fn preset_choices() -> Choices<Preset> {
 	}
 }
 
-fn level_choices() -> Choices<i32> {
+/// The settings of the codecs, from the fastest Zstandard to the strongest LZMA2;
+/// long distance matching is picked apart.
+fn codec_choices() -> Choices<CodecSetting> {
+	let zstd = ZSTD_LEVELS.map(|level| CodecSetting::Zstd { level, long: false });
+	let lzma2 = Lzma2Level::ALL.map(CodecSetting::Lzma2);
 	Choices {
-		values: LEVELS.to_vec(),
-		name: |level| level.to_string(),
-		picked: Compression::NORMAL.level,
+		values: [&zstd[..], &lzma2].concat(),
+		name: preset::setting_name,
+		picked: without_long_distance(CUSTOM.codec),
+	}
+}
+
+/// The setting as the list of codecs offers it.
+fn without_long_distance(setting: CodecSetting) -> CodecSetting {
+	match setting {
+		CodecSetting::Zstd { level, .. } => CodecSetting::Zstd { level, long: false },
+		lzma2 => lzma2,
 	}
 }
 
@@ -116,7 +135,7 @@ fn block_choices() -> Choices<u32> {
 	Choices {
 		values: BLOCK_SIZES.to_vec(),
 		name: |size| format!("{} MB", size / MEBIBYTE),
-		picked: Compression::NORMAL.block_size,
+		picked: CUSTOM.block_size,
 	}
 }
 
@@ -127,17 +146,20 @@ fn long_distance_box(window: HWND) -> CheckBoxField {
 		Text::LongDistanceTip,
 		ID_LONG_DISTANCE,
 	);
-	check_box.set_checked(Compression::NORMAL.long_distance);
+	check_box.set_checked(matches!(
+		CUSTOM.codec,
+		CodecSetting::Zstd { long: true, .. }
+	));
 	check_box
 }
 
 struct AddForm {
 	window: HWND,
 	archive: PathField,
-	/// Sets the level, the block size and the long distance matching, and shows
-	/// which preset they make.
+	/// What the setting of each block is chosen for, or that the user chooses one
+	/// for every block below.
 	preset: ChoiceField<Preset>,
-	level: ChoiceField<i32>,
+	codec: ChoiceField<CodecSetting>,
 	block_size: ChoiceField<u32>,
 	long_distance: CheckBoxField,
 	threads: ChoiceField<usize>,
@@ -164,26 +186,39 @@ impl AddForm {
 		}
 	}
 
-	/// Shows the settings of the preset picked; the custom one changes nothing.
-	fn apply_preset(&self) {
-		let Some(compression) = self.preset.value().compression() else {
-			return;
-		};
-		self.level.set_value(compression.level);
-		self.block_size.set_value(compression.block_size);
-		self.long_distance.set_checked(compression.long_distance);
-	}
-
-	/// Picks the preset the settings shown make.
-	fn show_preset(&self) {
-		self.preset.set_value(Preset::of(self.compression()));
+	/// Lets the user change the settings of every block only with the custom
+	/// preset picked, and long distance matching only for Zstandard; nothing while
+	/// the form is disabled.
+	fn enable_fixed_settings(&self, is_form_enabled: bool) {
+		let is_custom = is_form_enabled && self.preset.value() == Preset::Custom;
+		self.codec.set_enabled(is_custom);
+		self.block_size.set_enabled(is_custom);
+		let is_zstd = matches!(self.codec.value(), CodecSetting::Zstd { .. });
+		self.long_distance.set_enabled(is_custom && is_zstd);
 	}
 
 	fn compression(&self) -> Compression {
-		Compression {
-			level: self.level.value(),
-			block_size: self.block_size.value(),
-			long_distance: self.long_distance.is_checked(),
+		match self.preset.value().preference() {
+			Some(preference) => Compression::Auto(AutoCompression {
+				preference,
+				min_speed: None,
+			}),
+			None => Compression::Fixed(FixedCompression {
+				codec: self.codec_setting(),
+				block_size: self.block_size.value(),
+			}),
+		}
+	}
+
+	/// The setting of the codec picked, with long distance matching if it is
+	/// checked for Zstandard.
+	fn codec_setting(&self) -> CodecSetting {
+		match self.codec.value() {
+			CodecSetting::Zstd { level, .. } => CodecSetting::Zstd {
+				level,
+				long: self.long_distance.is_checked(),
+			},
+			lzma2 => lzma2,
 		}
 	}
 }
@@ -192,7 +227,7 @@ impl Form for AddForm {
 	fn set_fonts(&self, fonts: &Fonts) {
 		self.archive.set_fonts(fonts);
 		self.preset.set_fonts(fonts);
-		self.level.set_fonts(fonts);
+		self.codec.set_fonts(fonts);
 		self.block_size.set_fonts(fonts);
 		self.long_distance.set_fonts(fonts);
 		self.threads.set_fonts(fonts);
@@ -203,9 +238,7 @@ impl Form for AddForm {
 	fn set_enabled(&self, is_enabled: bool) {
 		self.archive.set_enabled(is_enabled);
 		self.preset.set_enabled(is_enabled);
-		self.level.set_enabled(is_enabled);
-		self.block_size.set_enabled(is_enabled);
-		self.long_distance.set_enabled(is_enabled);
+		self.enable_fixed_settings(is_enabled);
 		self.threads.set_enabled(is_enabled);
 		self.add_files.set_enabled(is_enabled);
 		self.add_folder.set_enabled(is_enabled);
@@ -218,7 +251,7 @@ impl Form for AddForm {
 		self.archive.place(frame, frame.top);
 		let compression_top = frame.top + field + section_gap;
 		let x = self.preset.place(frame, frame.left, compression_top);
-		let x = self.level.place(frame, x, compression_top);
+		let x = self.codec.place(frame, x, compression_top);
 		let x = self.block_size.place(frame, x, compression_top);
 		self.long_distance
 			.place(frame, x, frame.below_label(compression_top));
@@ -240,10 +273,7 @@ impl Form for AddForm {
 			}
 			(ID_ADD_FILES, BN_CLICKED) => self.add_sources(dialogs::choose_files(self.window)?),
 			(ID_ADD_FOLDER, BN_CLICKED) => self.add_sources(dialogs::choose_folder(self.window)?),
-			(ID_PRESET, CBN_SELCHANGE) => self.apply_preset(),
-			(ID_LEVEL | ID_BLOCK_SIZE, CBN_SELCHANGE) | (ID_LONG_DISTANCE, BN_CLICKED) => {
-				self.show_preset()
-			}
+			(ID_PRESET | ID_CODEC, CBN_SELCHANGE) => self.enable_fixed_settings(true),
 			_ => {}
 		}
 		Ok(())
@@ -258,19 +288,8 @@ impl Form for AddForm {
 		if sources.is_empty() {
 			return Err(Text::NothingToPack.load().into());
 		}
-		let Compression {
-			level,
-			block_size,
-			long_distance,
-		} = self.compression();
 		let options = PackOptions {
-			compression: paka::Compression::Fixed(FixedCompression {
-				codec: CodecSetting::Zstd {
-					level,
-					long: long_distance,
-				},
-				block_size,
-			}),
+			compression: self.compression(),
 			threads: self.threads.value(),
 		};
 		let archive = self.archive.path();
@@ -289,16 +308,19 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn the_lists_offer_the_settings_of_every_preset() {
-		for compression in Preset::ALL.into_iter().filter_map(Preset::compression) {
-			assert!(LEVELS.contains(&compression.level));
-			assert!(BLOCK_SIZES.contains(&compression.block_size));
-		}
+	fn the_lists_offer_the_settings_of_the_custom_preset() {
+		let codecs = codec_choices().values;
+		assert!(codecs.contains(&without_long_distance(CUSTOM.codec)));
+		assert!(BLOCK_SIZES.contains(&CUSTOM.block_size));
 	}
 
 	#[test]
 	fn the_lists_offer_only_settings_packing_accepts() {
-		assert!(LEVELS.iter().all(|level| paka::ZSTD_LEVELS.contains(level)));
+		assert!(
+			ZSTD_LEVELS
+				.iter()
+				.all(|level| paka::ZSTD_LEVELS.contains(level))
+		);
 		assert!(
 			BLOCK_SIZES
 				.iter()

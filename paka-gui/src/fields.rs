@@ -12,8 +12,10 @@ use crate::layout::{Frame, GAP, SECTION_GAP};
 use crate::strings::Text;
 
 // Sizes at the design resolution.
-/// Room for the longest value of a drop-down list and its arrow.
+/// The narrowest drop-down list, so that short lists line up.
 const CHOICE_WIDTH: i32 = 100;
+/// Room for the arrow of a drop-down list and the margins around its value.
+const CHOICE_ARROW_ROOM: i32 = 32;
 const BROWSE_WIDTH: i32 = 28;
 const BROWSE_TEXT: &str = "…";
 
@@ -71,9 +73,11 @@ impl<T: Copy + PartialEq> ChoiceField<T> {
 	}
 
 	/// Places the field with its label at `y` from `x`, as wide as the wider of the
-	/// two; returns where the next field goes.
+	/// two and the list wide enough for its longest value; returns where the next
+	/// field goes.
 	pub fn place(&self, frame: &Frame, x: i32, y: i32) -> i32 {
-		let list_width = frame.pixels(CHOICE_WIDTH);
+		let fitting_width = self.list.widest_choice_width() + frame.pixels(CHOICE_ARROW_ROOM);
+		let list_width = frame.pixels(CHOICE_WIDTH).max(fitting_width);
 		let width = self.label.text_width().max(list_width);
 		self.label.place(frame.label(x, y, width));
 		self.list

@@ -14,7 +14,7 @@ STRINGTABLE
 BEGIN
 	2, "Add files…"
 	3, "Add folder…"
-	5, "Compression level"
+	5, "Compression"
 	6, "Threads"
 	8, "Open archive…"
 	9, "Search"
@@ -91,6 +91,12 @@ BEGIN
 	87, "Strong"
 	88, "Custom"
 	89, "Maximum"
+	90, "Zstandard %1"
+	91, "%1, long range"
+	92, "LZMA2 fast"
+	93, "LZMA2 normal"
+	94, "LZMA2 strong"
+	95, "LZMA2 maximum"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -99,7 +105,7 @@ STRINGTABLE
 BEGIN
 	2, "Dodaj pliki…"
 	3, "Dodaj folder…"
-	5, "Poziom kompresji"
+	5, "Kompresja"
 	6, "Wątki"
 	8, "Otwórz archiwum…"
 	9, "Szukaj"
@@ -176,4 +182,10 @@ BEGIN
 	87, "Mocny"
 	88, "Własny"
 	89, "Maksymalny"
+	90, "Zstandard %1"
+	91, "%1, długi zasięg"
+	92, "LZMA2 szybki"
+	93, "LZMA2 normalny"
+	94, "LZMA2 mocny"
+	95, "LZMA2 maksymalny"
 END
