@@ -312,11 +312,10 @@ fn write_index(writer: &mut ArchiveWriter, index: &Index) -> Result<(), Error> {
 
 /// A compressor whose frames carry a checksum, verified on decompression.
 fn compressor(level: i32) -> Result<Compressor<'static>, Error> {
-	let describe = |error| Error::io("Cannot start the compressor", error);
-	let mut compressor = Compressor::new(level).map_err(describe)?;
+	let mut compressor = Compressor::new(level).map_err(cannot_start_compressor)?;
 	compressor
 		.set_parameter(CParameter::ChecksumFlag(true))
-		.map_err(describe)?;
+		.map_err(cannot_start_compressor)?;
 	Ok(compressor)
 }
 
@@ -326,7 +325,6 @@ fn long_distance_compressor(
 	level: i32,
 	longest_block: usize,
 ) -> Result<Compressor<'static>, Error> {
-	let describe = |error| Error::io("Cannot start the compressor", error);
 	let window_log = longest_block
 		.next_power_of_two()
 		.trailing_zeros()
@@ -334,11 +332,15 @@ fn long_distance_compressor(
 	let mut compressor = compressor(level)?;
 	compressor
 		.set_parameter(CParameter::WindowLog(window_log))
-		.map_err(describe)?;
+		.map_err(cannot_start_compressor)?;
 	compressor
 		.set_parameter(CParameter::EnableLongDistanceMatching(true))
-		.map_err(describe)?;
+		.map_err(cannot_start_compressor)?;
 	Ok(compressor)
+}
+
+fn cannot_start_compressor(error: io::Error) -> Error {
+	Error::io("Cannot start the compressor", error)
 }
 
 /// Appends to the archive file, strictly sequentially. Until [`ArchiveWriter::keep`]

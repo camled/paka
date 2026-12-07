@@ -4,6 +4,7 @@ use std::io::{self, Read};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 
+use crate::positional::shorter_than_expected;
 use crate::progress::Progress;
 use crate::scan::{Scan, SourceFile};
 use crate::workers;
@@ -112,10 +113,7 @@ fn hash(scan: &Scan, file: &SourceFile) -> io::Result<[u8; blake3::OUT_LEN]> {
 	let mut hasher = blake3::Hasher::new();
 	hasher.update_reader(source.take(file.size()))?;
 	if hasher.count() != file.size() {
-		return Err(io::Error::new(
-			io::ErrorKind::UnexpectedEof,
-			"the file is shorter than expected",
-		));
+		return Err(shorter_than_expected());
 	}
 	Ok(hasher.finalize().into())
 }

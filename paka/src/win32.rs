@@ -28,6 +28,7 @@ use windows_sys::Win32::System::Threading::{
 	BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass,
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+use windows_sys::core::BOOL;
 
 use crate::Priority;
 
@@ -117,12 +118,7 @@ pub(crate) fn set_process_priority(priority: Priority) -> io::Result<()> {
 		Priority::Low => BELOW_NORMAL_PRIORITY_CLASS,
 	};
 	// SAFETY: the pseudo handle of the current process is always valid.
-	let succeeded = unsafe { SetPriorityClass(GetCurrentProcess(), class) };
-	if succeeded == 0 {
-		Err(io::Error::last_os_error())
-	} else {
-		Ok(())
-	}
+	last_error_unless(unsafe { SetPriorityClass(GetCurrentProcess(), class) })
 }
 
 /// A FILETIME value as local time, `YYYY-MM-DD hh:mm:ss`.
@@ -145,29 +141,6 @@ pub(crate) fn local_timestamp(filetime: u64) -> Option<String> {
 			local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
 		)
 	})
-}
-
-fn set_information<T>(
-	file: &File,
-	class: FILE_INFO_BY_HANDLE_CLASS,
-	information: &T,
-) -> io::Result<()> {
-	// SAFETY: the handle is valid for the lifetime of `file`, and `information` points
-	// to a structure of the size passed in the call; both callers pass the class that
-	// matches the structure type.
-	let succeeded = unsafe {
-		SetFileInformationByHandle(
-			file.as_raw_handle(),
-			class,
-			ptr::from_ref(information).cast(),
-			size_of::<T>() as u32,
-		)
-	};
-	if succeeded == 0 {
-		Err(io::Error::last_os_error())
-	} else {
-		Ok(())
-	}
 }
 
 /// Opens a directory so that files can be created in it with [`create_pending_in`].
@@ -240,4 +213,30 @@ fn create_in(directory: &File, name: &str, len: u64) -> io::Result<File> {
 	}
 	// SAFETY: the call succeeded, so the handle is an open file that nothing else owns.
 	Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+fn set_information<T>(
+	file: &File,
+	class: FILE_INFO_BY_HANDLE_CLASS,
+	information: &T,
+) -> io::Result<()> {
+	// SAFETY: the handle is valid for the lifetime of `file`, and `information` points
+	// to a structure of the size passed in the call; every caller passes the class that
+	// matches the structure type.
+	last_error_unless(unsafe {
+		SetFileInformationByHandle(
+			file.as_raw_handle(),
+			class,
+			ptr::from_ref(information).cast(),
+			size_of::<T>() as u32,
+		)
+	})
+}
+
+/// The outcome of a Win32 call that returns zero when it fails.
+fn last_error_unless(succeeded: BOOL) -> io::Result<()> {
+	match succeeded {
+		0 => Err(io::Error::last_os_error()),
+		_ => Ok(()),
+	}
 }
