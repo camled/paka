@@ -235,6 +235,13 @@ impl Listing {
 				format.bytes(statistics.archive_size),
 			),
 			(
+				Text::DuplicatesLabel.load(),
+				Text::DuplicatesValue.format(&[
+					&format.count(statistics.duplicates),
+					&format.bytes(statistics.duplicate_size),
+				]),
+			),
+			(
 				Text::UnstoredLabel.load(),
 				format.count(statistics.unstored),
 			),

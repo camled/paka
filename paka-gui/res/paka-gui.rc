@@ -82,6 +82,8 @@ BEGIN
 	74, "Reason"
 	75, "%1 is too long a path to drag out; extract it instead."
 	76, "duplicate"
+	77, "Duplicates"
+	78, "%1 (%2)"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -158,4 +160,6 @@ BEGIN
 	74, "Powód"
 	75, "Ścieżka %1 jest za długa, żeby ją przeciągnąć; wypakuj ten plik."
 	76, "duplikat"
+	77, "Duplikaty"
+	78, "%1 (%2)"
 END

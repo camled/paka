@@ -95,6 +95,8 @@ pub enum Text {
 	ReasonColumn = 74,
 	PathTooLongToDrag = 75,
 	DuplicateMark = 76,
+	DuplicatesLabel = 77,
+	DuplicatesValue = 78,
 }
 
 impl Text {
