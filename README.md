@@ -84,3 +84,7 @@ Every push is checked by CI; a tag such as `v1.2.3` publishes a release with the
 | `paka-gui`    | the window                                                         |
 | `paka-shell`  | the Explorer menus, loaded into the Explorer                       |
 | `paka-naming` | the names given to new archives, shared by the window and the menus |
+
+## License
+
+[MIT](LICENSE)

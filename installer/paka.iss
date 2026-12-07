@@ -40,6 +40,7 @@ english.NoAvx2=Paka needs a processor with AVX2 instructions: Intel since 2013 (
 Source: "{#Binaries}\paka.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Binaries}\paka-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Binaries}\paka_shell.dll"; DestDir: "{app}"; Flags: ignoreversion regserver restartreplace uninsrestartdelete
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 
 [Icons]
 Name: "{autoprograms}\Paka"; Filename: "{app}\paka-gui.exe"

@@ -2,6 +2,7 @@
 name = "paka-shell"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "The Paka menus of the Windows Explorer"
 
 [lib]
