@@ -5,7 +5,6 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
@@ -22,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HRESULT, HSTRING, PSTR, PWSTR, Ref, Result, implement};
 
+use crate::LiveObject;
 use crate::action::Action;
 use crate::launch;
 use crate::menu_icon::MenuBitmap;
@@ -31,9 +31,6 @@ use crate::module::Text;
 const ITEM_COUNT: u32 = u32::MAX;
 /// The longest path Windows accepts.
 const MAXIMUM_PATH: usize = 32_768;
-
-/// The number of objects of this library alive; it may be unloaded at zero.
-pub static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Where the menu shows.
 #[derive(Clone, Copy)]
@@ -57,22 +54,17 @@ pub struct PakaMenu {
 	choice: Mutex<Option<Choice>>,
 	/// The icon of the submenu; it must live as long as the menu shows.
 	icon: Mutex<Option<MenuBitmap>>,
+	_live: LiveObject,
 }
 
 impl PakaMenu {
 	pub fn new(gesture: Gesture) -> Self {
-		LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
 		PakaMenu {
 			gesture,
 			choice: Mutex::default(),
 			icon: Mutex::default(),
+			_live: LiveObject::new(),
 		}
-	}
-}
-
-impl Drop for PakaMenu {
-	fn drop(&mut self) {
-		LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
 	}
 }
 

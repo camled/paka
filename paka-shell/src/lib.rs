@@ -14,7 +14,7 @@ mod menu_icon;
 mod module;
 mod registration;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_POINTER, HMODULE, S_FALSE, S_OK};
 use windows::Win32::System::Com::IClassFactory;
@@ -22,7 +22,35 @@ use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::core::{BOOL, GUID, HRESULT, Interface};
 
 use crate::factory::MenuFactory;
-use crate::menu::{Gesture, LIVE_OBJECTS};
+use crate::menu::Gesture;
+
+/// The number of objects and locks of this library alive; it may be unloaded at zero.
+static LIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Keeps the library loaded while the object that owns it is alive.
+struct LiveObject;
+
+impl LiveObject {
+	fn new() -> Self {
+		lock_library();
+		LiveObject
+	}
+}
+
+impl Drop for LiveObject {
+	fn drop(&mut self) {
+		unlock_library();
+	}
+}
+
+/// Keeps the library loaded until [`unlock_library`].
+fn lock_library() {
+	LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+}
+
+fn unlock_library() {
+	LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
+}
 
 /// Called by Windows when the library is loaded and unloaded.
 #[unsafe(no_mangle)]
