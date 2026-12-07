@@ -83,11 +83,13 @@ pub fn path_rows(paths: &[PathBuf]) -> Vec<Row> {
 	paths.iter().map(row).collect()
 }
 
-/// Presses OK in the window once the messages are being dispatched.
-pub fn confirm(window: HWND) -> windows::core::Result<()> {
+/// Presses OK in the window once the messages are being dispatched; returns the
+/// window.
+pub fn confirmed(window: HWND) -> windows::core::Result<HWND> {
 	let command = WPARAM(IDOK.0 as usize | (BN_CLICKED as usize) << 16);
 	// SAFETY: the window is live; the message carries plain values.
-	unsafe { PostMessageW(Some(window), WM_COMMAND, command, LPARAM(0)) }
+	unsafe { PostMessageW(Some(window), WM_COMMAND, command, LPARAM(0))? };
+	Ok(window)
 }
 
 struct TaskWindow<F> {
@@ -109,8 +111,8 @@ impl<F: Form> Handler for TaskWindow<F> {
 	fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
 		match message {
 			WM_COMMAND => {
-				let (id, notification) = (wparam.0 as u16, (wparam.0 >> 16) as u16);
-				dialogs::show_failure(self.window, self.run_command(id, u32::from(notification)));
+				let (id, notification) = top_window::command(wparam);
+				dialogs::show_failure(self.window, self.run_command(id, notification));
 			}
 			WM_CLOSE => self.cancel_or_close(),
 			WM_TIMER => self.progress.refresh(),

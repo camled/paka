@@ -37,6 +37,12 @@ pub trait Handler {
 	fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool;
 }
 
+/// The identifier of the control and the notification code that the parameter
+/// of a `WM_COMMAND` message carries.
+pub fn command(wparam: WPARAM) -> (u16, u32) {
+	(wparam.0 as u16, u32::from((wparam.0 >> 16) as u16))
+}
+
 /// What a new window is.
 pub struct Blueprint<'a> {
 	pub class: PCWSTR,

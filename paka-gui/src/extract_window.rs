@@ -59,7 +59,7 @@ pub fn open_selection(
 /// that shows how.
 pub fn extract_here(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let extraction = WholeArchives::new(archives, naming::shared_targets);
-	confirmed(open_for(folder, extraction)?)
+	task_window::confirmed(open_for(folder, extraction)?)
 }
 
 /// Extracts each archive into a folder named after it in `folder` without
@@ -67,12 +67,7 @@ pub fn extract_here(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Res
 pub fn extract_into_folders(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let destination = naming::named_destination(folder, &archives);
 	let extraction = WholeArchives::new(archives, naming::extraction_targets);
-	confirmed(open_for(&destination, extraction)?)
-}
-
-fn confirmed(window: HWND) -> windows::core::Result<HWND> {
-	task_window::confirm(window)?;
-	Ok(window)
+	task_window::confirmed(open_for(&destination, extraction)?)
 }
 
 fn open_for(

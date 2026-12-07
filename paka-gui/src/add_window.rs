@@ -61,9 +61,7 @@ pub fn add_to(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HW
 
 /// Packs `sources` into `archive` without asking, in the window that shows how.
 pub fn pack_into(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	let window = open_for(archive, sources)?;
-	task_window::confirm(window)?;
-	Ok(window)
+	task_window::confirmed(open_for(archive, sources)?)
 }
 
 fn open_for(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {

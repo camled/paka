@@ -114,8 +114,8 @@ impl Handler for MainWindow {
 	fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
 		match message {
 			WM_COMMAND => {
-				let (id, notification) = (wparam.0 as u16, (wparam.0 >> 16) as u16);
-				dialogs::show_failure(self.window, self.run_command(id, u32::from(notification)));
+				let (id, notification) = top_window::command(wparam);
+				dialogs::show_failure(self.window, self.run_command(id, notification));
 			}
 			WM_NOTIFY => self.answer_notification(lparam),
 			WM_DROPFILES => {
