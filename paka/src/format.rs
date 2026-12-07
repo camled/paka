@@ -472,6 +472,7 @@ mod tests {
 	use super::*;
 
 	const DATA_END: u64 = 100;
+	const CHUNK_LEN: u32 = 2;
 
 	fn index_with_one_file(path: &str) -> Index {
 		let mut index = Index::new(1 << 20, 4 << 20);
@@ -486,8 +487,6 @@ mod tests {
 		index.block_packed.push(12);
 		index
 	}
-
-	const CHUNK_LEN: u32 = 2;
 
 	/// An index of files with blocks of their own, each given by its length and its
 	/// first block.

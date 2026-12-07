@@ -32,6 +32,10 @@ impl Fixture {
 		self.directory.path().join(relative)
 	}
 
+	fn paths(&self, relative: &[&str]) -> Vec<PathBuf> {
+		relative.iter().map(|path| self.path(path)).collect()
+	}
+
 	pub fn archive(&self) -> PathBuf {
 		self.path("archive.paka")
 	}
@@ -64,8 +68,8 @@ impl Fixture {
 		sources: &[&str],
 		options: &PackOptions,
 	) -> Result<PackSummary, paka::Error> {
-		let sources: Vec<PathBuf> = sources.iter().map(|source| self.path(source)).collect();
 		let progress = Progress::new();
+		let sources = self.paths(sources);
 		paka::scan(&sources, options.threads, &progress)?.pack(&self.archive(), options, &progress)
 	}
 
@@ -75,8 +79,8 @@ impl Fixture {
 		sources: &[&str],
 		progress: &Progress,
 	) -> Result<PackSummary, paka::Error> {
-		let sources: Vec<PathBuf> = sources.iter().map(|source| self.path(source)).collect();
 		let options = PackOptions::default();
+		let sources = self.paths(sources);
 		paka::scan(&sources, options.threads, progress)?.add_to(&self.archive(), &options, progress)
 	}
 
