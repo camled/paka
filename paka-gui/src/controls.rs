@@ -71,6 +71,17 @@ pub struct Column {
 	pub is_right_aligned: bool,
 }
 
+impl Column {
+	/// A left-aligned column without a title; `width` is at the design resolution.
+	pub fn untitled(width: i32) -> Self {
+		Column {
+			title: String::new(),
+			width,
+			is_right_aligned: false,
+		}
+	}
+}
+
 /// Converts sizes written for the design resolution to pixels of a window.
 #[derive(Clone, Copy)]
 pub struct Scale {

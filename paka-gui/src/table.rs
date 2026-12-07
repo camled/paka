@@ -28,12 +28,8 @@ pub struct Table {
 impl Table {
 	/// `label_width` is at the design resolution.
 	pub fn new(parent: HWND, label_width: i32) -> Self {
-		let column = |width| Column {
-			title: String::new(),
-			width,
-			is_right_aligned: false,
-		};
-		let list = Control::table(parent, &[column(label_width), column(0)]);
+		let columns = [Column::untitled(label_width), Column::untitled(0)];
+		let list = Control::table(parent, &columns);
 		Table { list }
 	}
 

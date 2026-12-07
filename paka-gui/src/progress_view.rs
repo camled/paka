@@ -72,7 +72,7 @@ impl ProgressView {
 	/// Shows the files and folders the window is about to work on, each with the
 	/// folder it is in.
 	pub fn show_plan(&self, rows: &[Row]) {
-		let titles = [Text::NameColumn.load(), Text::FolderColumn.load()];
+		let titles = [Text::NameColumn, Text::FolderColumn];
 		self.files.show(titles, rows);
 	}
 
@@ -142,7 +142,7 @@ impl ProgressView {
 		let figures = operation_report::summary(&self.totals.get(), ending, failures.len());
 		self.show_figures(&figures);
 		if !failures.is_empty() {
-			let titles = [Text::SkippedColumn.load(), Text::ReasonColumn.load()];
+			let titles = [Text::SkippedColumn, Text::ReasonColumn];
 			self.files
 				.show(titles, &operation_report::skipped(&failures));
 		}

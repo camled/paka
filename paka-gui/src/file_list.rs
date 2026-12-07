@@ -11,6 +11,7 @@ use windows::Win32::UI::Controls::{
 use windows::core::{HSTRING, PWSTR};
 
 use crate::controls::{Column, Control, Rectangle};
+use crate::strings::Text;
 use crate::table::{self, Row};
 
 const COLUMN_COUNT: usize = 2;
@@ -23,12 +24,7 @@ pub struct FileList {
 
 impl FileList {
 	pub fn new(parent: HWND) -> Self {
-		let column = || Column {
-			title: String::new(),
-			width: 0,
-			is_right_aligned: false,
-		};
-		let list = Control::titled_table(parent, &[column(), column()]);
+		let list = Control::titled_table(parent, &[Column::untitled(0), Column::untitled(0)]);
 		FileList { list }
 	}
 
@@ -42,9 +38,9 @@ impl FileList {
 	}
 
 	/// Shows the rows under the titles in place of what is shown.
-	pub fn show(self, titles: [String; COLUMN_COUNT], rows: &[Row]) {
-		for (position, title) in titles.iter().enumerate() {
-			self.set_title(position, title);
+	pub fn show(self, titles: [Text; COLUMN_COUNT], rows: &[Row]) {
+		for (position, title) in titles.into_iter().enumerate() {
+			self.set_title(position, &title.load());
 		}
 		table::fill(self.list, rows);
 		self.fit_columns();
