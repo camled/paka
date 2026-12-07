@@ -1,0 +1,86 @@
+# Paka
+
+A fast file archiver for Windows, with its own `.paka` format built on [zstd](https://github.com/facebook/zstd).
+
+Paka packs files and folders on all processor cores, stores files with the same contents once, and opens even
+large archives at once: it reads only the index at the end of the file, so listing, searching and extracting a
+single file do not touch the rest of the archive.
+
+## Features
+
+- **Fast packing and extracting** on every core, with zstd levels from -7 to 22. The window offers presets:
+  Fast, Normal, Strong and Maximum.
+- **Duplicates stored once**: files with the same contents take the space of one.
+- **Quick access to single files**: small files share blocks, large ones are cut into blocks, so a file is
+  extracted without unpacking everything before it.
+- **Adding to an archive**: new files are appended to an existing archive without rewriting it.
+- **A window** to browse and search an archive, extract all or the selected files, or drag files straight out to
+  the Explorer, which reads them from the archive with no temporary copy. Light and dark themes follow the system;
+  the window speaks English and Polish.
+- **Explorer menus**: pack the selected items, extract archives, or drag them with the right mouse button to
+  extract them here or into folders named after them.
+- **Low priority by default**: other programs get the processor as soon as they need it, and on an otherwise idle
+  computer the work goes as fast.
+- **A command line**, `paka`, for scripts.
+
+## Download
+
+Get the latest version from [Releases](../../releases/latest):
+
+- `Paka-<version>-setup.exe`: the installer. It installs for the current user, with no administrator rights, adds
+  Paka to the Start menu and to the Explorer menus, and opens `.paka` files with Paka.
+- `Paka-<version>-x64.zip`: the programs alone. To add the Explorer menus, run `regsvr32 paka_shell.dll` in the
+  folder of the programs (for the current user, no administrator rights); `regsvr32 /u paka_shell.dll` removes
+  them.
+
+The programs are not signed yet, so Windows SmartScreen may warn on the first start: choose **More info**, then
+**Run anyway**.
+
+**Requirements:** 64-bit Windows 10 or 11, and a processor with AVX2 (Intel since 2013, AMD since 2015).
+
+## Command line
+
+```text
+paka pack    <archive> <source>... [options]
+paka list    <archive> [directory]
+paka find    <archive> <fragment>
+paka extract <archive> <destination> [path]... [--threads N] [--priority P]
+```
+
+| Option             | Meaning                                                                       |
+|--------------------|-------------------------------------------------------------------------------|
+| `-t, --threads N`  | worker threads; default: one per logical processor                            |
+| `-p, --priority P` | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
+| `-l, --level N`    | compression level from -7 (fastest) to 22 (strongest); default 5               |
+| `-b, --block SIZE` | files shorter than SIZE share blocks of up to SIZE, longer ones are cut into blocks of SIZE; from 4K to 1G, default 4M |
+| `--long`           | find repeats across the whole block: slower, but large blocks compress far better |
+
+Exit codes: 0 done, 1 done but some files were skipped, 2 failed.
+
+## Building
+
+With [Rust](https://rustup.rs) stable:
+
+```powershell
+cargo build --release
+```
+
+The programs land in `target\release`: `paka.exe`, `paka-gui.exe` and `paka_shell.dll`. The zstd library is
+compiled for AVX2 (see `.cargo\config.toml`); remove that setting to build for older processors.
+
+The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) 6:
+
+```powershell
+iscc /DAppVersion=1.2.3 installer\paka.iss
+```
+
+Every push is checked by CI; a tag such as `v1.2.3` publishes a release with the zip and the installer.
+
+## Layout
+
+| Crate         | What it is                                                         |
+|---------------|--------------------------------------------------------------------|
+| `paka`        | the library and the `paka` command line                            |
+| `paka-gui`    | the window                                                         |
+| `paka-shell`  | the Explorer menus, loaded into the Explorer                       |
+| `paka-naming` | the names given to new archives, shared by the window and the menus |
