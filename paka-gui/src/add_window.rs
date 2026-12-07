@@ -46,25 +46,31 @@ const MEBIBYTE: u32 = 1 << 20;
 /// Opens the window for packing `sources`, suggesting an archive in `folder`.
 pub fn open(folder: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let archive = naming::archive_suggestion(folder, &sources);
-	open_for(&archive, sources)
+	open_for(&archive, Some(archive.clone()), sources)
 }
 
 /// Opens the window with nothing to pack yet.
 pub fn open_empty() -> windows::core::Result<HWND> {
-	open_for(Path::new(""), Vec::new())
+	open_for(Path::new(""), Some(PathBuf::new()), Vec::new())
 }
 
 /// Opens the window for adding `sources` to an existing archive.
 pub fn add_to(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	open_for(archive, sources)
+	open_for(archive, None, sources)
 }
 
 /// Packs `sources` into `archive` without asking, in the window that shows how.
 pub fn pack_into(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	task_window::confirmed(open_for(archive, sources)?)
+	task_window::confirmed(open_for(archive, None, sources)?)
 }
 
-fn open_for(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
+/// Opens the window for packing `sources` into `archive`, which is `suggestion`
+/// when the window suggested it.
+fn open_for(
+	archive: &Path,
+	suggestion: Option<PathBuf>,
+	sources: Vec<PathBuf>,
+) -> windows::core::Result<HWND> {
 	let blueprint = Blueprint {
 		class: w!("PakaAddWindow"),
 		title: &Text::AddTitle.load(),
@@ -84,7 +90,7 @@ fn open_for(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND
 		add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
 		add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
 		sources: RefCell::new(sources),
-		suggestion: RefCell::new(archive.to_owned()),
+		suggestion: RefCell::new(suggestion),
 	})
 }
 
@@ -139,8 +145,9 @@ struct AddForm {
 	add_folder: Control,
 	sources: RefCell<Vec<PathBuf>>,
 	/// The archive the window suggested last; replaced by a new suggestion
-	/// until the user names another archive.
-	suggestion: RefCell<PathBuf>,
+	/// until the user names another archive. `None` for an archive named before
+	/// the window opened.
+	suggestion: RefCell<Option<PathBuf>>,
 }
 
 impl AddForm {
@@ -150,10 +157,10 @@ impl AddForm {
 		let Some(folder) = sources.first().and_then(|first| first.parent()) else {
 			return;
 		};
-		if self.archive.path() == *self.suggestion.borrow() {
+		if self.suggestion.borrow().as_ref() == Some(&self.archive.path()) {
 			let suggestion = naming::archive_suggestion(folder, &sources);
 			self.archive.set_path(&suggestion);
-			self.suggestion.replace(suggestion);
+			self.suggestion.replace(Some(suggestion));
 		}
 	}
 
