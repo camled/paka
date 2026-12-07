@@ -222,7 +222,8 @@ impl Scan {
 		index.block_position = packed.block_position;
 		index.block_packed = packed.block_packed;
 		progress.enter(Stage::Indexing);
-		let failures = leave_out(&mut index, &packed.skipped);
+		leave_out(&mut index, packed.skipped.keys().copied());
+		let failures = skipped_failures(&index, packed.skipped);
 		Ok(Written { index, failures })
 	}
 }
@@ -269,23 +270,19 @@ fn duplicates_report(index: &Index, originals: &[u32]) -> BlockReport {
 }
 
 /// Marks the skipped files as having no data in the archive.
-fn leave_out(index: &mut Index, skipped: &BTreeMap<u32, String>) -> Vec<Failure> {
-	let leave_out = |(&file, reason): (&u32, &String)| {
+fn leave_out(index: &mut Index, skipped: impl Iterator<Item = u32>) {
+	for file in skipped {
 		index.file_block[file as usize] = NO_BLOCK;
-		Failure {
-			path: index.paths.get(file as usize).to_owned(),
-			reason: reason.clone(),
-		}
-	};
-	skipped.iter().map(leave_out).collect()
+	}
 }
 
-fn stored_bytes(index: &Index) -> u64 {
-	let stored = index.file_block.iter().zip(&index.lengths);
-	stored
-		.filter(|&(&block, _)| block != NO_BLOCK)
-		.map(|(_, &len)| len)
-		.sum()
+/// The skipped files, given by number with the reason, as failures.
+fn skipped_failures(index: &Index, skipped: BTreeMap<u32, String>) -> Vec<Failure> {
+	let failure = |(file, reason)| Failure {
+		path: index.paths.get(file as usize).to_owned(),
+		reason,
+	};
+	skipped.into_iter().map(failure).collect()
 }
 
 fn write_index(writer: &mut ArchiveWriter, index: &Index) -> Result<(), Error> {
