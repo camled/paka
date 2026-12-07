@@ -220,6 +220,13 @@ impl Listing {
 			),
 			(Text::SizeColumn.load(), format.bytes(statistics.size)),
 			(
+				Text::DuplicatesLabel.load(),
+				Text::DuplicatesValue.format(&[
+					&format.count(statistics.duplicates),
+					&format.bytes(statistics.duplicate_size),
+				]),
+			),
+			(
 				Text::PackedLabel.load(),
 				Text::PackedValue.format(&[
 					&format.bytes(statistics.packed),
@@ -233,13 +240,6 @@ impl Listing {
 			(
 				Text::ArchiveFileLabel.load(),
 				format.bytes(statistics.archive_size),
-			),
-			(
-				Text::DuplicatesLabel.load(),
-				Text::DuplicatesValue.format(&[
-					&format.count(statistics.duplicates),
-					&format.bytes(statistics.duplicate_size),
-				]),
 			),
 			(
 				Text::UnstoredLabel.load(),
