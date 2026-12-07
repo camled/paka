@@ -230,21 +230,13 @@ impl Theme {
 			true => self.palette.muted_text,
 			false => self.palette.text,
 		};
-		self.color_text(hdc, text, self.palette.window);
+		color_text(hdc, text, self.palette.window);
 		LRESULT(self.window_brush.0.0 as isize)
 	}
 
 	fn color_field(&self, hdc: HDC) -> LRESULT {
-		self.color_text(hdc, self.palette.text, self.palette.field);
+		color_text(hdc, self.palette.text, self.palette.field);
 		LRESULT(self.field_brush.0.0 as isize)
-	}
-
-	fn color_text(&self, hdc: HDC, text: COLORREF, background: COLORREF) {
-		// SAFETY: the device context is the one the message carries.
-		unsafe {
-			SetTextColor(hdc, text);
-			SetBkColor(hdc, background);
-		}
 	}
 
 	/// Draws a push button or a check box, which the system offers in light
@@ -279,10 +271,7 @@ impl Theme {
 			false if is_default && is_enabled => fill,
 			false => palette.border,
 		};
-		let painter = Painter {
-			hdc: draw.hdc,
-			scale: self.scale,
-		};
+		let painter = self.painter(draw.hdc);
 		painter.fill(&draw.rc, &self.window_brush);
 		painter.round_box(&draw.rc, fill, outline);
 		painter.text(&draw.rc, &button.text(), button.font(), text);
@@ -323,10 +312,7 @@ impl Theme {
 			right: tip_mark.left,
 			..draw.rc
 		};
-		let painter = Painter {
-			hdc: draw.hdc,
-			scale: self.scale,
-		};
+		let painter = self.painter(draw.hdc);
 		painter.fill(&draw.rc, &self.window_brush);
 		painter.round_box(&tick_box, fill, outline);
 		if check_box.is_checked() {
@@ -354,16 +340,20 @@ impl Theme {
 			right: track.left + filled_width as i32,
 			..track
 		};
-		let painter = Painter {
-			hdc: item.hDC,
-			scale: self.scale,
-		};
+		let painter = self.painter(item.hDC);
 		painter.fill(&area, &self.window_brush);
 		painter.round_box(&track, self.palette.border, self.palette.border);
 		if filled.right > filled.left {
 			painter.round_box(&filled, self.palette.accent, self.palette.accent);
 		}
 		LRESULT(1)
+	}
+
+	fn painter(&self, hdc: HDC) -> Painter {
+		Painter {
+			hdc,
+			scale: self.scale,
+		}
 	}
 }
 
@@ -412,9 +402,8 @@ unsafe extern "system" fn apply_to_control(control: HWND, theme: LPARAM) -> BOOL
 				tip.send(TTM_SETTIPTEXTCOLOR, palette.text.0 as usize, 0);
 				unthemed
 			}
-			"tooltips_class32" => SetWindowTheme(control, None, None),
 			"Edit" | "ComboBox" if dark => SetWindowTheme(control, w!("DarkMode_CFD"), None),
-			"Edit" | "ComboBox" => SetWindowTheme(control, None, None),
+			"tooltips_class32" | "Edit" | "ComboBox" => SetWindowTheme(control, None, None),
 			_ => Ok(()),
 		};
 	}
@@ -448,6 +437,14 @@ unsafe extern "system" fn color_header_text(
 	}
 	// SAFETY: the message goes on to the list view as it came.
 	unsafe { DefSubclassProc(list, message, wparam, lparam) }
+}
+
+fn color_text(hdc: HDC, text: COLORREF, background: COLORREF) {
+	// SAFETY: the device context is the one the message carries.
+	unsafe {
+		SetTextColor(hdc, text);
+		SetBkColor(hdc, background);
+	}
 }
 
 fn class_name(window: HWND) -> String {
