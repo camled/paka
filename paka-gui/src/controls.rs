@@ -349,6 +349,16 @@ impl Control {
 		}
 	}
 
+	/// Selects a row of a list view, keeping the rows selected before.
+	pub fn select(self, row: usize) {
+		let state = LVITEMW {
+			stateMask: LVIS_SELECTED,
+			state: LVIS_SELECTED,
+			..Default::default()
+		};
+		self.send(LVM_SETITEMSTATE, row, &raw const state as isize);
+	}
+
 	/// Clears the selection of a list view.
 	pub fn deselect_all(self) {
 		let state = LVITEMW {

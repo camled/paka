@@ -1,5 +1,6 @@
 //! The files of the open archive, as the main window shows them.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -156,6 +157,15 @@ impl Listing {
 		if self.sorting.is_descending {
 			self.rows.reverse();
 		}
+	}
+
+	/// The rows that show the files, ascending.
+	pub fn rows_of<'a>(&'a self, files: &'a HashSet<u32>) -> impl Iterator<Item = usize> + 'a {
+		self.rows
+			.iter()
+			.enumerate()
+			.filter(|(_, file)| files.contains(file))
+			.map(|(row, _)| row)
 	}
 
 	/// The text of a cell; empty for a row the list no longer has.

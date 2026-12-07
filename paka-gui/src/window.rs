@@ -2,6 +2,7 @@
 //! extracting run in the windows of their own.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::iter;
 use std::os::windows::ffi::OsStringExt;
@@ -244,20 +245,30 @@ impl MainWindow {
 		Ok(())
 	}
 
-	/// Orders the list by a column, or the other way round if it already is.
+	/// Orders the list by a column, or the other way round if it already is; the
+	/// files selected stay selected.
 	fn sort_by_column(&self, column: usize) {
+		// The listing is not borrowed while the list is told about the change: it
+		// may ask for the text of a row at once.
 		let sorted = self.listing.borrow_mut().as_mut().map(|listing| {
+			let selected: HashSet<u32> =
+				self.selected_rows().map(|row| listing.file(row)).collect();
 			let sorting = listing.sorting().clicked(column);
 			listing.sort(sorting);
-			(sorting, listing.row_count())
+			let selected_rows: Vec<usize> = listing.rows_of(&selected).collect();
+			(sorting, selected_rows, listing.row_count())
 		});
-		if let Some((sorting, rows)) = sorted {
-			self.files
-				.mark_sorted_column(sorting.column, sorting.is_descending);
-			// The selection marks rows, which now show other files.
-			self.files.deselect_all();
-			self.files.send(LVM_SETITEMCOUNT, rows, 0);
+		let Some((sorting, selected_rows, rows)) = sorted else {
+			return;
+		};
+		self.files
+			.mark_sorted_column(sorting.column, sorting.is_descending);
+		// The list marks rows as selected, which now show other files.
+		self.files.deselect_all();
+		for row in selected_rows {
+			self.files.select(row);
 		}
+		self.files.send(LVM_SETITEMCOUNT, rows, 0);
 	}
 
 	/// Narrows the list to the files matching the search box.
