@@ -27,7 +27,7 @@ use crate::controls::{Control, Fonts, Rectangle, Scale};
 use crate::dialogs::{self, Handled};
 use crate::extract_window;
 use crate::layout::{Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT, SECTION_GAP};
-use crate::listing::{Listing, columns};
+use crate::listing::{self, Listing, columns};
 use crate::strings::Text;
 use crate::table::Table;
 use crate::top_window::{self, Blueprint, Handler};
@@ -219,6 +219,8 @@ impl MainWindow {
 		});
 		if let Some((rows, status)) = shown {
 			self.files.send(LVM_SETITEMCOUNT, rows, 0);
+			// The scroll bar comes or goes with the rows, which changes the room.
+			listing::stretch_path_column(self.files, self.scale);
 			self.status.set_text(&status);
 		}
 	}
@@ -312,6 +314,7 @@ impl MainWindow {
 			width: panel_left - section_gap - frame.left,
 			..frame.span(top, bottom - top)
 		});
+		listing::stretch_path_column(self.files, self.scale);
 		self.panel_heading
 			.place(frame.label(panel_left, top, panel_width));
 		let table_top = frame.below_label(top);

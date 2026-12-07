@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paka::{Archive, Error, PackedSize, Statistics, report};
+use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
-use crate::controls::Column;
+use crate::controls::{Column, Control, Scale};
 use crate::figures::{NumberFormat, UNKNOWN};
 use crate::strings::Text;
 use crate::table::Row;
@@ -13,12 +14,16 @@ use crate::table::Row;
 /// Marks a packed size estimated from the share of a block.
 const ESTIMATE_MARK: &str = "≈ ";
 
+/// Width of the path column at the design resolution, and the least it gets
+/// when it takes the room the other columns leave.
+const PATH_WIDTH: i32 = 300;
+
 /// The columns of the list, in display order.
-pub fn columns() -> [Column; 4] {
+pub fn columns() -> [Column; COLUMN_COUNT] {
 	[
 		Column {
 			title: Text::PathColumn.load(),
-			width: 300,
+			width: PATH_WIDTH,
 			is_right_aligned: false,
 		},
 		Column {
@@ -42,6 +47,17 @@ pub fn columns() -> [Column; 4] {
 const PATH_COLUMN: usize = 0;
 const SIZE_COLUMN: usize = 1;
 const PACKED_COLUMN: usize = 2;
+const COLUMN_COUNT: usize = 4;
+
+/// Widens the path column of the list to the room the other columns leave, so
+/// long paths are not cut while there is space for them.
+pub fn stretch_path_column(list: Control, scale: Scale) {
+	let others: i32 = (SIZE_COLUMN..COLUMN_COUNT)
+		.map(|column| list.send(LVM_GETCOLUMNWIDTH, column, 0) as i32)
+		.sum();
+	let width = (list.client_width() - others).max(scale.pixels(PATH_WIDTH));
+	list.send(LVM_SETCOLUMNWIDTH, PATH_COLUMN, width as isize);
+}
 
 /// An open archive and the files of it that pass the search.
 pub struct Listing {
