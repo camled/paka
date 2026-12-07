@@ -1,6 +1,6 @@
 //! What the Paka menu offers for the items the user selected or dragged.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -71,7 +71,7 @@ impl Action {
 			Action::Extract => Text::Extract.load(),
 			Action::ExtractHere { .. } => Text::ExtractHere.load(),
 			Action::ExtractIntoFolders { .. } => {
-				Text::ExtractIntoFolders.format(&extraction_folder_name(items))
+				Text::ExtractIntoFolders.format(extraction_folder_name(items))
 			}
 		}
 	}
@@ -111,10 +111,10 @@ fn default_archive_name() -> OsString {
 
 /// The name of the folder an archive is extracted into, as the menu shows it:
 /// the name of the only archive without its extension, or `*` for several.
-fn extraction_folder_name(archives: &[PathBuf]) -> OsString {
+fn extraction_folder_name(archives: &[PathBuf]) -> &OsStr {
 	match archives {
-		[archive] => archive.file_stem().unwrap_or_default().to_owned(),
-		_ => OsString::from(EVERY_ARCHIVE),
+		[archive] => archive.file_stem().unwrap_or_default(),
+		_ => OsStr::new(EVERY_ARCHIVE),
 	}
 }
 
@@ -192,14 +192,14 @@ mod tests {
 
 	#[test]
 	fn the_folder_of_one_archive_is_named_after_it() {
-		let name = extraction_folder_name(&paths(&[r"C:\photos.paka"]));
-		assert_eq!(name, "photos");
+		let archives = paths(&[r"C:\photos.paka"]);
+		assert_eq!(extraction_folder_name(&archives), "photos");
 	}
 
 	#[test]
 	fn the_folders_of_several_archives_are_shown_as_a_star() {
-		let name = extraction_folder_name(&paths(&[r"C:\a.paka", r"C:\b.paka"]));
-		assert_eq!(name, EVERY_ARCHIVE);
+		let archives = paths(&[r"C:\a.paka", r"C:\b.paka"]);
+		assert_eq!(extraction_folder_name(&archives), EVERY_ARCHIVE);
 	}
 
 	#[test]
