@@ -80,6 +80,7 @@ BEGIN
 	72, "Folder"
 	73, "Skipped"
 	74, "Reason"
+	75, "%1 is too long a path to drag out; extract it instead."
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -154,4 +155,5 @@ BEGIN
 	72, "Folder"
 	73, "Pominięte"
 	74, "Powód"
+	75, "Ścieżka %1 jest za długa, żeby ją przeciągnąć; wypakuj ten plik."
 END

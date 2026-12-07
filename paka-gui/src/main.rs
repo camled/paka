@@ -5,6 +5,7 @@
 mod add_window;
 mod controls;
 mod dialogs;
+mod drag_out;
 mod extract_window;
 mod fields;
 mod figures;
@@ -31,7 +32,7 @@ use launch::{Launch, take_list};
 use paka::Priority;
 use strings::Text;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::Controls::{
 	ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
 };
@@ -57,7 +58,8 @@ fn run() -> Result<(), Box<dyn Error>> {
 		// The layout is computed once for the resolution of the system; on a monitor
 		// with another one Windows scales the finished window.
 		SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE)?;
-		CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+		// Dragging files out needs OLE, which also starts COM in this thread.
+		OleInitialize(None)?;
 		let _registered = InitCommonControlsEx(&controls);
 	}
 	open_window()?;

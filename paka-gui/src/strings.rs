@@ -93,6 +93,7 @@ pub enum Text {
 	FolderColumn = 72,
 	SkippedColumn = 73,
 	ReasonColumn = 74,
+	PathTooLongToDrag = 75,
 }
 
 impl Text {

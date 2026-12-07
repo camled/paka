@@ -192,6 +192,7 @@ dependencies = [
  "paka",
  "paka-naming",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

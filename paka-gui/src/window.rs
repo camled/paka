@@ -13,8 +13,8 @@ use paka::{Archive, Selection};
 use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
-	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_GETDISPINFOW, LVNI_SELECTED, NMHDR,
-	NMLVDISPINFOW,
+	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_GETDISPINFOW, LVNI_SELECTED,
+	NMHDR, NMLVDISPINFOW,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,6 +25,7 @@ use windows::core::w;
 use crate::add_window;
 use crate::controls::{Control, Fonts, Rectangle, Scale};
 use crate::dialogs::{self, Handled};
+use crate::drag_out;
 use crate::extract_window;
 use crate::layout::{Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT, SECTION_GAP};
 use crate::listing::{self, Listing, columns};
@@ -264,6 +265,20 @@ impl MainWindow {
 		self.extract(chosen)
 	}
 
+	/// Lets the user drag the selected files out to the Explorer.
+	fn drag_selected(&self) -> Handled {
+		let chosen = self.listing.borrow().as_ref().map(|listing| {
+			let files: Vec<u32> = self.selected_rows().map(|row| listing.file(row)).collect();
+			(Arc::clone(listing.archive()), files)
+		});
+		// The listing is not borrowed during the drag: the window handles its
+		// messages, and may list the archive again, until the files are dropped.
+		match chosen {
+			Some((archive, files)) => drag_out::drag(archive, &files),
+			None => Ok(()),
+		}
+	}
+
 	fn extract_all(&self) -> Handled {
 		let chosen = self.listing.borrow().as_ref().map(|listing| {
 			let selection = listing.archive().select_all();
@@ -296,11 +311,13 @@ impl MainWindow {
 
 	fn answer_notification(&self, lparam: LPARAM) {
 		// SAFETY: the parameter of WM_NOTIFY points to a notification header, and a
-		// header with this code from the list view begins a display request.
+		// header of LVN_GETDISPINFOW from the list view begins a display request.
 		unsafe {
 			let header = &*(lparam.0 as *const NMHDR);
-			if header.idFrom == usize::from(ID_FILES) && header.code == LVN_GETDISPINFOW {
-				self.fill_cell(&mut *(lparam.0 as *mut NMLVDISPINFOW));
+			match (header.idFrom == usize::from(ID_FILES), header.code) {
+				(true, LVN_GETDISPINFOW) => self.fill_cell(&mut *(lparam.0 as *mut NMLVDISPINFOW)),
+				(true, LVN_BEGINDRAG) => dialogs::show_failure(self.window, self.drag_selected()),
+				_ => {}
 			}
 		}
 	}
