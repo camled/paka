@@ -71,11 +71,21 @@ impl PriceRegulator {
 		}
 	}
 
-	/// The price of a thread taking `seconds` a byte in the codec, in seconds of
+	/// The price of a thread taking `seconds` a byte in the codec on a block of
+	/// `len` bytes, read while `unread` bytes are left to read, in seconds of
 	/// packing: what fits in the budget costs a small share, the rest costs in full.
-	pub fn priced(&self, seconds: f64) -> f64 {
-		let within = seconds.min(self.budget);
+	/// Near the end the budget shrinks to the time the reading has left: what the
+	/// codec takes beyond it lengthens packing.
+	pub fn priced(&self, seconds: f64, len: f64, unread: f64) -> f64 {
+		let budget = self.budget.min(self.reading_seconds(unread) / len);
+		let within = seconds.min(budget);
 		self.urgency * (WITHIN_BUDGET_SHARE * within + (seconds - within))
+	}
+
+	/// The seconds reading `bytes` takes at what the disks gave; none until they
+	/// are measured.
+	fn reading_seconds(&self, bytes: f64) -> f64 {
+		self.disk.map_or(0.0, |disk| bytes / disk.concurrent_speed)
 	}
 
 	/// Takes in what the disks gave on the first reads.
@@ -152,6 +162,13 @@ mod tests {
 	const BLOCK: u64 = 16 << 20;
 	/// The bytes a second of a disk that serves one read at a time.
 	const DISK: f64 = 100e6;
+	/// The bytes left to read far from the end of packing.
+	const FAR_FROM_THE_END: f64 = 1e15;
+
+	/// The price of a block of [`BLOCK`] bytes far from the end of packing.
+	fn priced(regulator: &PriceRegulator, seconds: f64) -> f64 {
+		regulator.priced(seconds, BLOCK as f64, FAR_FROM_THE_END)
+	}
 
 	/// A block that took the given seconds per byte to read and compress.
 	fn report(read: f64, codec: f64) -> BlockReport {
@@ -232,10 +249,33 @@ mod tests {
 		regulator.learn_disk(serial_disk());
 		let budget = regulator.budget();
 
-		let beyond = regulator.priced(2.0 * budget) - regulator.priced(budget);
+		let beyond = priced(&regulator, 2.0 * budget) - priced(&regulator, budget);
 
-		assert!(regulator.priced(budget) < 0.1 * budget);
+		assert!(priced(&regulator, budget) < 0.1 * budget);
 		assert!((beyond - budget).abs() < 1e-15);
+	}
+
+	#[test]
+	fn the_last_block_read_has_no_budget_as_its_codec_time_lengthens_packing() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+		let budget = regulator.budget();
+
+		let priced = regulator.priced(budget, BLOCK as f64, 0.0);
+
+		assert!((priced - budget).abs() < 1e-15);
+	}
+
+	#[test]
+	fn near_the_end_the_budget_is_the_time_the_reading_has_left() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+		let reading_left = 1.0 / DISK;
+
+		let within = regulator.priced(reading_left, BLOCK as f64, BLOCK as f64);
+
+		assert!(within < 0.1 * reading_left);
+		assert!(regulator.budget() > reading_left);
 	}
 
 	#[test]
@@ -273,6 +313,6 @@ mod tests {
 
 		run(&mut regulator, 3, report(0.0, 1e-8));
 
-		assert!(regulator.priced(1e-8) > 1e-8);
+		assert!(priced(&regulator, 1e-8) > 1e-8);
 	}
 }

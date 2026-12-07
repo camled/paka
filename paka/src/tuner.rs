@@ -218,7 +218,7 @@ impl Tuner {
 	fn next_rung(&mut self, raw_len: f64, compressibility: f64) -> (usize, Option<usize>) {
 		let index = class_of(compressibility);
 		let estimates: Vec<Estimate> = (0..self.rungs.len())
-			.map(|rung| self.estimate(index, rung, compressibility))
+			.map(|rung| self.estimate(rung, compressibility, raw_len))
 			.collect();
 		let best = choose(estimates.iter().copied(), self.rate);
 		self.blocks += 1;
@@ -295,19 +295,28 @@ impl Tuner {
 		trial_seconds <= TRIAL_SHARE * rest_seconds
 	}
 
-	/// What a rung is expected to give on a block of a class, from what the class
-	/// showed so far, and all the classes. The price prices packing only:
+	/// What a rung is expected to give on a block of `raw_len` bytes, from what its
+	/// class showed so far, and all the classes. The price prices packing only:
 	/// extracting is another matter.
-	fn estimate(&self, class: usize, rung: usize, compressibility: f64) -> Estimate {
+	fn estimate(&self, rung: usize, compressibility: f64, raw_len: f64) -> Estimate {
+		let class = class_of(compressibility);
 		let ladder = &self.rungs[rung];
 		let size = self.classes[class].sizes.ratio(rung, &self.all.sizes);
-		let encode = self
-			.regulator
-			.priced(self.encode_seconds(class, rung, compressibility));
+		let encode = self.regulator.priced(
+			self.encode_seconds(class, rung, compressibility),
+			raw_len,
+			self.unread(raw_len),
+		);
 		Estimate {
 			size: (ladder.size(compressibility) * size).min(1.0),
 			seconds: (encode + 1.0 / ladder.decode_speed) / self.threads,
 		}
+	}
+
+	/// The bytes left to read once a block of `raw_len` bytes is read: the other
+	/// threads are halfway through reading blocks of about its size, on the whole.
+	fn unread(&self, raw_len: f64) -> f64 {
+		(self.remaining - (self.threads - 1.0) * raw_len / 2.0).max(0.0)
 	}
 
 	/// The seconds one thread is expected to take to compress a byte of a block of
