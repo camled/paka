@@ -6,8 +6,8 @@ use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::time::{Duration, SystemTime};
 
-use common::{Fixture, KIBIBYTE, MEBIBYTE, data, failed_paths};
-use paka::{Archive, Error, PackOptions, PackedSize, Progress, default_threads};
+use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, failed_paths, fixed, fixed_codec};
+use paka::{Archive, CodecSetting, Error, PackOptions, PackedSize, Progress, default_threads};
 
 const SHARE_WITH_NO_ONE: u32 = 0;
 /// A position inside the first block: just past the archive header.
@@ -444,10 +444,10 @@ fn sources_that_are_empty_folders_of_the_same_name_are_accepted() {
 fn a_level_outside_the_range_is_rejected() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", b"x");
-	let options = PackOptions {
-		level: paka::LEVELS.end() + 1,
-		..PackOptions::default()
-	};
+	let options = fixed_codec(CodecSetting::Zstd {
+		level: paka::ZSTD_LEVELS.end() + 1,
+		long: false,
+	});
 
 	let packed = fixture.pack_sources(&["source"], &options);
 
@@ -461,10 +461,7 @@ fn a_block_size_outside_the_range_is_rejected() {
 	let sizes = paka::BLOCK_SIZES;
 
 	for block_size in [sizes.start() - 1, sizes.end() + 1] {
-		let options = PackOptions {
-			block_size,
-			..PackOptions::default()
-		};
+		let options = fixed(DEFAULT_CODEC, block_size);
 
 		let packed = fixture.pack_sources(&["source"], &options);
 

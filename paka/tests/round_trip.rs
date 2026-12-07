@@ -6,8 +6,8 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use common::{Fixture, KIBIBYTE, MEBIBYTE, data};
-use paka::PackOptions;
+use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, fixed, fixed_codec};
+use paka::{CodecSetting, Lzma2Level, PackOptions};
 
 /// Files up to this size share blocks; larger ones get blocks of their own.
 const SHARED_LIMIT: usize = 4 * MEBIBYTE;
@@ -122,10 +122,7 @@ fn files_around_a_block_size_other_than_the_default_are_restored_byte_for_byte()
 	{
 		fixture.write(&format!("source\\{number}.bin"), &data(len, number as u64));
 	}
-	let options = PackOptions {
-		block_size: 32 * KIBIBYTE as u32,
-		..PackOptions::default()
-	};
+	let options = fixed(DEFAULT_CODEC, 32 * KIBIBYTE as u32);
 
 	let summary = fixture.pack_with(&options);
 	fixture.extract_all();
@@ -291,24 +288,22 @@ fn the_read_only_attribute_is_restored() {
 }
 
 #[test]
-fn the_fastest_and_the_strongest_level_restore_the_same_data() {
-	for level in [*paka::LEVELS.start(), *paka::LEVELS.end()] {
+fn the_fastest_and_the_strongest_settings_restore_the_same_data() {
+	let zstd = |level| CodecSetting::Zstd { level, long: false };
+	let settings = [
+		zstd(*paka::ZSTD_LEVELS.start()),
+		zstd(*paka::ZSTD_LEVELS.end()),
+		CodecSetting::Lzma2(Lzma2Level::Fast),
+		CodecSetting::Lzma2(Lzma2Level::Maximum),
+	];
+	for codec in settings {
 		let fixture = Fixture::new();
 		fixture.write("source\\small.txt", &data(50 * KIBIBYTE, 1));
 		fixture.write("source\\large.bin", &data(SHARED_LIMIT + KIBIBYTE, 2));
-		let options = PackOptions {
-			level,
-			..PackOptions::default()
-		};
-
-		fixture.pack_with(&options);
+		fixture.pack_with(&fixed_codec(codec));
 		fixture.extract_all();
 
-		assert_eq!(
-			fixture.extracted_tree(),
-			fixture.source_tree(),
-			"level {level}"
-		);
+		assert_eq!(fixture.extracted_tree(), fixture.source_tree(), "{codec}");
 	}
 }
 
@@ -316,10 +311,7 @@ fn the_fastest_and_the_strongest_level_restore_the_same_data() {
 fn a_stronger_level_makes_a_smaller_archive() {
 	let fixture = Fixture::new();
 	fixture.write("source\\text.txt", &text(2 * MEBIBYTE));
-	let with_level = |level| PackOptions {
-		level,
-		..PackOptions::default()
-	};
+	let with_level = |level| fixed_codec(CodecSetting::Zstd { level, long: false });
 
 	let fast = fixture.pack_with(&with_level(1)).archive_bytes;
 	fs::remove_file(fixture.archive()).unwrap();
@@ -333,11 +325,7 @@ fn long_distance_matching_finds_repeats_beyond_the_window_of_the_level() {
 	let fixture = Fixture::new();
 	let half = data(2 * MEBIBYTE, 1);
 	fixture.write("source\\twice.bin", &[&half[..], &half[..]].concat());
-	let with_long_distance = |long_distance| PackOptions {
-		level: 1,
-		long_distance,
-		..PackOptions::default()
-	};
+	let with_long_distance = |long| fixed_codec(CodecSetting::Zstd { level: 1, long });
 
 	let near = fixture.pack_with(&with_long_distance(false)).archive_bytes;
 	fs::remove_file(fixture.archive()).unwrap();

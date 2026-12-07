@@ -5,8 +5,8 @@ mod common;
 use std::fs;
 use std::io::Write;
 
-use common::{Fixture, MEBIBYTE, data};
-use paka::{Error, Progress};
+use common::{Fixture, MEBIBYTE, data, fixed_codec};
+use paka::{CodecSetting, Error, Lzma2Level, PackOptions, Progress};
 
 fn add(fixture: &Fixture, sources: &[&str]) {
 	fixture
@@ -31,6 +31,42 @@ fn added_files_are_extracted_with_the_archived_ones() {
 	assert_eq!(
 		fs::read(fixture.path("extracted\\extra\\added.txt")).unwrap(),
 		b"added"
+	);
+}
+
+#[test]
+fn files_added_with_zstd_to_lzma2_blocks_are_extracted_with_the_archived_ones() {
+	assert_mixed_codecs_extract(lzma2(), PackOptions::default());
+}
+
+#[test]
+fn files_added_with_lzma2_to_zstd_blocks_are_extracted_with_the_archived_ones() {
+	assert_mixed_codecs_extract(PackOptions::default(), lzma2());
+}
+
+fn lzma2() -> PackOptions {
+	fixed_codec(CodecSetting::Lzma2(Lzma2Level::Fast))
+}
+
+/// Packs a file with one setting, adds another with the other, and extracts both.
+fn assert_mixed_codecs_extract(packed_with: PackOptions, added_with: PackOptions) {
+	let fixture = Fixture::new();
+	fixture.write("source\\kept.bin", &data(MEBIBYTE, 1));
+	fixture.pack_with(&packed_with);
+	fixture.write("extra\\added.bin", &data(MEBIBYTE, 2));
+
+	fixture
+		.add_sources_with(&["extra"], &added_with, &Progress::new())
+		.expect("adding succeeds");
+	fixture.extract_all();
+
+	assert_eq!(
+		fs::read(fixture.path("extracted\\source\\kept.bin")).unwrap(),
+		data(MEBIBYTE, 1)
+	);
+	assert_eq!(
+		fs::read(fixture.path("extracted\\extra\\added.bin")).unwrap(),
+		data(MEBIBYTE, 2)
 	);
 }
 

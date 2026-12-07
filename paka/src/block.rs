@@ -3,15 +3,14 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use zstd::bulk::Decompressor;
-
 use crate::archive::Archive;
+use crate::codec::Decoder;
 use crate::error::Error;
 use crate::positional::read_exact_at;
 
-/// A decompressor and the buffers of one block, reused from block to block.
+/// A decoder and the buffers of one block, reused from block to block.
 pub(crate) struct BlockLoader {
-	decompressor: Decompressor<'static>,
+	decoder: Decoder,
 	packed: Vec<u8>,
 	/// Grows to the largest block loaded; the loaded one takes its first `raw_len`
 	/// bytes.
@@ -28,8 +27,7 @@ pub(crate) struct LoadTimes {
 impl BlockLoader {
 	pub fn new() -> Result<Self, Error> {
 		Ok(BlockLoader {
-			decompressor: Decompressor::new()
-				.map_err(|error| Error::io("Cannot start the decompressor", error))?,
+			decoder: Decoder::new()?,
 			packed: Vec::new(),
 			raw: Vec::new(),
 			raw_len: 0,
@@ -46,7 +44,8 @@ impl BlockLoader {
 		read_exact_at(&archive.file, index.block_position[block as usize], packed)
 			.map_err(|error| Error::io("Cannot read the archive", error))?;
 		let decompress_started = Instant::now();
-		let decompressed = self.decompressor.decompress_to_buffer(packed, raw);
+		let codec = index.block_codec[block as usize];
+		let decompressed = self.decoder.decode(codec, packed, raw);
 		if decompressed.ok() != Some(raw.len()) {
 			return Err(Error::Corrupt(format!("block {block} is damaged")));
 		}

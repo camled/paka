@@ -6,11 +6,19 @@ use std::vec;
 
 use lexopt::prelude::*;
 use lexopt::{Error, Parser};
-use paka::{ExtractOptions, PackOptions, PackTask, Priority, default_threads};
+use paka::{
+	AutoCompression, CodecSetting, Compression, ExtractOptions, FixedCompression, Lzma2Level,
+	PackOptions, PackTask, Preference, Priority, default_threads,
+};
 
 use crate::commands::{Command, Extract, Find, Help, List, Pack, Prioritized};
 
 type Parsed = Result<Box<dyn Command>, Error>;
+
+/// The Zstandard level of fixed compression unless another is requested.
+const DEFAULT_ZSTD_LEVEL: i32 = 5;
+/// The block size of fixed compression unless another is requested.
+pub(crate) const DEFAULT_FIXED_BLOCK_SIZE: u32 = 4 << 20;
 
 /// The suffixes a size may end with, and the bytes each stands for.
 const SIZE_UNITS: [(char, u32); 3] = [('K', 1 << 10), ('M', 1 << 20), ('G', 1 << 30)];
@@ -38,17 +46,23 @@ fn pack(mut parser: Parser) -> Parsed {
 	let mut options = PackOptions::default();
 	let mut priority = Priority::default();
 	let mut values = Vec::new();
+	let mut auto = AutoArguments::default();
+	let mut fixed = FixedArguments::default();
 	while let Some(argument) = parser.next()? {
 		match argument {
-			Short('l') | Long("level") => options.level = parser.value()?.parse()?,
+			Long("prefer") => auto.preference = Some(parser.value()?.parse()?),
+			Long("min-speed") => auto.min_speed = Some(size(&mut parser)?),
+			Short('c') | Long("codec") => fixed.codec = Some(parser.value()?.string()?),
+			Short('l') | Long("level") => fixed.level = Some(parser.value()?.string()?),
 			Short('t') | Long("threads") => options.threads = parser.value()?.parse()?,
 			Short('p') | Long("priority") => priority = parser.value()?.parse()?,
-			Short('b') | Long("block") => options.block_size = size(&mut parser)?,
-			Long("long") => options.long_distance = true,
+			Short('b') | Long("block") => fixed.block_size = Some(size(&mut parser)?),
+			Long("long") => fixed.long = true,
 			Value(value) => values.push(value),
 			option => return Err(option.unexpected()),
 		}
 	}
+	options.compression = compression(auto, fixed)?;
 	let mut values = values.into_iter();
 	let archive = required(&mut values, "archive")?.into();
 	let sources: Vec<PathBuf> = values.map(PathBuf::from).collect();
@@ -104,6 +118,87 @@ fn extract(mut parser: Parser) -> Parsed {
 	};
 	let command = Box::new(extract);
 	Ok(Box::new(Prioritized { priority, command }))
+}
+
+/// The options of fixed compression, as given on the command line.
+#[derive(Default)]
+struct FixedArguments {
+	codec: Option<String>,
+	level: Option<String>,
+	long: bool,
+	block_size: Option<u32>,
+}
+
+impl FixedArguments {
+	fn are_given(&self) -> bool {
+		self.codec.is_some() || self.level.is_some() || self.long || self.block_size.is_some()
+	}
+
+	/// The fixed compression they ask for; what they leave out has its default.
+	fn compression(&self) -> Result<FixedCompression, Error> {
+		let codec = self.codec.as_deref().unwrap_or("zstd");
+		Ok(FixedCompression {
+			codec: codec_setting(codec, self.level.as_deref(), self.long)?,
+			block_size: self.block_size.unwrap_or(DEFAULT_FIXED_BLOCK_SIZE),
+		})
+	}
+}
+
+/// The options of automatic compression, as given on the command line.
+#[derive(Default)]
+struct AutoArguments {
+	preference: Option<Preference>,
+	min_speed: Option<u32>,
+}
+
+impl AutoArguments {
+	fn are_given(&self) -> bool {
+		self.preference.is_some() || self.min_speed.is_some()
+	}
+
+	/// The automatic compression they ask for; what they leave out has its default.
+	fn compression(&self) -> AutoCompression {
+		AutoCompression {
+			preference: self.preference.unwrap_or(Preference::Normal),
+			min_speed: self.min_speed.map(u64::from),
+		}
+	}
+}
+
+/// Automatic compression, or fixed compression if any of its options is given;
+/// not both.
+fn compression(auto: AutoArguments, fixed: FixedArguments) -> Result<Compression, Error> {
+	match (auto.are_given(), fixed.are_given()) {
+		(true, true) => Err(
+			"--prefer and --min-speed do not go with --codec, --level, --block or --long".into(),
+		),
+		(false, true) => Ok(Compression::Fixed(fixed.compression()?)),
+		(_, false) => Ok(Compression::Auto(auto.compression())),
+	}
+}
+
+/// The setting of the codec named on the command line, at the level given, or its
+/// default.
+fn codec_setting(codec: &str, level: Option<&str>, long: bool) -> Result<CodecSetting, Error> {
+	match codec {
+		"zstd" => Ok(CodecSetting::Zstd {
+			level: parsed(level)?.unwrap_or(DEFAULT_ZSTD_LEVEL),
+			long,
+		}),
+		"lzma" if long => Err("--long applies to zstd only".into()),
+		"lzma" => Ok(CodecSetting::Lzma2(
+			parsed(level)?.unwrap_or(Lzma2Level::Normal),
+		)),
+		unknown => Err(format!("Unknown codec: {unknown}; expected zstd or lzma").into()),
+	}
+}
+
+fn parsed<T: std::str::FromStr<Err: ToString>>(text: Option<&str>) -> Result<Option<T>, Error> {
+	let parse = |text: &str| {
+		text.parse()
+			.map_err(|error: T::Err| Error::from(error.to_string()))
+	};
+	text.map(parse).transpose()
 }
 
 /// The value of the option just read, as a size: bytes, or a number of the unit its

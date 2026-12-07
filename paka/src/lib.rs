@@ -10,33 +10,48 @@
 
 mod archive;
 mod block;
+mod choice;
+mod codec;
 mod contents;
+mod disk_gauge;
 mod duplicates;
 mod error;
 mod extract;
 mod format;
+#[cfg(test)]
+mod lab;
+mod ladder;
 mod lanes;
 mod layout;
 mod pack;
 mod path_key;
 mod positional;
 mod priority;
+mod probe;
 mod progress;
+mod regulator;
 pub mod report;
+mod resources;
 mod scan;
 mod search;
 mod statistics;
 mod task;
+mod tuner;
 mod win32;
 mod workers;
 
 use std::thread;
 
 pub use archive::{Archive, Entry, PackedSize, Selection};
+pub use choice::Preference;
+pub use codec::{CodecSetting, Lzma2Level, ZSTD_LEVELS};
 pub use contents::ContentReader;
 pub use error::{Error, Failure};
 pub use extract::ExtractOptions;
-pub use pack::{BLOCK_SIZES, DEFAULT_LEVEL, LEVELS, PackOptions, PackSummary};
+pub use pack::{
+	AutoCompression, BLOCK_SIZES, Compression, FixedCompression, PackOptions, PackSummary,
+	SettingUse,
+};
 pub use priority::Priority;
 pub use progress::{Counters, Progress, Stage};
 pub use scan::{Scan, SourceFile, scan};

@@ -8,11 +8,17 @@
 //! it is: bytes after that length are left by adding files that was interrupted,
 //! and a reader ignores them.
 //!
-//! Blocks and the index are independent frames of Zstandard. The file table is sorted by path, so the files of a directory are
+//! Blocks are independent frames of the [`Codec`] they name, the index is a frame
+//! of Zstandard. The file table is sorted by path, so the files of a directory are
 //! a contiguous range of it. Where the data of a file lies is up to the packer:
 //! every file names its block and its place there.
 //!
 //! The format grows so that a reader knows what it cannot read:
+//! - a new codec takes a new number, and a reader refuses a codec it does not know;
+//!   what a codec needs for decoding goes into its frames when it can, as with
+//!   Zstandard, which needs nothing more; what it needs from outside them, such as
+//!   a shared dictionary, goes into a section of the index, which a reader that
+//!   does not know the codec skips, refusing its blocks anyway;
 //! - a feature that a reader must not ignore, such as encryption, raises the version
 //!   in the header, and a reader refuses a version it does not know; a writer gives
 //!   the lowest version that describes the archive, so that a reader that knows less
@@ -45,7 +51,7 @@ pub(crate) const MAX_BLOCK_LEN: u32 = 1 << 30;
 /// Encoded sizes of the fixed-width parts of the index.
 const COUNTS_LEN: usize = 7 * 4;
 const FILE_RECORD_LEN: usize = 4 + 8 + 8 + 4 + 4 + 4;
-const BLOCK_RECORD_LEN: usize = 8 + 4 + 4;
+const BLOCK_RECORD_LEN: usize = 8 + 4 + 4 + 1;
 const DIRECTORY_RECORD_LEN: usize = 4;
 
 /// The header of an archive of `len` bytes that this version writes.
@@ -77,6 +83,25 @@ pub(crate) fn not_an_archive() -> Error {
 
 fn needs_newer_version() -> Error {
 	Error::Unsupported("it needs a newer version of Paka".into())
+}
+
+/// How a block is compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Codec {
+	Zstd = 1,
+	/// LZMA2 in an .xz frame, which names its dictionary and filters.
+	Lzma2 = 2,
+}
+
+impl Codec {
+	fn decode(id: u8) -> Result<Self, Error> {
+		match id {
+			1 => Ok(Codec::Zstd),
+			2 => Ok(Codec::Lzma2),
+			_ => Err(needs_newer_version()),
+		}
+	}
 }
 
 /// Fixed-size trailer locating the index.
@@ -187,6 +212,7 @@ pub(crate) struct Index {
 	pub block_position: Vec<u64>,
 	pub block_packed: Vec<u32>,
 	pub block_raw: Vec<u32>,
+	pub block_codec: Vec<Codec>,
 	pub empty_directories: PathPool,
 	/// Whether the index has sections this version does not know.
 	pub has_unknown_sections: bool,
@@ -206,6 +232,7 @@ impl Index {
 			block_position: Vec::new(),
 			block_packed: Vec::new(),
 			block_raw: Vec::new(),
+			block_codec: Vec::new(),
 			empty_directories: PathPool::default(),
 			has_unknown_sections: false,
 		}
@@ -245,6 +272,7 @@ impl Index {
 		merged.block_position = [&self.block_position[..], &added.block_position].concat();
 		merged.block_packed = [&self.block_packed[..], &added.block_packed].concat();
 		merged.block_raw = [&self.block_raw[..], &added.block_raw].concat();
+		merged.block_codec = [&self.block_codec[..], &added.block_codec].concat();
 		let first_added_block = self.block_count();
 		let replaced: HashSet<PathKey> = added.paths.iter().map(PathKey::of).collect();
 		let mut kept = (0..self.file_count())
@@ -321,6 +349,7 @@ impl Index {
 		put(&mut out, &self.block_position, u64::to_le_bytes);
 		put(&mut out, &self.block_packed, u32::to_le_bytes);
 		put(&mut out, &self.block_raw, u32::to_le_bytes);
+		put(&mut out, &self.block_codec, |codec| [codec as u8]);
 		put(&mut out, &self.empty_directories.ends, u32::to_le_bytes);
 		out.extend_from_slice(self.paths.text.as_bytes());
 		out.extend_from_slice(self.empty_directories.text.as_bytes());
@@ -356,6 +385,7 @@ impl Index {
 		let block_position = reader.numbers(blocks, u64::from_le_bytes)?;
 		let block_packed = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_raw = reader.numbers(blocks, u32::from_le_bytes)?;
+		let block_codec = reader.numbers(blocks, u8::from_le_bytes)?;
 		let empty_directory_ends = reader.numbers(empty_directories, u32::from_le_bytes)?;
 		let mut index = Index {
 			shared_limit,
@@ -372,6 +402,10 @@ impl Index {
 			block_position,
 			block_packed,
 			block_raw,
+			block_codec: block_codec
+				.into_iter()
+				.map(Codec::decode)
+				.collect::<Result<_, _>>()?,
 			empty_directories: PathPool {
 				text: reader.text(empty_directories_len)?,
 				ends: empty_directory_ends,
@@ -554,6 +588,7 @@ mod tests {
 		index.block_raw.push(3);
 		index.block_position.push(HEADER_LEN as u64);
 		index.block_packed.push(12);
+		index.block_codec.push(Codec::Zstd);
 		index
 	}
 
@@ -572,6 +607,7 @@ mod tests {
 		index.block_raw = block_raw.to_vec();
 		index.block_position = vec![HEADER_LEN as u64; block_raw.len()];
 		index.block_packed = vec![12; block_raw.len()];
+		index.block_codec = vec![Codec::Zstd; block_raw.len()];
 		index
 	}
 
@@ -586,6 +622,7 @@ mod tests {
 		assert_eq!(decoded.paths.get(0), "dir\\file.txt");
 		assert_eq!(decoded.lengths, [3]);
 		assert_eq!(decoded.block_packed, [12]);
+		assert_eq!(decoded.block_codec, [Codec::Zstd]);
 	}
 
 	#[test]
@@ -612,6 +649,20 @@ mod tests {
 		let decoded = Index::decode(&encoded, DATA_END).unwrap();
 
 		assert!(decoded.has_unknown_sections);
+	}
+
+	#[test]
+	fn decoding_rejects_a_block_of_an_unknown_codec() {
+		let encoded = index_with_one_file("file.txt").encode();
+		let codec_position = COUNTS_LEN + FILE_RECORD_LEN + BLOCK_RECORD_LEN - 1;
+		let mut changed = encoded.clone();
+		changed[codec_position] = Codec::Lzma2 as u8 + 1;
+
+		assert_eq!(encoded[codec_position], Codec::Zstd as u8);
+		assert!(matches!(
+			Index::decode(&changed, DATA_END),
+			Err(Error::Unsupported(_))
+		));
 	}
 
 	#[test]

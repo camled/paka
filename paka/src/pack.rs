@@ -1,45 +1,43 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::iter;
 use std::ops::RangeInclusive;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use zstd::bulk::Compressor;
-use zstd::zstd_safe::{CParameter, compress_bound};
+use zstd::zstd_safe::CParameter;
 
 use crate::archive::Archive;
+use crate::choice::{Policy, Preference};
+use crate::codec::{CodecSetting, Encoder, packed_bound};
+use crate::disk_gauge::{DiskGauge, Moment};
 use crate::duplicates::Duplicates;
 use crate::error::{Error, Failure};
-use crate::format::{Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
+use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
 use crate::lanes::{Lanes, even_starts};
 use crate::layout::Layout;
 use crate::positional::read_exact_at;
+use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, Stage};
+use crate::resources::{block_size_for, memory_budget, threads_fitting};
 use crate::scan::Scan;
+use crate::tuner::{Measurement, Tuner};
 use crate::{default_threads, duplicates, layout, report, win32, workers};
 
-/// Compression levels accepted by [`PackOptions`]: from fastest to strongest.
-pub const LEVELS: RangeInclusive<i32> = -7..=22;
-/// Compression level used unless another is requested.
-pub const DEFAULT_LEVEL: i32 = 5;
 /// Block sizes accepted by [`PackOptions::block_size`], in bytes.
 pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
 
 /// The index is small, so its level is fixed instead of following the data level.
 const INDEX_LEVEL: i32 = 3;
-/// The shortest window, as a power of two, that Zstandard accepts.
-const MIN_WINDOW_LOG: u32 = 10;
 const POISONED: &str = "a packing thread panicked while holding a lock";
-
-/// Block size used unless another is requested, in bytes.
-const DEFAULT_BLOCK_SIZE: u32 = 4 << 20;
 
 /// Sizes of the blocks an archive is made of, in bytes. Archives packed so far have
 /// both equal, but the format keeps them apart.
@@ -63,43 +61,71 @@ impl BlockSizes {
 /// How to pack.
 #[derive(Clone, Copy, Debug)]
 pub struct PackOptions {
-	/// Zstandard compression level, within [`LEVELS`].
-	pub level: i32,
+	/// How the blocks are compressed.
+	pub compression: Compression,
 	/// Number of worker threads, at least one.
 	pub threads: usize,
+}
+
+/// How the blocks of an archive are compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compression {
+	/// Each block with the setting that suits its data; the blocks are sized to the
+	/// data and the threads.
+	Auto(AutoCompression),
+	/// Every block with the same setting and of the same size.
+	Fixed(FixedCompression),
+}
+
+/// What [`Compression::Auto`] aims at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoCompression {
+	/// How the time packing takes is weighed against the size of the archive.
+	pub preference: Preference,
+	/// The bytes a second packing keeps up at least, at the cost of the size of the
+	/// archive, if given.
+	pub min_speed: Option<u64>,
+}
+
+/// The setting and the block size of [`Compression::Fixed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedCompression {
+	/// The codec of the blocks and its parameters.
+	pub codec: CodecSetting,
 	/// Size of the blocks of the archive in bytes, within [`BLOCK_SIZES`]: files
 	/// shorter than it share blocks of up to this size, longer ones are cut into
 	/// blocks of it. Larger blocks compress better; smaller ones make a single file
 	/// cheaper to extract and spread the work over more threads.
 	pub block_size: u32,
-	/// Whether to find repeats across the whole block, not only within the window of
-	/// the level: slower, but large blocks then compress far better.
-	pub long_distance: bool,
 }
 
 impl Default for PackOptions {
 	fn default() -> Self {
 		PackOptions {
-			level: DEFAULT_LEVEL,
+			compression: Compression::Auto(AutoCompression {
+				preference: Preference::Normal,
+				min_speed: None,
+			}),
 			threads: default_threads(),
-			block_size: DEFAULT_BLOCK_SIZE,
-			long_distance: false,
 		}
 	}
 }
 
 impl PackOptions {
 	fn validate(&self) -> Result<(), Error> {
-		if !LEVELS.contains(&self.level) {
-			return Err(Error::Invalid(format!(
-				"The compression level must be between {} and {}",
-				LEVELS.start(),
-				LEVELS.end()
-			)));
+		if let Compression::Fixed(fixed) = self.compression {
+			fixed.validate()?;
 		}
 		if self.threads == 0 {
 			return Err(Error::Invalid("At least one thread is needed".into()));
 		}
+		Ok(())
+	}
+}
+
+impl FixedCompression {
+	fn validate(&self) -> Result<(), Error> {
+		self.codec.validate()?;
 		if !BLOCK_SIZES.contains(&self.block_size) {
 			return Err(Error::Invalid(format!(
 				"A block size must be between {} and {}",
@@ -108,6 +134,31 @@ impl PackOptions {
 			)));
 		}
 		Ok(())
+	}
+}
+
+impl fmt::Display for Compression {
+	fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Compression::Auto(AutoCompression {
+				preference,
+				min_speed: None,
+			}) => write!(formatter, "automatic, {preference}"),
+			Compression::Auto(AutoCompression {
+				preference,
+				min_speed: Some(speed),
+			}) => write!(
+				formatter,
+				"automatic, {preference}, at least {}/s",
+				report::bytes(*speed)
+			),
+			Compression::Fixed(fixed) => write!(
+				formatter,
+				"{}, block size {}",
+				fixed.codec,
+				report::bytes(u64::from(fixed.block_size))
+			),
+		}
 	}
 }
 
@@ -126,6 +177,20 @@ pub struct PackSummary {
 	pub index_time: Duration,
 	/// Files that could not be read and were left out.
 	pub failures: Vec<Failure>,
+	/// The settings the blocks were compressed with, in the order of their first
+	/// use.
+	pub settings: Vec<SettingUse>,
+}
+
+/// The blocks compressed with one setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingUse {
+	pub setting: CodecSetting,
+	pub blocks: u32,
+	/// The size of the blocks before compression.
+	pub bytes: u64,
+	/// The size of the blocks after compression.
+	pub packed_bytes: u64,
 }
 
 impl Scan {
@@ -142,7 +207,7 @@ impl Scan {
 		options.validate()?;
 		let mut writer = ArchiveWriter::create(archive)?;
 		writer.append(&encode_header(0))?;
-		let blocks = BlockSizes::equal(options.block_size);
+		let blocks = BlockSizes::equal(self.block_size(options));
 		let written = self.write_blocks(&mut writer, options, blocks, progress)?;
 		let index_started = Instant::now();
 		write_index(&mut writer, &written.index)?;
@@ -214,6 +279,17 @@ impl Scan {
 		Ok(written.summary(writer.position, index_started.elapsed()))
 	}
 
+	/// The size of the blocks of a new archive.
+	fn block_size(&self, options: &PackOptions) -> u32 {
+		match options.compression {
+			Compression::Auto(_) => {
+				let total = self.files().iter().map(|file| file.size()).sum();
+				block_size_for(total, options.threads)
+			}
+			Compression::Fixed(fixed) => fixed.block_size,
+		}
+	}
+
 	/// Writes the blocks of the scanned files, of the given sizes, where the writer
 	/// stands and describes them.
 	fn write_blocks(
@@ -231,16 +307,31 @@ impl Scan {
 		progress.enter(Stage::Packing);
 		progress.block_done(&duplicates_report(&layout.index, originals));
 		let blocks = layout.index.block_count() as usize;
-		let workers = options.threads.min(blocks);
+		let largest_block = layout.index.block_raw.iter().copied().max().unwrap_or(0) as usize;
+		let total = layout
+			.index
+			.block_raw
+			.iter()
+			.map(|&len| u64::from(len))
+			.sum();
+		let threads = options.threads.min(blocks);
+		let (policy, workers) =
+			plan_compression(options.compression, threads, largest_block, total)?;
 		let lane_starts: Vec<usize> = even_starts(workers, blocks).collect();
+		let gate = (policy.learns_disk() && workers > 1).then(|| Gate {
+			barrier: Barrier::new(workers),
+			gauge: Mutex::new(DiskGauge::new(workers)),
+		});
 		let packer = Packer {
 			scan: self,
 			layout: &layout,
 			duplicates: &duplicates,
-			level: options.level,
-			long_distance: options.long_distance,
+			policy,
+			largest_block,
 			progress,
 			lanes: Lanes::new(&lane_starts, blocks),
+			gate,
+			started: Instant::now(),
 			has_failed: AtomicBool::new(false),
 			output: Mutex::new(Output::new(writer, layout.index.block_count())),
 			skipped: Mutex::default(),
@@ -250,10 +341,16 @@ impl Scan {
 		let mut index = layout.index;
 		index.block_position = packed.block_position;
 		index.block_packed = packed.block_packed;
+		index.block_codec = packed.block_codec;
+		let settings = packed.settings;
 		progress.enter(Stage::Indexing);
 		leave_out(&mut index, packed.skipped.keys().copied());
 		let failures = skipped_failures(&index, packed.skipped);
-		Ok(Written { index, failures })
+		Ok(Written {
+			index,
+			failures,
+			settings,
+		})
 	}
 }
 
@@ -263,6 +360,8 @@ struct Written {
 	index: Index,
 	/// Files that could not be read and were left out.
 	failures: Vec<Failure>,
+	/// The settings the blocks were compressed with.
+	settings: Vec<SettingUse>,
 }
 
 impl Written {
@@ -274,6 +373,7 @@ impl Written {
 			blocks: self.index.block_count(),
 			index_time,
 			failures: self.failures,
+			settings: self.settings,
 		}
 	}
 }
@@ -316,8 +416,8 @@ fn skipped_failures(index: &Index, skipped: BTreeMap<u32, String>) -> Vec<Failur
 
 fn write_index(writer: &mut ArchiveWriter, index: &Index) -> Result<(), Error> {
 	let raw = index.encode();
-	let packed = compressor(INDEX_LEVEL)?
-		.compress(&raw)
+	let packed = index_compressor()
+		.and_then(|mut compressor| compressor.compress(&raw))
 		.map_err(|error| Error::io("Cannot compress the index", error))?;
 	let too_large = |_| Error::Invalid("The index of the archive exceeds 4 GiB".into());
 	let footer = Footer {
@@ -329,37 +429,45 @@ fn write_index(writer: &mut ArchiveWriter, index: &Index) -> Result<(), Error> {
 	writer.append(&footer.encode())
 }
 
-/// A compressor whose frames carry a checksum, verified on decompression.
-fn compressor(level: i32) -> Result<Compressor<'static>, Error> {
-	let mut compressor = Compressor::new(level).map_err(cannot_start_compressor)?;
-	compressor
-		.set_parameter(CParameter::ChecksumFlag(true))
-		.map_err(cannot_start_compressor)?;
+/// A compressor of the index whose frames carry a checksum, verified on
+/// decompression.
+fn index_compressor() -> io::Result<Compressor<'static>> {
+	let mut compressor = Compressor::new(INDEX_LEVEL)?;
+	compressor.set_parameter(CParameter::ChecksumFlag(true))?;
 	Ok(compressor)
 }
 
-/// A [`compressor`] whose window spans the whole of the longest block, and which
-/// finds repeats that lie far apart in it.
-fn long_distance_compressor(
-	level: i32,
-	longest_block: usize,
-) -> Result<Compressor<'static>, Error> {
-	let window_log = longest_block
-		.next_power_of_two()
-		.trailing_zeros()
-		.max(MIN_WINDOW_LOG);
-	let mut compressor = compressor(level)?;
-	compressor
-		.set_parameter(CParameter::WindowLog(window_log))
-		.map_err(cannot_start_compressor)?;
-	compressor
-		.set_parameter(CParameter::EnableLongDistanceMatching(true))
-		.map_err(cannot_start_compressor)?;
-	Ok(compressor)
-}
-
-fn cannot_start_compressor(error: io::Error) -> Error {
-	Error::io("Cannot start the compressor", error)
+/// The policy that sets the codec of each block, and how many of the `threads`
+/// run it within the memory budget. The automatic choice keeps the threads and
+/// drops the rungs that take too much memory for them; only when the fastest does,
+/// it drops threads.
+fn plan_compression(
+	compression: Compression,
+	threads: usize,
+	largest_block: usize,
+	total: u64,
+) -> Result<(Policy, usize), Error> {
+	let budget = memory_budget()?;
+	let buffers = (largest_block + packed_bound(largest_block)) as u64;
+	let fitting =
+		|setting: CodecSetting| threads_fitting(budget, buffers + setting.memory(largest_block));
+	Ok(match compression {
+		Compression::Fixed(fixed) => (
+			Policy::Fixed(fixed.codec),
+			threads.min(fitting(fixed.codec)),
+		),
+		Compression::Auto(auto) => {
+			let preference = auto.preference;
+			let rungs = preference.rungs();
+			let workers = threads.min(fitting(rungs[0].setting));
+			let fit = rungs
+				.iter()
+				.take_while(|rung| fitting(rung.setting) >= workers)
+				.count();
+			let tuner = Tuner::new(preference, &rungs[..fit], workers, total, auto.min_speed);
+			(Policy::Auto(Box::new(Mutex::new(tuner))), workers)
+		}
+	})
 }
 
 /// Appends to the archive file, strictly sequentially. Until [`ArchiveWriter::keep`]
@@ -451,25 +559,45 @@ struct Output<'a> {
 	writer: &'a mut ArchiveWriter,
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
+	block_codec: Vec<Codec>,
+	settings: Vec<SettingUse>,
 }
 
 /// What the packing threads produced besides the block data.
 struct Packed {
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
+	block_codec: Vec<Codec>,
+	settings: Vec<SettingUse>,
 	/// Unreadable files and why, by file number.
 	skipped: BTreeMap<u32, String>,
 }
+
+/// Holds every thread but the first until the first has read its first block
+/// alone; then measures the first reads of the others, at once.
+struct Gate {
+	barrier: Barrier,
+	gauge: Mutex<DiskGauge>,
+}
+
+/// A worker's block packer, if one could be made.
+type PackerResult<'p, 'a> = Result<BlockPacker<'p, 'a>, Error>;
+/// A worker's block packer, and its first block read with the time that took.
+type FirstRead<'p, 'a> = Result<(BlockPacker<'p, 'a>, Option<(u32, Duration)>), Error>;
 
 /// State shared by the packing threads.
 struct Packer<'a> {
 	scan: &'a Scan,
 	layout: &'a Layout,
 	duplicates: &'a Duplicates,
-	level: i32,
-	long_distance: bool,
+	/// Sets the codec of each block.
+	policy: Policy,
+	largest_block: usize,
 	progress: &'a Progress,
 	lanes: Lanes,
+	/// Where the policy learns what the disks give.
+	gate: Option<Gate>,
+	started: Instant,
 	has_failed: AtomicBool,
 	output: Mutex<Output<'a>>,
 	/// Unreadable files and why, by file number.
@@ -482,11 +610,37 @@ impl<'a> Output<'a> {
 			writer,
 			block_position: vec![0; blocks as usize],
 			block_packed: vec![0; blocks as usize],
+			block_codec: vec![Codec::Zstd; blocks as usize],
+			settings: Vec::new(),
 		}
+	}
+
+	/// Counts a block compressed with a setting.
+	fn count_use(&mut self, setting: CodecSetting, raw_len: usize, packed_len: usize) {
+		let index = match self
+			.settings
+			.iter()
+			.position(|used| used.setting == setting)
+		{
+			Some(index) => index,
+			None => {
+				self.settings.push(SettingUse {
+					setting,
+					blocks: 0,
+					bytes: 0,
+					packed_bytes: 0,
+				});
+				self.settings.len() - 1
+			}
+		};
+		let used = &mut self.settings[index];
+		used.blocks += 1;
+		used.bytes += raw_len as u64;
+		used.packed_bytes += packed_len as u64;
 	}
 }
 
-impl Packer<'_> {
+impl<'a> Packer<'a> {
 	fn run(&self, workers: usize) -> Result<(), Error> {
 		let results = workers::run(workers, "a packing thread panicked", |worker| {
 			self.work(worker)
@@ -500,13 +654,78 @@ impl Packer<'_> {
 
 	fn work(&self, worker: usize) -> Result<(), Error> {
 		let pack_blocks = || {
-			let mut packer = BlockPacker::new(self)?;
+			let packer = BlockPacker::new(self);
+			let (mut packer, first) = match &self.gate {
+				Some(gate) if worker == 0 => self.read_alone(gate, packer),
+				Some(gate) => self.read_in_round(gate, worker, packer),
+				None => packer.map(|packer| (packer, None)),
+			}?;
+			if let Some((block, read_time)) = first {
+				packer.compress(block, read_time)?;
+			}
 			while let Some(block) = self.claim_block(worker) {
 				packer.pack(block)?;
 			}
 			Ok(())
 		};
 		pack_blocks().inspect_err(|_| self.has_failed.store(true, Relaxed))
+	}
+
+	/// The first thread's first read, alone: where the disks are measured, before
+	/// the others start. Lets them start whatever came of it.
+	fn read_alone<'p>(&'p self, gate: &Gate, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
+		let read = self.read_first_block(0, packer);
+		let mut gauge = gate.gauge.lock().expect(POISONED);
+		if let Ok((_, Some((block, read_time)))) = &read {
+			gauge.read_alone(self.raw_len(*block), *read_time);
+		}
+		gauge.open(Moment::now());
+		drop(gauge);
+		gate.barrier.wait();
+		read
+	}
+
+	/// The first read of another thread, once the first thread's is in, at once
+	/// with the others; the last of them tells the policy what the disks gave.
+	fn read_in_round<'p>(
+		&'p self,
+		gate: &Gate,
+		worker: usize,
+		packer: PackerResult<'p, 'a>,
+	) -> FirstRead<'p, 'a> {
+		gate.barrier.wait();
+		let read = self.read_first_block(worker, packer);
+		let bytes = match &read {
+			Ok((_, Some((block, _)))) => self.raw_len(*block),
+			_ => 0,
+		};
+		let disk = gate
+			.gauge
+			.lock()
+			.expect(POISONED)
+			.read_in_round(bytes, Moment::now());
+		if let Some(disk) = disk {
+			self.policy.learn_disk(disk);
+		}
+		read
+	}
+
+	/// Reads the first block of a worker, if any, into its block packer.
+	fn read_first_block<'p>(
+		&'p self,
+		worker: usize,
+		packer: PackerResult<'p, 'a>,
+	) -> FirstRead<'p, 'a> {
+		packer.map(|mut packer| {
+			let first = self
+				.claim_block(worker)
+				.map(|block| (block, packer.read_timed(block)));
+			(packer, first)
+		})
+	}
+
+	fn raw_len(&self, block: u32) -> u64 {
+		u64::from(self.layout.index.block_raw[block as usize])
 	}
 
 	/// Takes the next block for a worker; `None` when the work is over or has been
@@ -550,10 +769,18 @@ impl Packer<'_> {
 		}
 	}
 
-	fn append(&self, block: u32, packed: &[u8]) -> Result<(), Error> {
+	fn append(
+		&self,
+		block: u32,
+		setting: CodecSetting,
+		raw_len: usize,
+		packed: &[u8],
+	) -> Result<(), Error> {
 		let mut output = self.output.lock().expect(POISONED);
 		output.block_position[block as usize] = output.writer.position;
 		output.block_packed[block as usize] = packed.len() as u32;
+		output.block_codec[block as usize] = setting.codec();
+		output.count_use(setting, raw_len, packed.len());
 		output.writer.append(packed)
 	}
 
@@ -562,54 +789,101 @@ impl Packer<'_> {
 		Packed {
 			block_position: output.block_position,
 			block_packed: output.block_packed,
+			block_codec: output.block_codec,
+			settings: output.settings,
 			skipped: self.skipped.into_inner().expect(POISONED),
 		}
 	}
 }
 
-/// One packing thread: its compressor and buffers live for the whole run.
+/// One packing thread: its encoder and buffers live for the whole run.
 struct BlockPacker<'p, 'a> {
 	packer: &'p Packer<'a>,
-	compressor: Compressor<'static>,
+	probe: Probe,
+	encoder: Encoder,
 	raw: Vec<u8>,
 	packed: Vec<u8>,
+	/// Where a trial compresses the block to, sized on the first.
+	tried: Vec<u8>,
+}
+
+/// Compresses a block with a setting into `packed`; tells what came of it.
+fn measure(
+	encoder: &mut Encoder,
+	setting: CodecSetting,
+	raw: &[u8],
+	packed: &mut [u8],
+) -> Result<Measurement, Error> {
+	let started = Instant::now();
+	let packed_len = encoder.encode(setting, raw, packed)?;
+	Ok(Measurement {
+		packed_bytes: packed_len as u64,
+		codec_time: started.elapsed(),
+	})
 }
 
 impl<'p, 'a> BlockPacker<'p, 'a> {
 	fn new(packer: &'p Packer<'a>) -> Result<Self, Error> {
-		let block_lengths = packer.layout.index.block_raw.iter();
-		let largest_block = block_lengths.copied().max().unwrap_or(0) as usize;
+		let largest_block = packer.largest_block;
 		Ok(BlockPacker {
 			packer,
-			compressor: match packer.long_distance {
-				true => long_distance_compressor(packer.level, largest_block)?,
-				false => compressor(packer.level)?,
-			},
+			probe: Probe::new()?,
+			encoder: Encoder::new(largest_block)?,
 			raw: vec![0; largest_block],
-			packed: vec![0; compress_bound(largest_block)],
+			packed: vec![0; packed_bound(largest_block)],
+			tried: Vec::new(),
 		})
 	}
 
 	fn pack(&mut self, block: u32) -> Result<(), Error> {
-		let packer = self.packer;
-		let raw_len = packer.layout.index.block_raw[block as usize] as usize;
+		let read_time = self.read_timed(block);
+		self.compress(block, read_time)
+	}
+
+	/// Reads a block into the raw buffer; tells how long that took.
+	fn read_timed(&mut self, block: u32) -> Duration {
 		let read_started = Instant::now();
 		self.read(block);
+		read_started.elapsed()
+	}
+
+	/// Compresses a block read into the raw buffer, in `read_time`, and appends it
+	/// to the archive.
+	fn compress(&mut self, block: u32, read_time: Duration) -> Result<(), Error> {
+		let packer = self.packer;
+		let raw_len = packer.layout.index.block_raw[block as usize] as usize;
 		let compress_started = Instant::now();
-		let packed_len = self
-			.compressor
-			.compress_to_buffer(&self.raw[..raw_len], &mut self.packed[..])
-			.map_err(|error| Error::io("Compression failed", error))?;
+		let raw = &self.raw[..raw_len];
+		let choice = packer.policy.choose(raw, &mut self.probe)?;
+		let own = measure(&mut self.encoder, choice.setting, raw, &mut self.packed)?;
+		let trial = match choice.trial {
+			Some(setting) => {
+				self.tried.resize(self.packed.len(), 0);
+				Some(measure(&mut self.encoder, setting, raw, &mut self.tried)?)
+			}
+			None => None,
+		};
+		let (setting, kept) = match (choice.trial, trial) {
+			(Some(setting), Some(trial)) if trial.packed_bytes < own.packed_bytes => {
+				std::mem::swap(&mut self.packed, &mut self.tried);
+				(setting, trial)
+			}
+			_ => (choice.setting, own),
+		};
+		let packed_len = kept.packed_bytes as usize;
 		let write_started = Instant::now();
-		packer.append(block, &self.packed[..packed_len])?;
-		packer.progress.block_done(&BlockReport {
+		packer.append(block, setting, raw_len, &self.packed[..packed_len])?;
+		let report = BlockReport {
 			files: packer.layout.files_ending_in(block),
 			bytes: raw_len as u64,
 			packed_bytes: packed_len as u64,
-			read_time: compress_started - read_started,
+			read_time,
 			codec_time: write_started - compress_started,
 			write_time: write_started.elapsed(),
-		});
+			read_end: compress_started - packer.started,
+		};
+		packer.policy.record(choice, own, trial, &report);
+		packer.progress.block_done(&report);
 		Ok(())
 	}
 

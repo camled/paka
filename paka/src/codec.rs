@@ -1,0 +1,453 @@
+//! The codecs that compress blocks, and the settings they run with.
+
+use std::fmt;
+use std::io;
+use std::ops::RangeInclusive;
+use std::str::FromStr;
+
+use liblzma::stream::{Action, Check, Filters, LzmaOptions, MatchFinder, Mode, Status, Stream};
+use zstd::bulk::{Compressor, Decompressor};
+use zstd::zstd_safe::{CParameter, compress_bound};
+
+use crate::error::Error;
+use crate::format::Codec;
+
+/// Zstandard levels: from fastest to strongest.
+pub const ZSTD_LEVELS: RangeInclusive<i32> = -7..=22;
+
+/// The smallest window and dictionary a codec is given, as a power of two.
+const MIN_WINDOW_LOG: u32 = 12;
+const MIB: u32 = 1 << 20;
+/// What a Zstandard compressor takes besides its window, at most: the match
+/// finder of the strongest levels.
+const ZSTD_TABLES: u64 = 96 << 20;
+
+/// How blocks are compressed: a codec and its parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodecSetting {
+	/// Zstandard at a level of [`ZSTD_LEVELS`]. With `long`, its window spans the
+	/// whole block and it finds repeats far apart in it: slower, but large blocks
+	/// then compress far better.
+	Zstd { level: i32, long: bool },
+	/// LZMA2 in an .xz frame. On data such as database pages it makes archives
+	/// half the size Zstandard makes, several times slower; it decompresses at a
+	/// fifth of the speed of Zstandard.
+	Lzma2(Lzma2Level),
+}
+
+/// The settings of LZMA2 worth having, from fastest to strongest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lzma2Level {
+	/// Picks the first match that will do: as fast as Zstandard at level 9, and
+	/// smaller.
+	Fast,
+	/// Weighs the matches against each other.
+	Normal,
+	/// Searches a binary tree for the longest matches: half as fast again.
+	Strong,
+	/// The longest matches in a window of 64 MiB: half as fast as strong, for a few
+	/// percent.
+	Maximum,
+}
+
+impl CodecSetting {
+	/// The codec the blocks are compressed with.
+	pub(crate) fn codec(&self) -> Codec {
+		match self {
+			CodecSetting::Zstd { .. } => Codec::Zstd,
+			CodecSetting::Lzma2(_) => Codec::Lzma2,
+		}
+	}
+
+	/// The memory a thread compressing blocks of up to `block_len` bytes takes,
+	/// roughly.
+	pub(crate) fn memory(&self, block_len: usize) -> u64 {
+		let window = u64::from(window_len(block_len));
+		match self {
+			CodecSetting::Zstd { long: true, .. } => window + ZSTD_TABLES,
+			CodecSetting::Zstd { long: false, .. } => ZSTD_TABLES,
+			CodecSetting::Lzma2(level) => level.memory(block_len),
+		}
+	}
+
+	pub(crate) fn validate(&self) -> Result<(), Error> {
+		match self {
+			CodecSetting::Zstd { level, .. } if !ZSTD_LEVELS.contains(level) => {
+				Err(Error::Invalid(format!(
+					"The Zstandard level must be between {} and {}",
+					ZSTD_LEVELS.start(),
+					ZSTD_LEVELS.end()
+				)))
+			}
+			_ => Ok(()),
+		}
+	}
+}
+
+impl Lzma2Level {
+	/// Every level, from fastest to strongest.
+	pub const ALL: [Lzma2Level; 4] = [
+		Lzma2Level::Fast,
+		Lzma2Level::Normal,
+		Lzma2Level::Strong,
+		Lzma2Level::Maximum,
+	];
+
+	/// The name a level goes by on the command line.
+	pub fn name(&self) -> &'static str {
+		match self {
+			Lzma2Level::Fast => "fast",
+			Lzma2Level::Normal => "normal",
+			Lzma2Level::Strong => "strong",
+			Lzma2Level::Maximum => "max",
+		}
+	}
+
+	/// The options of the encoder for a block of `block_len` bytes: its dictionary
+	/// spans no more than the block.
+	fn options(&self, block_len: usize) -> LzmaOptions {
+		let parameters = self.parameters();
+		let mut options = LzmaOptions::new_preset(6).expect("preset 6 exists");
+		options
+			.mode(parameters.mode)
+			.match_finder(parameters.finder)
+			.dict_size(parameters.dictionary.min(window_len(block_len)))
+			.nice_len(parameters.nice_len)
+			.depth(parameters.depth);
+		options
+	}
+
+	/// What the encoder takes, after the table of the documentation of xz: hash
+	/// chains about 8 times the dictionary, binary trees about 12 times.
+	fn memory(&self, block_len: usize) -> u64 {
+		let parameters = self.parameters();
+		let dictionary = u64::from(parameters.dictionary.min(window_len(block_len)));
+		match parameters.finder {
+			MatchFinder::BinaryTree2 | MatchFinder::BinaryTree3 | MatchFinder::BinaryTree4 => {
+				12 * dictionary
+			}
+			MatchFinder::HashChain3 | MatchFinder::HashChain4 => 8 * dictionary,
+		}
+	}
+
+	fn parameters(&self) -> LzmaParameters {
+		match self {
+			Lzma2Level::Fast => LzmaParameters {
+				mode: Mode::Fast,
+				finder: MatchFinder::HashChain3,
+				dictionary: 16 * MIB,
+				nice_len: 16,
+				depth: 1,
+			},
+			Lzma2Level::Normal => LzmaParameters {
+				mode: Mode::Normal,
+				finder: MatchFinder::HashChain4,
+				dictionary: 16 * MIB,
+				nice_len: 32,
+				depth: 4,
+			},
+			Lzma2Level::Strong => LzmaParameters {
+				mode: Mode::Normal,
+				finder: MatchFinder::BinaryTree4,
+				dictionary: 16 * MIB,
+				nice_len: 32,
+				depth: 0,
+			},
+			Lzma2Level::Maximum => LzmaParameters {
+				mode: Mode::Normal,
+				finder: MatchFinder::BinaryTree4,
+				dictionary: 64 * MIB,
+				nice_len: 64,
+				depth: 0,
+			},
+		}
+	}
+}
+
+impl fmt::Display for CodecSetting {
+	fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			CodecSetting::Zstd { level, long: false } => {
+				write!(formatter, "Zstandard level {level}")
+			}
+			CodecSetting::Zstd { level, long: true } => {
+				write!(formatter, "Zstandard level {level}, long distance")
+			}
+			CodecSetting::Lzma2(level) => write!(formatter, "LZMA2 {}", level.name()),
+		}
+	}
+}
+
+impl FromStr for Lzma2Level {
+	type Err = Error;
+
+	/// Reads the [`Lzma2Level::name`] of a level.
+	fn from_str(text: &str) -> Result<Self, Error> {
+		Lzma2Level::ALL
+			.into_iter()
+			.find(|level| level.name() == text)
+			.ok_or_else(|| {
+				Error::Invalid(format!(
+					"Unknown LZMA2 level: {text}; expected fast, normal, strong or max"
+				))
+			})
+	}
+}
+
+/// The parameters of LZMA2 that the levels set; the rest are those of preset 6.
+struct LzmaParameters {
+	mode: Mode,
+	finder: MatchFinder,
+	dictionary: u32,
+	nice_len: u32,
+	/// How far the match finder searches; 0 lets the encoder choose.
+	depth: u32,
+}
+
+/// The smallest power of two that holds a block, which serves as its window.
+fn window_len(block_len: usize) -> u32 {
+	let len = u32::try_from(block_len.next_power_of_two()).unwrap_or(u32::MAX);
+	len.max(1 << MIN_WINDOW_LOG)
+}
+
+/// The room the compressed form of a block of `block_len` bytes may take, whatever
+/// the codec.
+pub(crate) fn packed_bound(block_len: usize) -> usize {
+	// SAFETY: the function only computes a number.
+	let lzma = unsafe { liblzma_sys::lzma_stream_buffer_bound(block_len) };
+	compress_bound(block_len).max(lzma)
+}
+
+/// Compresses blocks on one thread, reusing what it can from block to block.
+pub(crate) struct Encoder {
+	zstd: Compressor<'static>,
+	/// The window of Zstandard with `long`: it spans the largest block.
+	long_window_log: u32,
+}
+
+impl Encoder {
+	/// An encoder of blocks of up to `largest_block` bytes.
+	pub fn new(largest_block: usize) -> Result<Self, Error> {
+		let mut zstd = Compressor::new(0).map_err(cannot_start)?;
+		// The frames carry a checksum, verified on decompression.
+		zstd.set_parameter(CParameter::ChecksumFlag(true))
+			.map_err(cannot_start)?;
+		Ok(Encoder {
+			zstd,
+			long_window_log: window_len(largest_block).trailing_zeros(),
+		})
+	}
+
+	/// Compresses a block into `packed`, which holds [`packed_bound`] bytes of it;
+	/// gives the length of the compressed block.
+	pub fn encode(
+		&mut self,
+		setting: CodecSetting,
+		raw: &[u8],
+		packed: &mut [u8],
+	) -> Result<usize, Error> {
+		let encoded = match setting {
+			CodecSetting::Zstd { level, long } => self.encode_zstd(level, long, raw, packed),
+			CodecSetting::Lzma2(level) => encode_lzma2(level, raw, packed),
+		};
+		encoded.map_err(|error| Error::io("Compression failed", error))
+	}
+
+	fn encode_zstd(
+		&mut self,
+		level: i32,
+		long: bool,
+		raw: &[u8],
+		packed: &mut [u8],
+	) -> io::Result<usize> {
+		// A window of 0 is that of the level.
+		let window_log = if long { self.long_window_log } else { 0 };
+		self.zstd
+			.set_parameter(CParameter::CompressionLevel(level))?;
+		self.zstd.set_parameter(CParameter::WindowLog(window_log))?;
+		self.zstd
+			.set_parameter(CParameter::EnableLongDistanceMatching(long))?;
+		self.zstd.compress_to_buffer(raw, packed)
+	}
+}
+
+fn encode_lzma2(level: Lzma2Level, raw: &[u8], packed: &mut [u8]) -> io::Result<usize> {
+	let mut filters = Filters::new();
+	filters.lzma2(&level.options(raw.len()));
+	let mut stream = Stream::new_stream_encoder(&filters, Check::Crc64)?;
+	finish(&mut stream, raw, packed)
+}
+
+/// Decompresses blocks on one thread, reusing what it can from block to block.
+pub(crate) struct Decoder {
+	zstd: Decompressor<'static>,
+}
+
+impl Decoder {
+	pub fn new() -> Result<Self, Error> {
+		let zstd = Decompressor::new()
+			.map_err(|error| Error::io("Cannot start the decompressor", error))?;
+		Ok(Decoder { zstd })
+	}
+
+	/// Decompresses a block of the codec into `raw`; gives the length of the data.
+	pub fn decode(&mut self, codec: Codec, packed: &[u8], raw: &mut [u8]) -> io::Result<usize> {
+		match codec {
+			Codec::Zstd => self.zstd.decompress_to_buffer(packed, raw),
+			Codec::Lzma2 => decode_lzma2(packed, raw),
+		}
+	}
+}
+
+/// Decodes an .xz frame. Its dictionary spans no more than the block, so a frame
+/// that asks for more memory is refused instead of being given it.
+fn decode_lzma2(packed: &[u8], raw: &mut [u8]) -> io::Result<usize> {
+	let memory_limit = u64::from(window_len(raw.len())) + u64::from(MIB);
+	let mut stream = Stream::new_stream_decoder(memory_limit, 0)?;
+	finish(&mut stream, packed, raw)
+}
+
+/// Runs a stream over all of `input` into `output`; gives the length of the
+/// output. The stream must end exactly where the input does.
+fn finish(stream: &mut Stream, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
+	loop {
+		let consumed = stream.total_in() as usize;
+		let produced = stream.total_out() as usize;
+		let status = stream.process(&input[consumed..], &mut output[produced..], Action::Finish)?;
+		let is_stuck =
+			stream.total_in() as usize == consumed && stream.total_out() as usize == produced;
+		match status {
+			Status::StreamEnd if stream.total_in() as usize == input.len() => {
+				return Ok(stream.total_out() as usize);
+			}
+			Status::StreamEnd => {
+				return Err(io::Error::other("data follows the end of the stream"));
+			}
+			_ if is_stuck => return Err(io::Error::other("the stream does not fit its room")),
+			_ => {}
+		}
+	}
+}
+
+fn cannot_start(error: io::Error) -> Error {
+	Error::io("Cannot start the compressor", error)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	const LEN: usize = 1 << 20;
+
+	/// Text with repeats near and far, so that every setting compresses it.
+	fn sample() -> Vec<u8> {
+		(0..LEN as u32)
+			.flat_map(|number| format!("{} ", number % 9973).into_bytes())
+			.take(LEN)
+			.collect()
+	}
+
+	fn round_trip(setting: CodecSetting) -> Vec<u8> {
+		let raw = sample();
+		let mut packed = vec![0; packed_bound(raw.len())];
+		let mut encoder = Encoder::new(raw.len()).unwrap();
+		let packed_len = encoder.encode(setting, &raw, &mut packed).unwrap();
+		assert!(packed_len < raw.len() / 4, "{setting:?} hardly compresses");
+		let mut unpacked = vec![0; raw.len()];
+		let unpacked_len = Decoder::new()
+			.unwrap()
+			.decode(setting.codec(), &packed[..packed_len], &mut unpacked)
+			.unwrap();
+		unpacked.truncate(unpacked_len);
+		unpacked
+	}
+
+	#[test]
+	fn every_setting_gives_back_the_data_it_compressed() {
+		let settings = [
+			CodecSetting::Zstd {
+				level: 3,
+				long: false,
+			},
+			CodecSetting::Zstd {
+				level: 5,
+				long: true,
+			},
+			CodecSetting::Lzma2(Lzma2Level::Fast),
+			CodecSetting::Lzma2(Lzma2Level::Normal),
+			CodecSetting::Lzma2(Lzma2Level::Strong),
+			CodecSetting::Lzma2(Lzma2Level::Maximum),
+		];
+		for setting in settings {
+			assert_eq!(round_trip(setting), sample(), "{setting:?}");
+		}
+	}
+
+	#[test]
+	fn an_encoder_switches_between_settings_from_block_to_block() {
+		let raw = sample();
+		let mut packed = vec![0; packed_bound(raw.len())];
+		let mut encoder = Encoder::new(raw.len()).unwrap();
+		let long = CodecSetting::Zstd {
+			level: 9,
+			long: true,
+		};
+		let short = CodecSetting::Zstd {
+			level: 1,
+			long: false,
+		};
+		let first = encoder.encode(long, &raw, &mut packed).unwrap();
+		encoder
+			.encode(CodecSetting::Lzma2(Lzma2Level::Fast), &raw, &mut packed)
+			.unwrap();
+		encoder.encode(short, &raw, &mut packed).unwrap();
+		assert_eq!(encoder.encode(long, &raw, &mut packed).unwrap(), first);
+	}
+
+	#[test]
+	fn a_damaged_lzma2_block_is_refused() {
+		let raw = sample();
+		let mut packed = vec![0; packed_bound(raw.len())];
+		let setting = CodecSetting::Lzma2(Lzma2Level::Fast);
+		let len = Encoder::new(raw.len())
+			.unwrap()
+			.encode(setting, &raw, &mut packed)
+			.unwrap();
+		packed[len / 2] ^= 0x55;
+		let mut unpacked = vec![0; raw.len()];
+		let decoded = Decoder::new()
+			.unwrap()
+			.decode(Codec::Lzma2, &packed[..len], &mut unpacked);
+		assert_ne!(decoded.ok(), Some(raw.len()));
+	}
+
+	#[test]
+	fn an_lzma2_block_asking_for_a_dictionary_larger_than_itself_is_refused() {
+		let raw = &sample()[..4096];
+		let mut options = LzmaOptions::new_preset(6).unwrap();
+		options.dict_size(64 << 20);
+		let mut filters = Filters::new();
+		filters.lzma2(&options);
+		let mut stream = Stream::new_stream_encoder(&filters, Check::Crc64).unwrap();
+		let mut packed = vec![0; packed_bound(raw.len())];
+		let len = finish(&mut stream, raw, &mut packed).unwrap();
+		let mut unpacked = vec![0; raw.len()];
+		let decoded = Decoder::new()
+			.unwrap()
+			.decode(Codec::Lzma2, &packed[..len], &mut unpacked);
+		let error = decoded.unwrap_err();
+		let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
+		assert!(
+			matches!(cause, Some(liblzma::stream::Error::MemLimit)),
+			"{error}"
+		);
+	}
+
+	#[test]
+	fn the_dictionary_spans_no_more_than_the_block() {
+		let small_block = CodecSetting::Lzma2(Lzma2Level::Maximum).memory(1 << 20);
+		let large_block = CodecSetting::Lzma2(Lzma2Level::Maximum).memory(64 << 20);
+		assert_eq!(small_block, 12 << 20);
+		assert_eq!(large_block, 12 * (64 << 20));
+	}
+}

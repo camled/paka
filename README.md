@@ -1,6 +1,7 @@
 # Paka
 
-A fast file archiver for Windows, with its own `.paka` format built on [zstd](https://github.com/facebook/zstd).
+A fast file archiver for Windows, with its own `.paka` format built on [zstd](https://github.com/facebook/zstd) and
+[LZMA2](https://tukaani.org/xz/).
 
 Paka packs files and folders on all processor cores, stores files with the same contents once, and opens even
 large archives at once: it reads only the index at the end of the file, so listing, searching and extracting a
@@ -52,9 +53,12 @@ paka extract <archive> <destination> [path]... [--threads N] [--priority P]
 |--------------------|-------------------------------------------------------------------------------|
 | `-t, --threads N`  | worker threads; default: one per logical processor                            |
 | `-p, --priority P` | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
-| `-l, --level N`    | compression level from -7 (fastest) to 22 (strongest); default 5               |
+| `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `strong` or `max`, from the fastest packing to the smallest archive; default `normal` |
+| `--min-speed SIZE` | with the choice above: keep packing at SIZE a second at least, at the cost of the size of the archive |
+| `-c, --codec C`    | fixed compression, the same for every block, as with `-l`, `-b` and `--long`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
+| `-l, --level L`    | zstd: from -7 (fastest) to 22 (strongest), default 5; lzma: `fast`, `normal`, `strong` or `max`, default `normal` |
 | `-b, --block SIZE` | files shorter than SIZE share blocks of up to SIZE, longer ones are cut into blocks of SIZE; from 4K to 1G, default 4M |
-| `--long`           | find repeats across the whole block: slower, but large blocks compress far better |
+| `--long`           | zstd only: find repeats across the whole block: slower, but large blocks compress far better |
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed.
 

@@ -8,13 +8,35 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use paka::{Archive, ExtractOptions, Failure, PackOptions, PackSummary, Progress};
+use paka::{
+	Archive, CodecSetting, Compression, ExtractOptions, Failure, FixedCompression, PackOptions,
+	PackSummary, Progress,
+};
 use tempfile::TempDir;
 
 pub const KIBIBYTE: usize = 1024;
 pub const MEBIBYTE: usize = 1024 * KIBIBYTE;
 
 const LETTERS: u64 = 16;
+
+/// A codec setting for tests that need any fixed one.
+pub const DEFAULT_CODEC: CodecSetting = CodecSetting::Zstd {
+	level: 5,
+	long: false,
+};
+
+/// Options that compress every block with `codec`, in blocks of `block_size` bytes.
+pub fn fixed(codec: CodecSetting, block_size: u32) -> PackOptions {
+	PackOptions {
+		compression: Compression::Fixed(FixedCompression { codec, block_size }),
+		..PackOptions::default()
+	}
+}
+
+/// Options that compress every block with `codec`, in blocks of 4 MiB.
+pub fn fixed_codec(codec: CodecSetting) -> PackOptions {
+	fixed(codec, 4 << 20)
+}
 
 /// A scratch directory, removed when the fixture is dropped.
 pub struct Fixture {
@@ -73,15 +95,25 @@ impl Fixture {
 		paka::scan(&sources, options.threads, &progress)?.pack(&self.archive(), options, &progress)
 	}
 
-	/// Adds the sources, named relative to the scratch directory, to the archive.
+	/// Adds the sources, named relative to the scratch directory, to the archive
+	/// with the default options.
 	pub fn add_sources(
 		&self,
 		sources: &[&str],
 		progress: &Progress,
 	) -> Result<PackSummary, paka::Error> {
-		let options = PackOptions::default();
+		self.add_sources_with(sources, &PackOptions::default(), progress)
+	}
+
+	/// Adds the sources, named relative to the scratch directory, to the archive.
+	pub fn add_sources_with(
+		&self,
+		sources: &[&str],
+		options: &PackOptions,
+		progress: &Progress,
+	) -> Result<PackSummary, paka::Error> {
 		let sources = self.paths(sources);
-		paka::scan(&sources, options.threads, progress)?.add_to(&self.archive(), &options, progress)
+		paka::scan(&sources, options.threads, progress)?.add_to(&self.archive(), options, progress)
 	}
 
 	pub fn open(&self) -> Archive {

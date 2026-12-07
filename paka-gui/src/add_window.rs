@@ -7,7 +7,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{PackOptions, PackTask, Task};
+use paka::{CodecSetting, FixedCompression, PackOptions, PackTask, Task};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{BN_CLICKED, CBN_SELCHANGE};
 use windows::core::w;
@@ -264,10 +264,14 @@ impl Form for AddForm {
 			long_distance,
 		} = self.compression();
 		let options = PackOptions {
-			level,
+			compression: paka::Compression::Fixed(FixedCompression {
+				codec: CodecSetting::Zstd {
+					level,
+					long: long_distance,
+				},
+				block_size,
+			}),
 			threads: self.threads.value(),
-			block_size,
-			long_distance,
 		};
 		let archive = self.archive.path();
 		// Packing into an archive that exists adds to it, as in other archivers.
@@ -294,7 +298,7 @@ mod tests {
 
 	#[test]
 	fn the_lists_offer_only_settings_packing_accepts() {
-		assert!(LEVELS.iter().all(|level| paka::LEVELS.contains(level)));
+		assert!(LEVELS.iter().all(|level| paka::ZSTD_LEVELS.contains(level)));
 		assert!(
 			BLOCK_SIZES
 				.iter()

@@ -7,10 +7,11 @@ use std::time::Instant;
 
 use paka::report;
 use paka::{
-	Archive, BLOCK_SIZES, DEFAULT_LEVEL, Error, ExtractOptions, ExtractTask, LEVELS, PackOptions,
-	PackTask, Priority, Selection, Task,
+	Archive, BLOCK_SIZES, Error, ExtractOptions, ExtractTask, PackTask, Priority, Selection, Task,
+	ZSTD_LEVELS,
 };
 
+use crate::arguments::DEFAULT_FIXED_BLOCK_SIZE;
 use crate::panel::watch;
 
 /// Whether a command that ran to its end did all of its work.
@@ -47,21 +48,30 @@ Options:
   -h, --help               show this text
 
 Options of pack:
-  -l, --level N            compression level from {} (fastest) to {} (strongest);
-                           default {DEFAULT_LEVEL}
+      --prefer P           how the codec of each block is chosen from its data:
+                           fast, normal, strong or max, from the fastest packing to
+                           the smallest archive; default normal
+      --min-speed SIZE     keep packing at SIZE a second at least, at the cost of
+                           the size of the archive
+  Fixed compression: any of the following sets the same codec for every block
+  -c, --codec C            zstd, or lzma: on data such as databases archives half
+                           the size, several times slower to pack and to extract;
+                           default zstd
+  -l, --level L            for zstd from {} (fastest) to {} (strongest), default 5;
+                           for lzma fast, normal, strong or max, default normal
   -b, --block SIZE         files shorter than SIZE share blocks of up to SIZE, longer
                            ones are cut into blocks of SIZE; smaller blocks make one
                            file faster to extract, larger ones compress better;
                            default {}
-      --long               find repeats across the whole block, not only near each
-                           other: slower, but large blocks compress far better
+      --long               zstd finds repeats across the whole block, not only near
+                           each other: slower, but large blocks compress far better
   SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G;
   from {} to {}
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed",
-		LEVELS.start(),
-		LEVELS.end(),
-		report::bytes(u64::from(PackOptions::default().block_size)),
+		ZSTD_LEVELS.start(),
+		ZSTD_LEVELS.end(),
+		report::bytes(u64::from(DEFAULT_FIXED_BLOCK_SIZE)),
 		report::bytes(u64::from(*BLOCK_SIZES.start())),
 		report::bytes(u64::from(*BLOCK_SIZES.end())),
 	)

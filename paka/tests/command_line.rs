@@ -147,7 +147,66 @@ fn level_and_threads_given_on_the_command_line_are_used() {
 	]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
-	assert!(stderr(&packed).contains("level -5, 2 threads"));
+	assert!(stderr(&packed).contains("Zstandard level -5, block size 4.0 MB, 2 threads"));
+}
+
+#[test]
+fn a_preference_given_on_the_command_line_is_used() {
+	let fixture = Fixture::new();
+	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
+	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
+
+	let packed = paka([
+		"pack".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("source").as_os_str(),
+		"--prefer".as_ref(),
+		"strong".as_ref(),
+	]);
+	let extracted = paka([
+		"extract".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("extracted").as_os_str(),
+	]);
+
+	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
+	assert!(stderr(&packed).contains("automatic, strong"));
+	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn packing_is_automatic_unless_fixed_options_are_given() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", &data(10 * KIBIBYTE, 1));
+
+	let packed = pack(&fixture);
+
+	assert!(stderr(&packed).contains("automatic, normal"));
+}
+
+#[test]
+fn a_preference_with_a_fixed_option_is_rejected() {
+	let run = paka([
+		"pack",
+		"archive.paka",
+		"source",
+		"--prefer",
+		"fast",
+		"-l",
+		"3",
+	]);
+
+	assert_eq!(run.status.code(), Some(2));
+	assert!(stderr(&run).contains("--prefer and --min-speed do not go with"));
+}
+
+#[test]
+fn an_unknown_preference_is_rejected() {
+	let run = paka(["pack", "archive.paka", "source", "--prefer", "slow"]);
+
+	assert_eq!(run.status.code(), Some(2));
+	assert!(stderr(&run).contains("Unknown preference: slow"));
 }
 
 #[test]
@@ -173,6 +232,64 @@ fn a_block_size_given_on_the_command_line_is_used_for_all_files() {
 	assert!(stderr(&packed).contains("block size 256.0 KB"));
 	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn lzma2_at_a_level_given_on_the_command_line_is_used() {
+	let fixture = Fixture::new();
+	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
+	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
+
+	let packed = paka([
+		"pack".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("source").as_os_str(),
+		"--codec".as_ref(),
+		"lzma".as_ref(),
+		"-l".as_ref(),
+		"fast".as_ref(),
+	]);
+	let extracted = paka([
+		"extract".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("extracted").as_os_str(),
+	]);
+
+	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
+	assert!(stderr(&packed).contains("LZMA2 fast"));
+	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn long_distance_with_lzma2_is_rejected() {
+	let run = paka([
+		"pack",
+		"archive.paka",
+		"source",
+		"--codec",
+		"lzma",
+		"--long",
+	]);
+
+	assert_eq!(run.status.code(), Some(2));
+	assert!(stderr(&run).contains("--long applies to zstd only"));
+}
+
+#[test]
+fn an_unknown_lzma2_level_is_rejected() {
+	let run = paka([
+		"pack",
+		"archive.paka",
+		"source",
+		"--codec",
+		"lzma",
+		"-l",
+		"9",
+	]);
+
+	assert_eq!(run.status.code(), Some(2));
+	assert!(stderr(&run).contains("Unknown LZMA2 level: 9"));
 }
 
 #[test]

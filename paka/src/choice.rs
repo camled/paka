@@ -1,0 +1,239 @@
+//! The automatic choice of the setting each block is compressed with.
+
+use std::fmt;
+use std::str::FromStr;
+use std::sync::Mutex;
+
+use crate::codec::CodecSetting;
+use crate::disk_gauge::DiskSpeed;
+use crate::error::Error;
+use crate::ladder::{LADDER, Rung};
+use crate::probe::Probe;
+use crate::progress::BlockReport;
+use crate::tuner::{Advice, Measurement, Tuner};
+
+const POISONED: &str = "a packing thread panicked while holding the tuner";
+const MEGABYTE: f64 = 1e6;
+
+/// How the automatic choice weighs the time packing takes against the size of the
+/// archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preference {
+	/// A second of packing has to save 200 MB.
+	Fast,
+	/// A second of packing has to save 40 MB.
+	Normal,
+	/// A second of packing has to save 3 MB.
+	Strong,
+	/// A second of packing has to save 0.3 MB; only this preference takes the
+	/// strongest setting, which takes the most memory.
+	Maximum,
+}
+
+impl Preference {
+	/// Every preference, from fastest to strongest.
+	pub const ALL: [Preference; 4] = [
+		Preference::Fast,
+		Preference::Normal,
+		Preference::Strong,
+		Preference::Maximum,
+	];
+
+	/// The name a preference goes by on the command line.
+	pub fn name(&self) -> &'static str {
+		match self {
+			Preference::Fast => "fast",
+			Preference::Normal => "normal",
+			Preference::Strong => "strong",
+			Preference::Maximum => "max",
+		}
+	}
+
+	/// The bytes a second of packing has to save to be worth it.
+	pub(crate) fn rate(&self) -> f64 {
+		match self {
+			Preference::Fast => 200.0 * MEGABYTE,
+			Preference::Normal => 40.0 * MEGABYTE,
+			Preference::Strong => 3.0 * MEGABYTE,
+			Preference::Maximum => 0.3 * MEGABYTE,
+		}
+	}
+
+	/// The rungs the choice may take, from the fastest.
+	pub(crate) fn rungs(&self) -> &'static [Rung] {
+		match self {
+			Preference::Maximum => &LADDER,
+			_ => &LADDER[..LADDER.len() - 1],
+		}
+	}
+}
+
+impl fmt::Display for Preference {
+	fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+		formatter.write_str(self.name())
+	}
+}
+
+impl FromStr for Preference {
+	type Err = Error;
+
+	/// Reads the [`Preference::name`] of a preference.
+	fn from_str(text: &str) -> Result<Self, Error> {
+		Preference::ALL
+			.into_iter()
+			.find(|preference| preference.name() == text)
+			.ok_or_else(|| {
+				Error::Invalid(format!(
+					"Unknown preference: {text}; expected fast, normal, strong or max"
+				))
+			})
+	}
+}
+
+/// What sets the codec of each block.
+#[derive(Debug)]
+pub(crate) enum Policy {
+	/// The same setting for every block.
+	Fixed(CodecSetting),
+	/// The setting the tuner picks from the probe of each block and from what it
+	/// learned of blocks alike.
+	Auto(Box<Mutex<Tuner>>),
+}
+
+/// The setting of a block, and what the policy needs to learn from it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Choice {
+	pub setting: CodecSetting,
+	/// Another setting to compress the block with as well, to learn how the two
+	/// compare; the smaller result is kept.
+	pub trial: Option<CodecSetting>,
+	advice: Option<Advice>,
+}
+
+impl Policy {
+	/// Picks the setting of a block; the probe measures it if the policy needs that.
+	pub fn choose(&self, raw: &[u8], probe: &mut Probe) -> Result<Choice, Error> {
+		Ok(match self {
+			Policy::Fixed(setting) => Choice {
+				setting: *setting,
+				trial: None,
+				advice: None,
+			},
+			Policy::Auto(tuner) => {
+				let compressibility = probe.compressibility(raw)?;
+				let mut tuner = tuner.lock().expect(POISONED);
+				let advice = tuner.advise(raw.len() as u64, compressibility);
+				Choice {
+					setting: tuner.setting(advice.rung),
+					trial: advice.trial.map(|rung| tuner.setting(rung)),
+					advice: Some(advice),
+				}
+			}
+		})
+	}
+
+	/// Learns what the disks gave on the first reads.
+	pub fn learn_disk(&self, disk: DiskSpeed) {
+		if let Policy::Auto(tuner) = self {
+			tuner.lock().expect(POISONED).learn_disk(disk);
+		}
+	}
+
+	/// Whether the policy learns from the speed of the disks.
+	pub fn learns_disk(&self) -> bool {
+		matches!(self, Policy::Auto(_))
+	}
+
+	/// Learns from what the setting chosen, and the trial if any, made of a block,
+	/// and from the report of packing it.
+	pub fn record(
+		&self,
+		choice: Choice,
+		own: Measurement,
+		trial: Option<Measurement>,
+		report: &BlockReport,
+	) {
+		if let (Policy::Auto(tuner), Some(advice)) = (self, choice.advice) {
+			tuner
+				.lock()
+				.expect(POISONED)
+				.record(advice, own, trial, report);
+		}
+	}
+}
+
+/// What compressing a block with a rung is expected to give, per byte of the block.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Estimate {
+	/// The compressed size relative to the raw one.
+	pub size: f64,
+	/// The seconds packing and extracting take, with every thread busy.
+	pub seconds: f64,
+}
+
+impl Estimate {
+	/// What the estimate is worth at `rate`, per byte of the block: the bytes it
+	/// saves, less the bytes the time it takes is worth.
+	pub fn worth(&self, rate: f64) -> f64 {
+		(1.0 - self.size) - rate * self.seconds
+	}
+}
+
+/// The estimate worth most at `rate`; of equal ones, the first.
+pub(crate) fn choose(estimates: impl IntoIterator<Item = Estimate>, rate: f64) -> usize {
+	estimates
+		.into_iter()
+		.map(|estimate| estimate.worth(rate))
+		.enumerate()
+		.fold((0, f64::NEG_INFINITY), |best, (index, worth)| {
+			if worth > best.1 { (index, worth) } else { best }
+		})
+		.0
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	const FAST: Estimate = Estimate {
+		size: 0.5,
+		seconds: 1e-9,
+	};
+	const STRONG: Estimate = Estimate {
+		size: 0.3,
+		seconds: 1e-7,
+	};
+
+	#[test]
+	fn a_high_rate_takes_the_fast_estimate() {
+		assert_eq!(choose([FAST, STRONG], 1e7), 0);
+	}
+
+	#[test]
+	fn a_low_rate_takes_the_strong_estimate() {
+		assert_eq!(choose([FAST, STRONG], 1e5), 1);
+	}
+
+	#[test]
+	fn of_equal_estimates_the_first_is_taken() {
+		assert_eq!(choose([FAST, FAST], 1e6), 0);
+	}
+
+	#[test]
+	fn only_the_maximum_preference_takes_the_strongest_rung() {
+		assert!(
+			Preference::ALL[..3]
+				.iter()
+				.all(|preference| preference.rungs().len() < LADDER.len())
+		);
+		assert_eq!(Preference::Maximum.rungs().len(), LADDER.len());
+	}
+
+	#[test]
+	fn a_preference_is_read_by_its_name() {
+		for preference in Preference::ALL {
+			assert_eq!(preference.name().parse::<Preference>().unwrap(), preference);
+		}
+		assert!("slow".parse::<Preference>().is_err());
+	}
+}

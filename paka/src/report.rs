@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::pack::{PackOptions, PackSummary};
+use crate::pack::{PackOptions, PackSummary, SettingUse};
 use crate::progress::{Counters, Stage};
 use crate::win32;
 
@@ -215,20 +215,29 @@ impl PackReport<'_> {
 			(
 				"Settings",
 				format!(
-					"level {}, {} threads, block size {}{}",
-					self.options.level,
-					self.options.threads,
-					bytes(u64::from(self.options.block_size)),
-					if self.options.long_distance {
-						", long distance"
-					} else {
-						""
-					}
+					"{}, {} threads",
+					self.options.compression, self.options.threads
 				),
 			),
+			("Codecs", setting_shares(&summary.settings)),
 			("Skipped", count(self.counters.skipped)),
 		]
 	}
+}
+
+/// The settings the blocks were compressed with: the share of the data each took,
+/// and what it compressed that to.
+fn setting_shares(settings: &[SettingUse]) -> String {
+	let total: u64 = settings.iter().map(|used| used.bytes).sum();
+	let share = |used: &SettingUse| {
+		format!(
+			"{} {} to {}",
+			used.setting,
+			percent(used.bytes, total),
+			percent(used.packed_bytes, used.bytes)
+		)
+	};
+	settings.iter().map(share).collect::<Vec<_>>().join("; ")
 }
 
 /// The figures of a finished extraction.

@@ -84,7 +84,7 @@ pub struct Progress {
 }
 
 /// What one worker did with one block.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct BlockReport {
 	pub files: u64,
 	pub bytes: u64,
@@ -92,6 +92,8 @@ pub(crate) struct BlockReport {
 	pub read_time: Duration,
 	pub codec_time: Duration,
 	pub write_time: Duration,
+	/// When the read of the block ended, since packing began.
+	pub read_end: Duration,
 }
 
 impl Progress {

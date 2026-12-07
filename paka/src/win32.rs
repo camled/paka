@@ -8,6 +8,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{self, Component, Path, PathBuf, Prefix};
 use std::ptr;
+use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -26,8 +27,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 	SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-	BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+	BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetProcessTimes, NORMAL_PRIORITY_CLASS,
+	SetPriorityClass,
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::core::BOOL;
@@ -117,6 +120,31 @@ pub(crate) fn set_process_priority(priority: Priority) -> io::Result<()> {
 	};
 	// SAFETY: the pseudo handle of the current process is always valid.
 	last_error_unless(unsafe { SetPriorityClass(GetCurrentProcess(), class) })
+}
+
+/// The physical memory that programs may take now without the system paging out
+/// another, in bytes.
+pub(crate) fn available_memory() -> io::Result<u64> {
+	let mut status = MEMORYSTATUSEX {
+		dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+		..Default::default()
+	};
+	// SAFETY: the structure is as long as its first field says.
+	last_error_unless(unsafe { GlobalMemoryStatusEx(&mut status) })?;
+	Ok(status.ullAvailPhys)
+}
+
+/// The processor time every thread of the process took so far, in the system and
+/// in its own code.
+pub(crate) fn process_cpu_time() -> Duration {
+	let mut times = [FILETIME::default(); 4];
+	let [creation, exit, kernel, user] = &mut times;
+	// SAFETY: every pointer refers to a valid, live structure on the stack.
+	let read = unsafe { GetProcessTimes(GetCurrentProcess(), creation, exit, kernel, user) };
+	assert_ne!(read, 0, "the process may always read its own times");
+	let hundreds_of_nanos =
+		|time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+	Duration::from_nanos(100 * (hundreds_of_nanos(kernel) + hundreds_of_nanos(user)))
 }
 
 /// A FILETIME value as local time, `YYYY-MM-DD hh:mm:ss`.
