@@ -59,7 +59,7 @@ impl Preference {
 		}
 	}
 
-	/// How many blocks each thread gets at least, so that the threads finish
+	/// How many blocks each thread gets about, so that the threads finish
 	/// together: fewer for the stronger preferences, whose larger blocks save more
 	/// than the threads finishing apart costs them.
 	pub(crate) fn blocks_per_thread(&self) -> u64 {

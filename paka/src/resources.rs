@@ -22,13 +22,15 @@ pub(crate) fn threads_fitting(budget: u64, per_thread: u64) -> usize {
 	(budget / per_thread.max(1)).max(1) as usize
 }
 
-/// The block size for `total` bytes packed on `threads`: a power of two that gives
-/// each thread at least `blocks_per_thread` blocks, within 4 MiB and 64 MiB.
+/// The block size for `total` bytes packed on `threads`: the power of two nearest
+/// the size that gives each thread `blocks_per_thread` blocks, within 4 MiB and
+/// 64 MiB.
 pub(crate) fn block_size_for(total: u64, threads: usize, blocks_per_thread: u64) -> u32 {
 	let per_block = total / (blocks_per_thread * threads.max(1) as u64);
 	let size = per_block.clamp(SMALLEST_AUTO_BLOCK, LARGEST_AUTO_BLOCK);
-	// The largest power of two that does not exceed it.
-	(1u64 << size.ilog2()) as u32
+	// Nearest by ratio, not by difference: what a block gains and costs grows with
+	// the ratio of its sizes.
+	(1u64 << (size as f64).log2().round() as u32) as u32
 }
 
 #[cfg(test)]
@@ -47,13 +49,19 @@ mod tests {
 
 	#[test]
 	fn the_block_size_gives_each_thread_several_blocks() {
-		// 2 GiB on 24 threads: 21.3 MiB a block, rounded down to a power of two.
+		// 2 GiB on 24 threads: 21.3 MiB a block, nearer 16 MiB than 32 MiB.
 		assert_eq!(block_size_for(2 << 30, 24, 4), 16 << 20);
 	}
 
 	#[test]
+	fn a_block_size_nearer_the_larger_power_of_two_is_rounded_up() {
+		// 600 MiB on 24 threads: 6.25 MiB a block, nearer 8 MiB than 4 MiB.
+		assert_eq!(block_size_for(600 << 20, 24, 4), 8 << 20);
+	}
+
+	#[test]
 	fn fewer_blocks_a_thread_make_the_blocks_larger() {
-		// 2 GiB on 24 threads, two blocks each: 42.7 MiB, rounded down.
+		// 2 GiB on 24 threads, two blocks each: 42.7 MiB, nearer 32 MiB.
 		assert_eq!(block_size_for(2 << 30, 24, 2), 32 << 20);
 	}
 
