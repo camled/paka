@@ -26,6 +26,25 @@ single file do not touch the rest of the archive.
   computer the work goes as fast.
 - **A command line**, `paka`, for scripts.
 
+## How the presets choose the codec
+
+The presets do not compress every block with one setting. They choose for each block from seven settings, from
+zstd level 1 to LZMA2 at its strongest:
+
+- **A quick probe** compresses slices spread over the block before it is packed, and tells how well it compresses.
+  Blocks that compress alike, whichever file they come from, form a class.
+- **Learning as it packs**: for each class Paka learns, block by block, how small and how fast every setting packs
+  it, and now and then tries a block with the setting above and the one below to see whether a move pays off.
+- **Time weighed against size**: Fast spends little time for a smaller archive, Maximum much; `--min-speed` keeps
+  packing at a speed at least.
+- **The disk's waiting is free**: Paka measures the disk on the first reads. While the threads would wait for a slow
+  disk anyway, the codec takes that time for a smaller archive at next to no cost; on a fast disk, or on data the
+  system has in its cache, it chooses faster settings.
+- **Data that does not compress**, such as photos, videos or archives, is packed with zstd with long distance
+  matching: as fast as the fastest setting, yet it finds the same files packed twice.
+- **Block size** follows the data and the threads: from 4 MB to 64 MB, so that every thread has a few blocks, and
+  larger for Strong and Maximum, which compress better in large blocks.
+
 ## Download
 
 Get the latest version from [Releases](../../releases/latest):
@@ -55,12 +74,16 @@ paka extract <archive> <destination> [path]... [--threads N] [--priority P]
 |--------------------|-------------------------------------------------------------------------------|
 | `-t, --threads N`  | worker threads; default: one per logical processor                            |
 | `-p, --priority P` | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
-| `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `strong` or `max`, from the fastest packing to the smallest archive; default `normal` |
+| `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `strong` or `max`, from the fastest packing to the smallest archive; default `normal`. Blocks are sized to the data and the threads, from 4M to 64M |
 | `--min-speed SIZE` | with the choice above: keep packing at SIZE a second at least, at the cost of the size of the archive |
-| `-c, --codec C`    | fixed compression, the same for every block, as with `-l`, `-b` and `--long`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
+| `-c, --codec C`    | fixed compression, the same for every block, as with `-l`, `-b` and `--long`, which do not go with `--prefer` and `--min-speed`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
 | `-l, --level L`    | zstd: from -7 (fastest) to 22 (strongest), default 5; lzma: `fast`, `normal`, `strong` or `max`, default `normal` |
-| `-b, --block SIZE` | files shorter than SIZE share blocks of up to SIZE, longer ones are cut into blocks of SIZE; from 4K to 1G, default 4M |
+| `-b, --block SIZE` | files shorter than SIZE share blocks of up to SIZE, longer ones are cut into blocks of SIZE; smaller blocks make one file faster to extract, larger ones compress better; from 4K to 1G, default 4M |
 | `--long`           | zstd only: find repeats across the whole block: slower, but large blocks compress far better |
+
+SIZE is a number of bytes, or of the unit that follows it: `256K`, `4M`, `1G`.
+
+After packing, `paka` tells how much of the data each codec setting packed.
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed.
 
