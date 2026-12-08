@@ -8,8 +8,6 @@ const SMALLEST_AUTO_BLOCK: u64 = 4 << 20;
 /// Blocks no larger than this: a larger one gains little, takes long to extract a
 /// single file from, and takes the codecs much memory.
 const LARGEST_AUTO_BLOCK: u64 = 64 << 20;
-/// How many blocks each thread gets at least, so that the threads finish together.
-const BLOCKS_PER_THREAD: u64 = 4;
 
 /// The memory packing may take: half of what is available, the other half is left
 /// to the system and the other programs.
@@ -25,9 +23,9 @@ pub(crate) fn threads_fitting(budget: u64, per_thread: u64) -> usize {
 }
 
 /// The block size for `total` bytes packed on `threads`: a power of two that gives
-/// each thread several blocks, within 4 MiB and 64 MiB.
-pub(crate) fn block_size_for(total: u64, threads: usize) -> u32 {
-	let per_block = total / (BLOCKS_PER_THREAD * threads.max(1) as u64);
+/// each thread at least `blocks_per_thread` blocks, within 4 MiB and 64 MiB.
+pub(crate) fn block_size_for(total: u64, threads: usize, blocks_per_thread: u64) -> u32 {
+	let per_block = total / (blocks_per_thread * threads.max(1) as u64);
 	let size = per_block.clamp(SMALLEST_AUTO_BLOCK, LARGEST_AUTO_BLOCK);
 	// The largest power of two that does not exceed it.
 	(1u64 << size.ilog2()) as u32
@@ -39,18 +37,24 @@ mod tests {
 
 	#[test]
 	fn little_data_gets_the_smallest_blocks() {
-		assert_eq!(block_size_for(1 << 20, 24), 4 << 20);
+		assert_eq!(block_size_for(1 << 20, 24, 4), 4 << 20);
 	}
 
 	#[test]
 	fn much_data_gets_the_largest_blocks() {
-		assert_eq!(block_size_for(32 << 30, 24), 64 << 20);
+		assert_eq!(block_size_for(32 << 30, 24, 4), 64 << 20);
 	}
 
 	#[test]
 	fn the_block_size_gives_each_thread_several_blocks() {
 		// 2 GiB on 24 threads: 21.3 MiB a block, rounded down to a power of two.
-		assert_eq!(block_size_for(2 << 30, 24), 16 << 20);
+		assert_eq!(block_size_for(2 << 30, 24, 4), 16 << 20);
+	}
+
+	#[test]
+	fn fewer_blocks_a_thread_make_the_blocks_larger() {
+		// 2 GiB on 24 threads, two blocks each: 42.7 MiB, rounded down.
+		assert_eq!(block_size_for(2 << 30, 24, 2), 32 << 20);
 	}
 
 	#[test]

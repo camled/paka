@@ -282,9 +282,9 @@ impl Scan {
 	/// The size of the blocks of a new archive.
 	fn block_size(&self, options: &PackOptions) -> u32 {
 		match options.compression {
-			Compression::Auto(_) => {
+			Compression::Auto(auto) => {
 				let total = self.files().iter().map(|file| file.size()).sum();
-				block_size_for(total, options.threads)
+				block_size_for(total, options.threads, auto.preference.blocks_per_thread())
 			}
 			Compression::Fixed(fixed) => fixed.block_size,
 		}

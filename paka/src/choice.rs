@@ -59,6 +59,16 @@ impl Preference {
 		}
 	}
 
+	/// How many blocks each thread gets at least, so that the threads finish
+	/// together: fewer for the stronger preferences, whose larger blocks save more
+	/// than the threads finishing apart costs them.
+	pub(crate) fn blocks_per_thread(&self) -> u64 {
+		match self {
+			Preference::Fast | Preference::Normal => 4,
+			Preference::Strong | Preference::Maximum => 2,
+		}
+	}
+
 	/// The rungs the choice may take, from the fastest.
 	pub(crate) fn rungs(&self) -> &'static [Rung] {
 		match self {
@@ -227,6 +237,16 @@ mod tests {
 				.all(|preference| preference.rungs().len() < LADDER.len())
 		);
 		assert_eq!(Preference::Maximum.rungs().len(), LADDER.len());
+	}
+
+	#[test]
+	fn a_stronger_preference_never_gives_a_thread_more_blocks() {
+		let blocks = Preference::ALL.map(|preference| preference.blocks_per_thread());
+
+		assert!(
+			blocks.is_sorted_by(|faster, stronger| faster >= stronger),
+			"{blocks:?}"
+		);
 	}
 
 	#[test]
