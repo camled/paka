@@ -50,10 +50,9 @@ pub use error::{Error, Failure};
 pub use extract::ExtractOptions;
 pub use pack::{
 	AutoCompression, BLOCK_SIZES, Compression, FixedCompression, PackOptions, PackSummary,
-	SettingUse,
 };
 pub use priority::Priority;
-pub use progress::{Counters, Progress, Stage};
+pub use progress::{Counters, Progress, SettingUse, Stage};
 pub use scan::{Scan, SourceFile, scan};
 pub use statistics::Statistics;
 pub use task::{ExtractTask, Outcome, PackTask, Task};

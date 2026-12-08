@@ -8,8 +8,8 @@ use std::time::Instant;
 use crate::archive::{Archive, Selection};
 use crate::error::{Error, Failure};
 use crate::extract::ExtractOptions;
-use crate::pack::{PackOptions, PackSummary, SettingUse};
-use crate::progress::Progress;
+use crate::pack::{PackOptions, PackSummary};
+use crate::progress::{Progress, SettingUse};
 use crate::report::{ExtractReport, PackReport, Row};
 use crate::scan::{Scan, SourceFile, scan};
 

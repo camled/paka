@@ -26,7 +26,7 @@ use crate::lanes::{Lanes, even_starts};
 use crate::layout::Layout;
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
-use crate::progress::{BlockReport, Progress, Stage};
+use crate::progress::{BlockReport, Progress, SettingUse, Stage};
 use crate::resources::{block_size_for, memory_budget, threads_fitting};
 use crate::scan::Scan;
 use crate::tuner::{Measurement, Tuner};
@@ -182,17 +182,6 @@ pub struct PackSummary {
 	pub settings: Vec<SettingUse>,
 }
 
-/// The blocks compressed with one setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SettingUse {
-	pub setting: CodecSetting,
-	pub blocks: u32,
-	/// The size of the blocks before compression.
-	pub bytes: u64,
-	/// The size of the blocks after compression.
-	pub packed_bytes: u64,
-}
-
 impl Scan {
 	/// Writes the scanned files to a new archive.
 	///
@@ -342,7 +331,7 @@ impl Scan {
 		index.block_position = packed.block_position;
 		index.block_packed = packed.block_packed;
 		index.block_codec = packed.block_codec;
-		let settings = packed.settings;
+		let settings = progress.settings();
 		progress.enter(Stage::Indexing);
 		leave_out(&mut index, packed.skipped.keys().copied());
 		let failures = skipped_failures(&index, packed.skipped);
@@ -560,7 +549,6 @@ struct Output<'a> {
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
 	block_codec: Vec<Codec>,
-	settings: Vec<SettingUse>,
 }
 
 /// What the packing threads produced besides the block data.
@@ -568,7 +556,6 @@ struct Packed {
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
 	block_codec: Vec<Codec>,
-	settings: Vec<SettingUse>,
 	/// Unreadable files and why, by file number.
 	skipped: BTreeMap<u32, String>,
 }
@@ -611,32 +598,7 @@ impl<'a> Output<'a> {
 			block_position: vec![0; blocks as usize],
 			block_packed: vec![0; blocks as usize],
 			block_codec: vec![Codec::Zstd; blocks as usize],
-			settings: Vec::new(),
 		}
-	}
-
-	/// Counts a block compressed with a setting.
-	fn count_use(&mut self, setting: CodecSetting, raw_len: usize, packed_len: usize) {
-		let index = match self
-			.settings
-			.iter()
-			.position(|used| used.setting == setting)
-		{
-			Some(index) => index,
-			None => {
-				self.settings.push(SettingUse {
-					setting,
-					blocks: 0,
-					bytes: 0,
-					packed_bytes: 0,
-				});
-				self.settings.len() - 1
-			}
-		};
-		let used = &mut self.settings[index];
-		used.blocks += 1;
-		used.bytes += raw_len as u64;
-		used.packed_bytes += packed_len as u64;
 	}
 }
 
@@ -780,7 +742,12 @@ impl<'a> Packer<'a> {
 		output.block_position[block as usize] = output.writer.position;
 		output.block_packed[block as usize] = packed.len() as u32;
 		output.block_codec[block as usize] = setting.codec();
-		output.count_use(setting, raw_len, packed.len());
+		self.progress.count_blocks(SettingUse {
+			setting,
+			blocks: 1,
+			bytes: raw_len as u64,
+			packed_bytes: packed.len() as u64,
+		});
 		output.writer.append(packed)
 	}
 
@@ -790,7 +757,6 @@ impl<'a> Packer<'a> {
 			block_position: output.block_position,
 			block_packed: output.block_packed,
 			block_codec: output.block_codec,
-			settings: output.settings,
 			skipped: self.skipped.into_inner().expect(POISONED),
 		}
 	}

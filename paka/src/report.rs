@@ -3,8 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::pack::{PackOptions, PackSummary, SettingUse};
-use crate::progress::{Counters, Stage};
+use crate::pack::{PackOptions, PackSummary};
+use crate::progress::{Counters, SettingUse, Stage};
 use crate::win32;
 
 /// A labelled line of a report.

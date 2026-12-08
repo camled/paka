@@ -1,6 +1,11 @@
+use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64};
 use std::time::Duration;
+
+use crate::codec::CodecSetting;
+
+const POISONED: &str = "a thread panicked while counting the settings used";
 
 /// Stage of an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +86,20 @@ pub struct Progress {
 	read_nanos: AtomicU64,
 	codec_nanos: AtomicU64,
 	write_nanos: AtomicU64,
+	/// The settings the blocks were compressed with, in the order of their first
+	/// use.
+	settings: Mutex<Vec<SettingUse>>,
+}
+
+/// The blocks compressed with one setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingUse {
+	pub setting: CodecSetting,
+	pub blocks: u32,
+	/// The size of the blocks before compression.
+	pub bytes: u64,
+	/// The size of the blocks after compression.
+	pub packed_bytes: u64,
 }
 
 /// What one worker did with one block.
@@ -132,6 +151,12 @@ impl Progress {
 		}
 	}
 
+	/// The settings the blocks packed so far were compressed with, in the order of
+	/// their first use.
+	pub fn settings(&self) -> Vec<SettingUse> {
+		self.settings.lock().expect(POISONED).clone()
+	}
+
 	pub(crate) fn enter(&self, stage: Stage) {
 		self.stage.store(stage as u8, Relaxed);
 	}
@@ -164,6 +189,22 @@ impl Progress {
 
 	pub(crate) fn add_extracted_bytes(&self, bytes: u64) {
 		self.extracted_bytes.fetch_add(bytes, Relaxed);
+	}
+
+	/// Adds the blocks of `added` to those of its setting.
+	pub(crate) fn count_blocks(&self, added: SettingUse) {
+		let mut settings = self.settings.lock().expect(POISONED);
+		match settings
+			.iter_mut()
+			.find(|used| used.setting == added.setting)
+		{
+			Some(used) => {
+				used.blocks += added.blocks;
+				used.bytes += added.bytes;
+				used.packed_bytes += added.packed_bytes;
+			}
+			None => settings.push(added),
+		}
 	}
 
 	pub(crate) fn block_done(&self, report: &BlockReport) {
