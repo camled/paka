@@ -1,7 +1,7 @@
 //! The window "Add to archive": packs files and folders into an archive the
 //! user names.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -83,13 +83,15 @@ fn open_for(
 		minimum_height: MINIMUM_HEIGHT,
 	};
 	task_window::open(&blueprint, |window| {
+		let long_distance = long_distance_box(window);
 		let form = AddForm {
 			window,
 			archive: PathField::new(window, Text::ArchiveLabel, archive, ID_BROWSE),
 			preset: ChoiceField::new(window, Text::Preset, preset_choices(), ID_PRESET),
 			codec: ChoiceField::new(window, Text::Codec, codec_choices(), ID_CODEC),
 			block_size: ChoiceField::new(window, Text::BlockSize, block_choices(), ID_BLOCK_SIZE),
-			long_distance: long_distance_box(window),
+			long_distance,
+			wants_long_distance: Cell::new(long_distance.is_checked()),
 			threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
 			add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
 			add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
@@ -162,6 +164,9 @@ struct AddForm {
 	codec: ChoiceField<CodecSetting>,
 	block_size: ChoiceField<u32>,
 	long_distance: CheckBoxField,
+	/// Whether the user wants long distance matching for Zstandard; the check box
+	/// shows it only while Zstandard is picked.
+	wants_long_distance: Cell<bool>,
 	threads: ChoiceField<usize>,
 	add_files: Control,
 	add_folder: Control,
@@ -193,8 +198,18 @@ impl AddForm {
 		let is_custom = is_form_enabled && self.preset.value() == Preset::Custom;
 		self.codec.set_enabled(is_custom);
 		self.block_size.set_enabled(is_custom);
-		let is_zstd = matches!(self.codec.value(), CodecSetting::Zstd { .. });
-		self.long_distance.set_enabled(is_custom && is_zstd);
+		self.long_distance
+			.set_enabled(is_custom && self.is_zstd_picked());
+	}
+
+	/// Checks long distance matching only for Zstandard, and if the user wants it.
+	fn show_long_distance(&self) {
+		self.long_distance
+			.set_checked(self.wants_long_distance.get() && self.is_zstd_picked());
+	}
+
+	fn is_zstd_picked(&self) -> bool {
+		matches!(self.codec.value(), CodecSetting::Zstd { .. })
 	}
 
 	fn compression(&self) -> Compression {
@@ -273,7 +288,15 @@ impl Form for AddForm {
 			}
 			(ID_ADD_FILES, BN_CLICKED) => self.add_sources(dialogs::choose_files(self.window)?),
 			(ID_ADD_FOLDER, BN_CLICKED) => self.add_sources(dialogs::choose_folder(self.window)?),
-			(ID_PRESET | ID_CODEC, CBN_SELCHANGE) => self.enable_fixed_settings(true),
+			(ID_LONG_DISTANCE, BN_CLICKED) => {
+				self.wants_long_distance
+					.set(self.long_distance.is_checked());
+			}
+			(ID_PRESET, CBN_SELCHANGE) => self.enable_fixed_settings(true),
+			(ID_CODEC, CBN_SELCHANGE) => {
+				self.enable_fixed_settings(true);
+				self.show_long_distance();
+			}
 			_ => {}
 		}
 		Ok(())
