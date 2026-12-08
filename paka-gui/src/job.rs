@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use paka::report::{Sampler, Snapshot};
-use paka::{Error, Outcome, Task};
+use paka::{Error, Outcome, SettingUse, Task};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -41,6 +41,11 @@ impl Job {
 	/// The statistics of the task right now.
 	pub fn snapshot(&mut self) -> Snapshot {
 		self.sampler.sample(self.task.progress().counters())
+	}
+
+	/// The settings the blocks packed so far were compressed with.
+	pub fn settings(&self) -> Vec<SettingUse> {
+		self.task.progress().settings()
 	}
 
 	/// Time since the task started.

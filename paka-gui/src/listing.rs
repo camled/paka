@@ -11,6 +11,8 @@ use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
 use crate::controls::{Column, Control, Scale};
 use crate::figures::{NumberFormat, UNKNOWN};
+use crate::operation_report;
+use crate::preset;
 use crate::strings::Text;
 use crate::table::Row;
 
@@ -214,11 +216,16 @@ impl Listing {
 		])
 	}
 
-	/// The figures about the whole archive.
+	/// The figures about the whole archive, with a row for every codec.
 	pub fn statistics(&self) -> Vec<Row> {
 		let format = NumberFormat::user();
 		let statistics = &self.statistics;
-		vec![
+		let codecs: Vec<(String, u64)> = statistics
+			.codecs
+			.iter()
+			.map(|used| (preset::codec_name(used.codec).to_owned(), used.bytes))
+			.collect();
+		let mut rows = vec![
 			(Text::FilesLabel.load(), format.count(statistics.files)),
 			(
 				Text::DirectoriesLabel.load(),
@@ -239,6 +246,9 @@ impl Listing {
 					&format.percent(statistics.packed, statistics.size),
 				]),
 			),
+		];
+		rows.extend(operation_report::codec_shares(&codecs));
+		rows.extend([
 			(
 				Text::BlocksLabel.load(),
 				format.count(u64::from(statistics.blocks)),
@@ -251,7 +261,8 @@ impl Listing {
 				Text::UnstoredLabel.load(),
 				format.count(statistics.unstored),
 			),
-		]
+		]);
+		rows
 	}
 }
 

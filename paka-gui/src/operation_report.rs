@@ -2,6 +2,7 @@
 //! a summary once it ends and what it skipped, in the language of the user
 //! interface.
 
+use std::iter;
 use std::time::Duration;
 
 use paka::report::Snapshot;
@@ -77,12 +78,13 @@ impl Totals {
 	}
 }
 
-/// The live statistics of a running operation.
-pub fn live(snapshot: &Snapshot, current_path: &str) -> Vec<Row> {
+/// The live statistics of a running operation, which compressed blocks with
+/// `settings` so far.
+pub fn live(snapshot: &Snapshot, settings: &[SettingUse], current_path: &str) -> Vec<Row> {
 	let format = NumberFormat::user();
 	let counters = &snapshot.counters;
 	let threads = format.count(u64::from(counters.threads));
-	vec![
+	let mut rows = vec![
 		(
 			Text::StageLabel.load(),
 			Text::StageValue.format(&[&stage_name(counters.stage), &threads]),
@@ -121,13 +123,17 @@ pub fn live(snapshot: &Snapshot, current_path: &str) -> Vec<Row> {
 				&format.percent(counters.packed_bytes, counters.bytes_done),
 			]),
 		),
+	];
+	rows.extend(setting_shares(settings));
+	rows.extend([
 		(Text::TimeSharesLabel.load(), time_shares(counters)),
 		(Text::CurrentLabel.load(), current_path.to_owned()),
-	]
+	]);
+	rows
 }
 
 /// The summary of the finished operations, which skipped `skipped` files and
-/// folders; the codecs, when they packed anything.
+/// folders; the codecs, one a row, when they packed anything.
 pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Row> {
 	let format = NumberFormat::user();
 	let (source, target) = match totals.is_extraction {
@@ -151,24 +157,30 @@ pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Row> {
 		(Text::TimeLabel.load(), clock(totals.time)),
 		(Text::SpeedLabel.load(), format.speed(average_speed)),
 	];
-	if !totals.settings.is_empty() {
-		rows.insert(
-			2,
-			(Text::CodecsLabel.load(), setting_shares(&totals.settings)),
-		);
-	}
+	rows.splice(2..2, setting_shares(&totals.settings));
 	rows
 }
 
-/// Every setting the blocks were compressed with, and its share of the data.
-fn setting_shares(settings: &[SettingUse]) -> String {
+/// A row for every setting the blocks were compressed with, with its share of
+/// the data; the label of the codecs on the first.
+fn setting_shares(settings: &[SettingUse]) -> Vec<Row> {
+	let uses: Vec<(String, u64)> = settings
+		.iter()
+		.map(|used| (preset::setting_name(used.setting), used.bytes))
+		.collect();
+	codec_shares(&uses)
+}
+
+/// A row for every codec named in `uses`, with its share of their bytes; the label
+/// of the codecs on the first.
+pub fn codec_shares(uses: &[(String, u64)]) -> Vec<Row> {
 	let format = NumberFormat::user();
-	let total = settings.iter().map(|used| used.bytes).sum();
-	let share = |used: &SettingUse| {
-		let name = preset::setting_name(used.setting);
-		format!("{name} {}", format.percent(used.bytes, total))
-	};
-	settings.iter().map(share).collect::<Vec<_>>().join("; ")
+	let total = uses.iter().map(|(_, bytes)| bytes).sum();
+	let labels = iter::once(Text::CodecsLabel.load()).chain(iter::repeat(String::new()));
+	uses.iter()
+		.zip(labels)
+		.map(|((name, bytes), label)| (label, format!("{name} {}", format.percent(*bytes, total))))
+		.collect()
 }
 
 /// The files and folders skipped, each with the reason.

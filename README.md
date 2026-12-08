@@ -11,8 +11,8 @@ single file do not touch the rest of the archive.
 
 - **Fast packing and extracting** on every core. The presets Fast, Normal, Strong and Maximum choose zstd or
   LZMA2 and their setting for each block from its data and from how fast the disk reads it; the Custom preset
-  packs every block with one codec, level and block size the user picks. The summary after packing tells how much
-  of the data each setting packed.
+  packs every block with one codec, level and block size the user picks. The window shows how much of the data
+  each setting packed, while packing and after; the figures of an archive show how much each codec packed.
 - **Duplicates stored once**: files with the same contents take the space of one.
 - **Quick access to single files**: small files share blocks, large ones are cut into blocks, so a file is
   extracted without unpacking everything before it.

@@ -36,7 +36,7 @@ const ID_BLOCK_SIZE: u16 = 106;
 const ID_THREADS: u16 = 107;
 // Size at the design resolution.
 const WIDTH: i32 = 560;
-const HEIGHT: i32 = 460;
+const HEIGHT: i32 = 520;
 const MINIMUM_WIDTH: i32 = 500;
 const MINIMUM_HEIGHT: i32 = 360;
 /// The levels of Zstandard to pick from, from fastest to strongest; that of the

@@ -106,7 +106,8 @@ impl ProgressView {
 	pub fn refresh(&self) {
 		let shown = self.job.borrow_mut().as_mut().map(|job| {
 			let snapshot = job.snapshot();
-			let rows = operation_report::live(&snapshot, job.current_path(&snapshot));
+			let rows =
+				operation_report::live(&snapshot, &job.settings(), job.current_path(&snapshot));
 			(snapshot.fraction(), rows)
 		});
 		if let Some((fraction, rows)) = shown {

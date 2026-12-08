@@ -1,7 +1,7 @@
 //! Presets: how to compress, picked by what the user wants of the archive; and the
 //! names of the settings of compression.
 
-use paka::{CodecSetting, FixedCompression, Lzma2Level, Preference};
+use paka::{Codec, CodecSetting, FixedCompression, Lzma2Level, Preference};
 
 use crate::strings::Text;
 
@@ -57,6 +57,14 @@ impl Preset {
 			Preset::Maximum => Some(Preference::Maximum),
 			Preset::Custom => None,
 		}
+	}
+}
+
+/// The name of a codec, the same in every language.
+pub fn codec_name(codec: Codec) -> &'static str {
+	match codec {
+		Codec::Zstd => "Zstandard",
+		Codec::Lzma2 => "LZMA2",
 	}
 }
 
