@@ -321,6 +321,7 @@ fn statistics_count_the_files_the_directories_and_their_sizes() {
 		duplicates: 0,
 		duplicate_size: 0,
 		archive_size: fs::metadata(fixture.archive()).unwrap().len(),
+		codecs: statistics.codecs.clone(),
 	};
 	assert_eq!(statistics, expected);
 }

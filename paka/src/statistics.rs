@@ -2,12 +2,12 @@
 
 use std::collections::HashSet;
 
-use crate::format::{Index, NO_BLOCK, PathPool};
+use crate::format::{Codec, Index, NO_BLOCK, PathPool};
 
 const SEPARATOR: char = '\\';
 
 /// Figures about a whole archive, as [`crate::Archive::statistics`] gives them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Statistics {
 	/// Files listed in the archive, stored or not.
 	pub files: u64,
@@ -27,6 +27,16 @@ pub struct Statistics {
 	pub duplicate_size: u64,
 	/// Size of the archive file, index included.
 	pub archive_size: u64,
+	/// The codecs the blocks are compressed with, in the order of their first block.
+	pub codecs: Vec<CodecUse>,
+}
+
+/// How much of an archive a codec compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodecUse {
+	pub codec: Codec,
+	/// The bytes of the files in its blocks.
+	pub bytes: u64,
 }
 
 /// `originals` names, for every file, the first file with the same data.
@@ -48,7 +58,22 @@ pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statist
 		duplicates,
 		duplicate_size,
 		archive_size,
+		codecs: codec_uses(index),
 	}
+}
+
+fn codec_uses(index: &Index) -> Vec<CodecUse> {
+	let mut uses: Vec<CodecUse> = Vec::new();
+	for (&codec, &raw) in index.block_codec.iter().zip(&index.block_raw) {
+		match uses.iter_mut().find(|used| used.codec == codec) {
+			Some(used) => used.bytes += u64::from(raw),
+			None => uses.push(CodecUse {
+				codec,
+				bytes: u64::from(raw),
+			}),
+		}
+	}
+	uses
 }
 
 /// The directories that hold the files and the empty directories, at any depth.

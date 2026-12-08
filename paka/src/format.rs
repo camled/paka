@@ -88,7 +88,8 @@ fn needs_newer_version() -> Error {
 /// How a block is compressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Codec {
+pub enum Codec {
+	/// Zstandard.
 	Zstd = 1,
 	/// LZMA2 in an .xz frame, which names its dictionary and filters.
 	Lzma2 = 2,
