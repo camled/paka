@@ -44,7 +44,6 @@ pub enum Text {
 	TimeSharesLabel = 38,
 	CurrentLabel = 39,
 	StageScanning = 40,
-	StageComparing = 41,
 	StagePacking = 42,
 	StageIndexing = 43,
 	StageExtracting = 44,

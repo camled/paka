@@ -162,6 +162,12 @@ impl Tuner {
 		}
 	}
 
+	/// Takes the `bytes` of files found to be copies of others out of what is to
+	/// be packed.
+	pub fn leave_out(&mut self, bytes: u64) {
+		self.remaining -= bytes as f64;
+	}
+
 	/// The setting of a rung.
 	pub fn setting(&self, rung: usize) -> CodecSetting {
 		self.rungs[rung].setting

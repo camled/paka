@@ -1,9 +1,11 @@
 //! Finding the files with the same contents, whose data is stored once.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::Sender;
+use std::sync::{Condvar, Mutex};
 
 use crate::positional::shorter_than_expected;
 use crate::progress::Progress;
@@ -26,81 +28,62 @@ const READ_LEN: usize = 1 << 20;
 /// the largest sector of the disks.
 const ALIGNMENT: usize = 4096;
 const _: () = assert!(BEGINNING_LEN.is_multiple_of(ALIGNMENT as u64));
+const POISONED: &str = "a comparing thread panicked while holding a lock";
 
-/// Which of the scanned files have the same contents.
-pub(crate) struct Duplicates {
-	/// For every file, the file its data is stored with: the first file with the
-	/// same contents, which for most files is the file itself.
-	originals: Vec<u32>,
-	/// The files stored with another file, ordered by that file and then by number.
-	copies: Vec<u32>,
+type Hash = [u8; blake3::OUT_LEN];
+
+/// The file whose data a file is stored with: the first file of the same contents,
+/// which for most files is the file itself.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Verdict {
+	pub file: u32,
+	pub original: u32,
 }
 
-impl Duplicates {
-	/// For every file, the file its data is stored with.
-	pub fn originals(&self) -> &[u32] {
-		&self.originals
-	}
-
-	/// The other files with the contents of a file that data is stored with.
-	pub fn copies(&self, original: u32) -> &[u32] {
-		let original_of = |copy: &u32| self.originals[*copy as usize];
-		let start = self
-			.copies
-			.partition_point(|copy| original_of(copy) < original);
-		let len = self.copies[start..].partition_point(|copy| original_of(copy) == original);
-		&self.copies[start..start + len]
-	}
-}
-
-/// Finds the files with the same contents: of the files that share their length
-/// with another, reads the beginnings, and the rest of those whose beginnings
-/// match another.
-pub(crate) fn find(scan: &Scan, threads: usize, progress: &Progress) -> Duplicates {
-	let comparing = Comparing {
-		scan,
-		threads,
-		progress,
-	};
-	let candidates = candidates(scan.files());
-	progress.set_bytes_to_compare(candidates.iter().map(|each| comparing.len(each)).sum());
-	let alike = comparing.narrow(&candidates, beginning);
-	progress.skip_comparing(comparing.rest_bytes(&candidates) - comparing.rest_bytes(&alike));
-	let same = comparing.narrow(&alike, rest);
-	let mut originals: Vec<u32> = (0..scan.files().len() as u32).collect();
-	for group in same.chunk_by(|a, b| a.group == b.group) {
-		for duplicate in &group[1..] {
-			originals[duplicate.file as usize] = group[0].file;
+impl Verdict {
+	/// The verdict on a file that holds what no other file does.
+	fn own(file: u32) -> Self {
+		Verdict {
+			file,
+			original: file,
 		}
 	}
-	let is_copy = |file: &u32| originals[*file as usize] != *file;
-	let mut copies: Vec<u32> = (0..originals.len() as u32).filter(is_copy).collect();
-	// A stable sort keeps the files of one original in the order of their numbers.
-	copies.sort_by_key(|&copy| originals[copy as usize]);
-	Duplicates { originals, copies }
 }
 
-/// A file that may have a duplicate among the files of its group: those found
-/// alike so far.
-#[derive(Clone, Copy)]
-struct Candidate {
-	file: u32,
-	group: u32,
+/// The files that may have a duplicate: those long enough to compare that share
+/// their length with another, in groups of the files of one length, each in the
+/// order of their numbers.
+pub(crate) struct Candidates(Vec<Vec<u32>>);
+
+impl Candidates {
+	/// The files that may have a duplicate, by number.
+	pub fn files(&self) -> impl Iterator<Item = u32> + '_ {
+		self.0.iter().flatten().copied()
+	}
+
+	/// The groups in the order of the earliest `rank` of their files.
+	pub fn ordered_by(mut self, rank: impl Fn(u32) -> u32) -> Self {
+		self.0
+			.sort_by_cached_key(|group| group.iter().map(|&file| rank(file)).min());
+		self
+	}
 }
 
-/// The files that may have a duplicate, each in the group of the files of its
-/// length.
-fn candidates(files: &[SourceFile]) -> Vec<Candidate> {
+/// The files that may have a duplicate among the scanned ones.
+pub(crate) fn candidates(scan: &Scan) -> Candidates {
+	let files = scan.files();
 	let len = |file: u32| files[file as usize].size();
 	let mut long_enough: Vec<u32> = (0..files.len() as u32)
 		.filter(|&file| len(file) >= MIN_LEN)
 		.collect();
 	long_enough.sort_unstable_by_key(|&file| (len(file), file));
 	let same_len = long_enough.chunk_by(|&a, &b| len(a) == len(b));
-	(0..)
-		.zip(same_len.filter(|files| files.len() > 1))
-		.flat_map(|(group, files)| files.iter().map(move |&file| Candidate { file, group }))
-		.collect()
+	Candidates(
+		same_len
+			.filter(|files| files.len() > 1)
+			.map(<[u32]>::to_vec)
+			.collect(),
+	)
 }
 
 /// The first part of a file `len` bytes long that is compared.
@@ -114,75 +97,225 @@ fn rest(len: u64) -> Range<u64> {
 }
 
 /// Reads the files to compare on the threads, telling how far it got.
-struct Comparing<'a> {
-	scan: &'a Scan,
-	threads: usize,
-	progress: &'a Progress,
+pub(crate) struct Comparing<'a> {
+	pub scan: &'a Scan,
+	pub threads: usize,
+	pub progress: &'a Progress,
 }
 
 impl Comparing<'_> {
-	fn len(&self, candidate: &Candidate) -> u64 {
-		self.scan.files()[candidate.file as usize].size()
-	}
-
-	/// The bytes of the candidates read once their beginnings match.
-	fn rest_bytes(&self, candidates: &[Candidate]) -> u64 {
-		let rest_len = |candidate| {
-			let part = rest(self.len(candidate));
-			part.end - part.start
-		};
-		candidates.iter().map(rest_len).sum()
-	}
-
-	/// Splits the groups of the candidates by what `part` of each holds; leaves out
-	/// the files that hold what no other file of their group does, and those that
-	/// cannot be read. Returns the groups one after another, the files of each in
-	/// the order of their numbers.
-	fn narrow(&self, candidates: &[Candidate], part: fn(u64) -> Range<u64>) -> Vec<Candidate> {
-		let mut hashed = self.hash_each(candidates, part);
-		hashed.sort_unstable_by_key(|(candidate, hash)| (candidate.group, *hash, candidate.file));
-		let same =
-			hashed.chunk_by(|(a, a_hash), (b, b_hash)| (a.group, a_hash) == (b.group, b_hash));
-		(0..)
-			.zip(same.filter(|files| files.len() > 1))
-			.flat_map(|(group, files)| {
-				files.iter().map(move |(candidate, _)| Candidate {
-					file: candidate.file,
-					group,
-				})
-			})
-			.collect()
-	}
-
-	/// Hashes `part` of each candidate on the threads; leaves out the files that
-	/// cannot be read.
-	fn hash_each(
-		&self,
-		candidates: &[Candidate],
-		part: fn(u64) -> Range<u64>,
-	) -> Vec<(Candidate, [u8; blake3::OUT_LEN])> {
-		let next = AtomicUsize::new(0);
-		let hash_remaining = || {
+	/// Finds the files with the same contents among the candidates, one group
+	/// after another in their order: reads the beginnings of the files of a group,
+	/// and the rest of those whose beginnings match another. Sends the verdicts on
+	/// the files of each group once they are compared.
+	///
+	/// A file that cannot be read is no duplicate: packing reads it again and
+	/// reports the failure.
+	pub fn compare(&self, candidates: &Candidates, verdicts: &Sender<Vec<Verdict>>) {
+		let groups = &candidates.0;
+		let schedule = Schedule::new(groups);
+		let workers = self.threads.min(groups.iter().map(Vec::len).sum());
+		workers::run(workers, "a comparing thread panicked", |_| {
 			let mut reader = Reader {
 				comparing: self,
 				buffer: AlignedBuffer::new(READ_LEN),
 			};
-			let mut hashed = Vec::new();
-			while !self.progress.is_cancelled()
-				&& let Some(&candidate) = candidates.get(next.fetch_add(1, Relaxed))
-			{
-				let file = &self.scan.files()[candidate.file as usize];
-				// A file that cannot be read is no duplicate: packing reads it again
-				// and reports the failure.
-				if let Ok(hash) = reader.hash(file, part(file.size())) {
-					hashed.push((candidate, hash));
+			while let Some(task) = schedule.next(self.progress) {
+				let file = &self.scan.files()[task.file as usize];
+				let hash = reader.hash(file, task.part.range(file.size())).ok();
+				if let Some(settled) = schedule.record(task, hash) {
+					// Packing that stopped takes no more verdicts.
+					let _ = verdicts.send(settled);
 				}
 			}
-			hashed
+		});
+	}
+}
+
+/// The part of a file a task hashes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+	Beginning,
+	Rest,
+}
+
+impl Part {
+	fn range(self, len: u64) -> Range<u64> {
+		match self {
+			Part::Beginning => beginning(len),
+			Part::Rest => rest(len),
+		}
+	}
+}
+
+/// A part of a file to hash, of the group with the given position: the tasks of
+/// earlier groups come first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Task {
+	group: usize,
+	part: Part,
+	file: u32,
+}
+
+/// What is known of the files of a group of one length so far.
+#[derive(Default)]
+struct Group {
+	/// The parts handed out and not hashed yet.
+	pending: usize,
+	beginnings: Vec<(u32, Hash)>,
+	rests: Vec<(u32, Hash)>,
+	verdicts: Vec<Verdict>,
+}
+
+impl Group {
+	/// Takes in the hash of a part of a file, if it could be read; a file that could
+	/// not is no duplicate.
+	fn take_in(&mut self, task: Task, hash: Option<Hash>) {
+		self.pending -= 1;
+		match (task.part, hash) {
+			(Part::Beginning, Some(hash)) => self.beginnings.push((task.file, hash)),
+			(Part::Rest, Some(hash)) => self.rests.push((task.file, hash)),
+			(_, None) => self.verdicts.push(Verdict::own(task.file)),
+		}
+	}
+
+	/// Once the beginnings are hashed: the files whose beginnings match another
+	/// file's, whose rests are to be hashed. The others hold what no other file
+	/// does.
+	fn alike(&mut self) -> Vec<u32> {
+		self.beginnings
+			.sort_unstable_by_key(|&(file, hash)| (hash, file));
+		let mut alike = Vec::new();
+		for same in self.beginnings.chunk_by(|a, b| a.1 == b.1) {
+			match same {
+				[(file, _)] => self.verdicts.push(Verdict::own(*file)),
+				_ => alike.extend(same.iter().map(|&(file, _)| file)),
+			}
+		}
+		// For the lookup of the beginning of each file once the rests are hashed.
+		self.beginnings.sort_unstable_by_key(|&(file, _)| file);
+		alike
+	}
+
+	/// Once the rests are hashed: every file of the same beginning and rest as
+	/// another is stored with the first of them.
+	fn settle(&mut self) -> Vec<Verdict> {
+		let beginning = |file: u32| {
+			let at = self
+				.beginnings
+				.binary_search_by_key(&file, |&(each, _)| each)
+				.expect("a file with its rest hashed had its beginning hashed");
+			self.beginnings[at].1
 		};
-		let workers = self.threads.min(candidates.len());
-		let hashed = workers::run(workers, "a comparing thread panicked", |_| hash_remaining());
-		hashed.into_iter().flatten().collect()
+		let mut keyed: Vec<_> = self
+			.rests
+			.iter()
+			.map(|&(file, rest)| ((beginning(file), rest), file))
+			.collect();
+		keyed.sort_unstable();
+		for same in keyed.chunk_by(|a, b| a.0 == b.0) {
+			let original = same[0].1;
+			let verdict = |&(_, file): &(_, u32)| Verdict { file, original };
+			self.verdicts.extend(same.iter().map(verdict));
+		}
+		std::mem::take(&mut self.verdicts)
+	}
+}
+
+/// Hands out the parts of the files to hash, those of earlier groups first, and
+/// gathers their hashes.
+struct Schedule {
+	state: Mutex<ScheduleState>,
+	/// Signalled when a task is recorded: it may have brought more tasks, or ended
+	/// the work.
+	recorded: Condvar,
+}
+
+struct ScheduleState {
+	tasks: BinaryHeap<Reverse<Task>>,
+	groups: Vec<Group>,
+	/// The tasks handed out and not recorded yet.
+	in_progress: usize,
+}
+
+impl Schedule {
+	/// The beginnings of the files of every group to hash.
+	fn new(groups: &[Vec<u32>]) -> Self {
+		let tasks = groups
+			.iter()
+			.enumerate()
+			.flat_map(|(group, files)| {
+				files.iter().map(move |&file| {
+					Reverse(Task {
+						group,
+						part: Part::Beginning,
+						file,
+					})
+				})
+			})
+			.collect();
+		let state = groups
+			.iter()
+			.map(|files| Group {
+				pending: files.len(),
+				..Group::default()
+			})
+			.collect();
+		Schedule {
+			state: Mutex::new(ScheduleState {
+				tasks,
+				groups: state,
+				in_progress: 0,
+			}),
+			recorded: Condvar::new(),
+		}
+	}
+
+	/// The next part to hash; waits while the parts handed out may bring more.
+	/// `None` once every part is hashed, or comparing is cancelled.
+	fn next(&self, progress: &Progress) -> Option<Task> {
+		let mut state = self.state.lock().expect(POISONED);
+		loop {
+			if progress.is_cancelled() {
+				return None;
+			}
+			if let Some(Reverse(task)) = state.tasks.pop() {
+				state.in_progress += 1;
+				return Some(task);
+			}
+			if state.in_progress == 0 {
+				return None;
+			}
+			state = self.recorded.wait(state).expect(POISONED);
+		}
+	}
+
+	/// Takes in the hash of a part; the verdicts on the files of its group once
+	/// they are all compared.
+	fn record(&self, task: Task, hash: Option<Hash>) -> Option<Vec<Verdict>> {
+		let mut state = self.state.lock().expect(POISONED);
+		state.in_progress -= 1;
+		let state = &mut *state;
+		let group = &mut state.groups[task.group];
+		group.take_in(task, hash);
+		let settled = match (group.pending, task.part) {
+			(0, Part::Beginning) => {
+				let alike = group.alike();
+				group.pending = alike.len();
+				state.tasks.extend(alike.into_iter().map(|file| {
+					Reverse(Task {
+						part: Part::Rest,
+						file,
+						..task
+					})
+				}));
+				(group.pending == 0).then(|| std::mem::take(&mut group.verdicts))
+			}
+			(0, Part::Rest) => Some(group.settle()),
+			_ => None,
+		};
+		self.recorded.notify_all();
+		settled
 	}
 }
 
@@ -193,15 +326,12 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-	/// Hashes the bytes of `range` of the file as the scan found it, counting them
-	/// as compared as they are read; a file that has changed since is an error,
-	/// and what it leaves unread is not to be compared.
+	/// Hashes the bytes of `range` of the file as the scan found it; a file that
+	/// has changed since is an error.
 	fn hash(&mut self, file: &SourceFile, range: Range<u64>) -> io::Result<[u8; blake3::OUT_LEN]> {
 		let mut hasher = blake3::Hasher::new();
-		let hashed = self.hash_into(&mut hasher, file, range.clone());
-		let unread = range.end - range.start - hasher.count();
-		self.comparing.progress.skip_comparing(unread);
-		hashed.map(|()| hasher.finalize().into())
+		self.hash_into(&mut hasher, file, range)
+			.map(|()| hasher.finalize().into())
 	}
 
 	fn hash_into(
@@ -228,7 +358,6 @@ impl Reader<'_> {
 			// is not hashed.
 			let hashed = read.min(wanted);
 			hasher.update(&buffer[..hashed]);
-			self.comparing.progress.add_compared(hashed as u64);
 			if read < buffer.len() {
 				break;
 			}

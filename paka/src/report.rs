@@ -426,7 +426,6 @@ fn average_speed(bytes: u64, time: Duration) -> f64 {
 fn stage_name(stage: Stage) -> &'static str {
 	match stage {
 		Stage::Scanning => "Scanning",
-		Stage::Comparing => "Looking for duplicates",
 		Stage::Packing => "Packing",
 		Stage::Indexing => "Writing the index",
 		Stage::Extracting => "Extracting",

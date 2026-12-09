@@ -247,7 +247,7 @@ mod tests {
 	#[test]
 	fn work_that_nothing_compressed_has_no_compressed_speed() {
 		let mut chart = SpeedChart::default();
-		chart.record(&snapshot(Stage::Comparing, 100.0, 0, 0), None, None);
+		chart.record(&snapshot(Stage::Scanning, 100.0, 0, 0), None, None);
 
 		assert_eq!(chart.samples()[0].compressed_speed(), None);
 	}
@@ -255,7 +255,7 @@ mod tests {
 	#[test]
 	fn a_new_stage_starts_the_chart_anew_but_writing_the_index_goes_on_with_packing() {
 		let mut chart = SpeedChart::default();
-		chart.record(&snapshot(Stage::Comparing, 100.0, 0, 0), None, None);
+		chart.record(&snapshot(Stage::Scanning, 100.0, 0, 0), None, None);
 		chart.record(&snapshot(Stage::Packing, 200.0, 0, 0), None, None);
 		chart.record(&snapshot(Stage::Indexing, 0.0, 0, 0), None, None);
 

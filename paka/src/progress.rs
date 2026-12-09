@@ -14,8 +14,6 @@ const POISONED: &str = "a thread panicked while recording how packing goes";
 pub enum Stage {
 	/// Enumerating the source files.
 	Scanning,
-	/// Looking for files with the same contents.
-	Comparing,
 	/// Reading, compressing and writing blocks.
 	Packing,
 	/// Writing the archive index.
@@ -24,9 +22,8 @@ pub enum Stage {
 	Extracting,
 }
 
-const STAGES: [Stage; 5] = [
+const STAGES: [Stage; 4] = [
 	Stage::Scanning,
-	Stage::Comparing,
 	Stage::Packing,
 	Stage::Indexing,
 	Stage::Extracting,
@@ -50,11 +47,6 @@ pub struct Counters {
 	pub bytes_total: u64,
 	/// Bytes of file data processed; when packing, without the duplicates.
 	pub bytes_done: u64,
-	/// Bytes of the files that may have a duplicate, to read to compare them; less
-	/// those not read once a file shows it has none.
-	pub bytes_to_compare: u64,
-	/// Bytes read to compare files.
-	pub bytes_compared: u64,
 	/// Compressed bytes: written to the archive or read from it.
 	pub packed_bytes: u64,
 	/// When extracting, bytes of the files written; unlike `bytes_done`, without
@@ -86,18 +78,11 @@ pub struct Counters {
 }
 
 impl Counters {
-	/// What the current stage has gone through of what it has to: when comparing,
-	/// the bytes read to compare files; otherwise the bytes of file data.
+	/// What the current stage has gone through of the bytes of file data it has to.
 	pub fn stage_work(&self) -> Work {
-		match self.stage {
-			Stage::Comparing => Work {
-				done: self.bytes_compared,
-				total: self.bytes_to_compare,
-			},
-			_ => Work {
-				done: self.bytes_done,
-				total: self.bytes_total,
-			},
+		Work {
+			done: self.bytes_done,
+			total: self.bytes_total,
 		}
 	}
 }
@@ -132,8 +117,6 @@ pub struct Progress {
 	files_done: AtomicU64,
 	bytes_total: AtomicU64,
 	bytes_done: AtomicU64,
-	bytes_to_compare: AtomicU64,
-	bytes_compared: AtomicU64,
 	packed_bytes: AtomicU64,
 	extracted_bytes: AtomicU64,
 	skipped: AtomicU64,
@@ -214,8 +197,6 @@ impl Progress {
 			files_done: self.files_done.load(Relaxed),
 			bytes_total: self.bytes_total.load(Relaxed),
 			bytes_done: self.bytes_done.load(Relaxed),
-			bytes_to_compare: self.bytes_to_compare.load(Relaxed),
-			bytes_compared: self.bytes_compared.load(Relaxed),
 			packed_bytes: self.packed_bytes.load(Relaxed),
 			extracted_bytes: self.extracted_bytes.load(Relaxed),
 			skipped: self.skipped.load(Relaxed),
@@ -265,19 +246,6 @@ impl Progress {
 	pub(crate) fn set_totals(&self, files: u64, bytes: u64) {
 		self.files_total.store(files, Relaxed);
 		self.bytes_total.store(bytes, Relaxed);
-	}
-
-	pub(crate) fn set_bytes_to_compare(&self, bytes: u64) {
-		self.bytes_to_compare.store(bytes, Relaxed);
-	}
-
-	/// Leaves out of comparing the `bytes` of a file that need not be read.
-	pub(crate) fn skip_comparing(&self, bytes: u64) {
-		self.bytes_to_compare.fetch_sub(bytes, Relaxed);
-	}
-
-	pub(crate) fn add_compared(&self, bytes: u64) {
-		self.bytes_compared.fetch_add(bytes, Relaxed);
 	}
 
 	/// Counts the files found to hold what an earlier file holds as done, and their

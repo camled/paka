@@ -76,6 +76,11 @@ impl DiskGauge {
 		self.opened = Some(now);
 	}
 
+	/// Whether every thread of the round has read its first block.
+	pub fn is_round_over(&self) -> bool {
+		self.pending == 0
+	}
+
 	/// Takes in the first read of another thread, ended at `end`, or its lack of a
 	/// block; tells what the disks gave once every thread of the round is in.
 	pub fn read_in_round(&mut self, bytes: u64, end: Moment) -> Option<DiskSpeed> {

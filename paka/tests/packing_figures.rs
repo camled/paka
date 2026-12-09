@@ -72,7 +72,7 @@ fn files_of_one_length_with_two_contents_are_stored_once_for_each() {
 }
 
 #[test]
-fn files_no_longer_than_their_beginnings_are_compared_by_them_alone() {
+fn files_no_longer_than_their_beginnings_are_found_to_be_copies() {
 	let fixture = Fixture::new();
 	fixture.write("source\\first.bin", &data(BEGINNING as usize, 1));
 	fixture.write("source\\second.bin", &data(BEGINNING as usize, 1));
@@ -80,7 +80,6 @@ fn files_no_longer_than_their_beginnings_are_compared_by_them_alone() {
 	let counters = pack_on_two_threads(&fixture, PackOptions::default()).counters();
 
 	assert_eq!(counters.duplicate_files, 1);
-	assert_eq!(counters.bytes_compared, 2 * BEGINNING);
 }
 
 #[test]
@@ -98,7 +97,6 @@ fn files_that_end_within_a_sector_are_compared_to_their_last_byte() {
 	let counters = pack_on_two_threads(&fixture, PackOptions::default()).counters();
 
 	assert_eq!(counters.duplicate_files, 1);
-	assert_eq!(counters.bytes_compared, 3 * LEN as u64);
 }
 
 #[test]
@@ -115,7 +113,7 @@ fn the_progress_of_packing_leaves_out_the_duplicates_that_are_not_read_again() {
 }
 
 #[test]
-fn files_of_the_same_length_that_begin_differently_are_compared_by_their_beginnings() {
+fn files_of_the_same_length_that_begin_differently_are_no_duplicates() {
 	let fixture = Fixture::new();
 	fixture.write("source\\first.bin", &data(MEBIBYTE, 1));
 	fixture.write("source\\second.bin", &data(MEBIBYTE, 2));
@@ -123,8 +121,6 @@ fn files_of_the_same_length_that_begin_differently_are_compared_by_their_beginni
 	let counters = pack_on_two_threads(&fixture, PackOptions::default()).counters();
 
 	assert_eq!(counters.duplicate_files, 0);
-	assert_eq!(counters.bytes_compared, 2 * BEGINNING);
-	assert_eq!(counters.bytes_to_compare, counters.bytes_compared);
 }
 
 #[test]
@@ -139,8 +135,6 @@ fn files_that_begin_alike_but_end_differently_are_no_duplicates() {
 	let counters = pack_on_two_threads(&fixture, PackOptions::default()).counters();
 
 	assert_eq!(counters.duplicate_files, 0);
-	assert_eq!(counters.bytes_compared, 2 * MEBIBYTE as u64);
-	assert_eq!(counters.bytes_to_compare, counters.bytes_compared);
 }
 
 #[test]

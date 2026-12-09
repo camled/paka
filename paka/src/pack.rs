@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
@@ -8,7 +8,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Barrier, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Barrier, Condvar, Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -19,19 +21,18 @@ use crate::archive::Archive;
 use crate::choice::{Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, packed_bound};
 use crate::disk_gauge::{DiskGauge, Moment};
-use crate::duplicates::Duplicates;
+use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
 use crate::ladder::Rung;
-use crate::lanes::{Lanes, even_starts};
-use crate::layout::Layout;
+use crate::layout::{Piece, Plan, PlannedBlock};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
 use crate::resources::{LARGEST_AUTO_BLOCK, block_size_for, memory_budget, threads_fitting};
-use crate::scan::Scan;
+use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Measurement, Tuner};
-use crate::{default_threads, duplicates, layout, report, win32, workers};
+use crate::{default_threads, duplicates, report, win32, workers};
 
 /// Block sizes accepted by [`PackOptions::block_size`], in bytes.
 pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
@@ -327,47 +328,42 @@ impl Scan {
 		progress: &Progress,
 	) -> Result<Written, Error> {
 		progress.set_threads(options.threads);
-		progress.enter(Stage::Comparing);
-		let duplicates = duplicates::find(self, options.threads, progress);
-		let originals = duplicates.originals();
-		let layout = layout::plan(self, blocks, originals)?;
-		let (duplicate_files, duplicate_bytes) = duplicates_size(&layout.index, originals);
-		// Before the stage changes: its first reading shows the bytes to pack alone.
-		progress.duplicates_found(duplicate_files, duplicate_bytes);
 		progress.enter(Stage::Packing);
-		let blocks = layout.index.block_count() as usize;
-		let largest_block = layout.index.block_raw.iter().copied().max().unwrap_or(0) as usize;
-		let total = layout
-			.index
-			.block_raw
-			.iter()
-			.map(|&len| u64::from(len))
-			.sum();
-		let threads = options.threads.min(blocks);
+		// The blocks are planned, and packed, as comparing finds which files are
+		// copies of others, in the order of storage.
+		let candidates = duplicates::candidates(self);
+		let mut plan = Plan::new(self, blocks, candidates.files())?;
+		let ranks = plan.ranks();
+		let candidates = candidates.ordered_by(|file| ranks[file as usize]);
+		let most_blocks = plan.most_blocks();
+		let largest_block = plan.largest_block();
+		let total = self.files().iter().map(SourceFile::size).sum();
+		let threads = options.threads.min(most_blocks);
 		let (policy, workers) =
 			plan_compression(options.compression, threads, largest_block, total)?;
-		let lane_starts: Vec<usize> = even_starts(workers, blocks).collect();
 		let gate = (policy.learns_disk() && workers > 1).then(|| Gate {
 			barrier: Barrier::new(workers),
 			gauge: Mutex::new(DiskGauge::new(workers)),
+			round_over: OnceLock::new(),
 		});
 		let packer = Packer {
 			scan: self,
-			layout: &layout,
-			duplicates: &duplicates,
 			policy,
 			largest_block,
 			progress,
-			lanes: Lanes::new(&lane_starts, blocks),
+			planned: Mutex::new(Planned {
+				blocks: plan.advance().into(),
+				is_over: false,
+			}),
+			more_planned: Condvar::new(),
 			gate,
 			started: Instant::now(),
 			has_failed: AtomicBool::new(false),
-			output: Mutex::new(Output::new(writer, layout.index.block_count())),
+			output: Mutex::new(Output::new(writer)),
 			skipped: Mutex::default(),
 		};
-		packer.run(workers)?;
-		let packed = packer.finish();
-		let mut index = layout.index;
+		let mut index = packer.pack(plan, &candidates, options.threads, workers)?;
+		let packed = packer.finish(index.block_count() as usize);
 		index.block_position = packed.block_position;
 		index.block_packed = packed.block_packed;
 		index.block_codec = packed.block_codec;
@@ -413,18 +409,6 @@ fn block_sizes_of(index: &Index) -> BlockSizes {
 		small: index.shared_limit,
 		large: index.chunk_len,
 	}
-}
-
-/// How many files are stored with another file, and their bytes.
-fn duplicates_size(index: &Index, originals: &[u32]) -> (u64, u64) {
-	let (mut files, mut bytes) = (0, 0);
-	for (file, &original) in originals.iter().enumerate() {
-		if original != file as u32 {
-			files += 1;
-			bytes += index.lengths[file];
-		}
-	}
-	(files, bytes)
 }
 
 /// Marks the skipped files as having no data in the archive.
@@ -664,23 +648,32 @@ struct Packed {
 struct Gate {
 	barrier: Barrier,
 	gauge: Mutex<DiskGauge>,
+	/// Set once every thread has read its first block.
+	round_over: OnceLock<()>,
+}
+
+/// The blocks planned for good that no packing thread has taken yet.
+struct Planned {
+	blocks: VecDeque<PlannedBlock>,
+	/// Set once planning has handed out every block.
+	is_over: bool,
 }
 
 /// A worker's block packer, if one could be made.
 type PackerResult<'p, 'a> = Result<BlockPacker<'p, 'a>, Error>;
 /// A worker's block packer, and its first block read with the time that took.
-type FirstRead<'p, 'a> = Result<(BlockPacker<'p, 'a>, Option<(u32, Duration)>), Error>;
+type FirstRead<'p, 'a> = Result<(BlockPacker<'p, 'a>, Option<(PlannedBlock, Duration)>), Error>;
 
 /// State shared by the packing threads.
 struct Packer<'a> {
 	scan: &'a Scan,
-	layout: &'a Layout,
-	duplicates: &'a Duplicates,
 	/// Sets the codec of each block.
 	policy: Policy,
 	largest_block: usize,
 	progress: &'a Progress,
-	lanes: Lanes,
+	planned: Mutex<Planned>,
+	/// Signalled when planning hands out blocks, or ends.
+	more_planned: Condvar,
 	/// Where the policy learns what the disks give.
 	gate: Option<Gate>,
 	started: Instant,
@@ -691,17 +684,55 @@ struct Packer<'a> {
 }
 
 impl<'a> Output<'a> {
-	fn new(writer: &'a mut ArchiveWriter, blocks: u32) -> Self {
+	fn new(writer: &'a mut ArchiveWriter) -> Self {
 		Output {
 			writer,
-			block_position: vec![0; blocks as usize],
-			block_packed: vec![0; blocks as usize],
-			block_codec: vec![Codec::Zstd; blocks as usize],
+			block_position: Vec::new(),
+			block_packed: Vec::new(),
+			block_codec: Vec::new(),
+		}
+	}
+
+	/// Notes where a block lands and how it was packed; the blocks come in any order.
+	fn record(&mut self, block: usize, packed_len: u32, codec: Codec) {
+		self.cover(block + 1);
+		self.block_position[block] = self.writer.position;
+		self.block_packed[block] = packed_len;
+		self.block_codec[block] = codec;
+	}
+
+	/// Makes room for `blocks` blocks.
+	fn cover(&mut self, blocks: usize) {
+		if self.block_position.len() < blocks {
+			self.block_position.resize(blocks, 0);
+			self.block_packed.resize(blocks, 0);
+			self.block_codec.resize(blocks, Codec::Zstd);
 		}
 	}
 }
 
 impl<'a> Packer<'a> {
+	/// Packs the blocks of the `plan` on `workers` threads while `threads` compare
+	/// the `candidates`; the index once every file is planned.
+	fn pack(
+		&self,
+		plan: Plan,
+		candidates: &Candidates,
+		threads: usize,
+		workers: usize,
+	) -> Result<Index, Error> {
+		let (verdicts, settled) = mpsc::channel();
+		thread::scope(|scope| {
+			scope.spawn(move || self.compare(candidates, threads, verdicts));
+			let packing = scope.spawn(|| self.run(workers));
+			let index = self.plan(plan, settled);
+			let packed = packing
+				.join()
+				.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+			packed.map(|()| index)
+		})
+	}
+
 	fn run(&self, workers: usize) -> Result<(), Error> {
 		let results = workers::run(workers, "a packing thread panicked", |worker| {
 			self.work(worker)
@@ -718,27 +749,30 @@ impl<'a> Packer<'a> {
 			let packer = BlockPacker::new(self);
 			let (mut packer, first) = match &self.gate {
 				Some(gate) if worker == 0 => self.read_alone(gate, packer),
-				Some(gate) => self.read_in_round(gate, worker, packer),
+				Some(gate) => self.read_in_round(gate, packer),
 				None => packer.map(|packer| (packer, None)),
 			}?;
 			if let Some((block, read_time)) = first {
-				packer.compress(block, read_time)?;
+				packer.compress(&block, read_time)?;
 			}
-			while let Some(block) = self.claim_block(worker) {
-				packer.pack(block)?;
+			while let Some(block) = self.claim_block() {
+				packer.pack(&block)?;
 			}
 			Ok(())
 		};
-		pack_blocks().inspect_err(|_| self.has_failed.store(true, Relaxed))
+		pack_blocks().inspect_err(|_| {
+			self.has_failed.store(true, Relaxed);
+			self.more_planned.notify_all();
+		})
 	}
 
 	/// The first thread's first read, alone: where the disks are measured, before
 	/// the others start. Lets them start whatever came of it.
 	fn read_alone<'p>(&'p self, gate: &Gate, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
-		let read = self.read_first_block(0, packer);
+		let read = self.read_first_block(packer);
 		let mut gauge = gate.gauge.lock().expect(POISONED);
 		if let Ok((_, Some((block, read_time)))) = &read {
-			gauge.read_alone(self.raw_len(*block), *read_time);
+			gauge.read_alone(u64::from(block.raw_len), *read_time);
 		}
 		gauge.open(Moment::now());
 		drop(gauge);
@@ -748,67 +782,117 @@ impl<'a> Packer<'a> {
 
 	/// The first read of another thread, once the first thread's is in, at once
 	/// with the others; the last of them tells the policy what the disks gave.
-	fn read_in_round<'p>(
-		&'p self,
-		gate: &Gate,
-		worker: usize,
-		packer: PackerResult<'p, 'a>,
-	) -> FirstRead<'p, 'a> {
+	fn read_in_round<'p>(&'p self, gate: &Gate, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
 		gate.barrier.wait();
-		let read = self.read_first_block(worker, packer);
+		let read = self.read_first_block(packer);
 		let bytes = match &read {
-			Ok((_, Some((block, _)))) => self.raw_len(*block),
+			Ok((_, Some((block, _)))) => u64::from(block.raw_len),
 			_ => 0,
 		};
-		let disk = gate
-			.gauge
-			.lock()
-			.expect(POISONED)
-			.read_in_round(bytes, Moment::now());
+		let mut gauge = gate.gauge.lock().expect(POISONED);
+		let disk = gauge.read_in_round(bytes, Moment::now());
+		let is_round_over = gauge.is_round_over();
+		drop(gauge);
 		if let Some(disk) = disk {
 			self.policy.learn_disk(disk, self.progress);
+		}
+		if is_round_over {
+			let _ = gate.round_over.set(());
 		}
 		read
 	}
 
-	/// Reads the first block of a worker, if any, into its block packer.
-	fn read_first_block<'p>(
-		&'p self,
-		worker: usize,
-		packer: PackerResult<'p, 'a>,
-	) -> FirstRead<'p, 'a> {
+	/// Reads the first block of a worker, if one is planned already, into its block
+	/// packer: the round of the first reads does not wait for comparing.
+	fn read_first_block<'p>(&'p self, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
 		packer.map(|mut packer| {
-			let first = self
-				.claim_block(worker)
-				.map(|block| (block, packer.read_timed(block)));
+			let first = self.claim_planned().map(|block| {
+				let read_time = packer.read_timed(&block);
+				(block, read_time)
+			});
 			(packer, first)
 		})
 	}
 
-	fn raw_len(&self, block: u32) -> u64 {
-		u64::from(self.layout.index.block_raw[block as usize])
+	/// Compares the files that may have a duplicate, once the first reads of the
+	/// packing threads have measured the disks without the reads of comparing.
+	fn compare(&self, candidates: &Candidates, threads: usize, verdicts: Sender<Vec<Verdict>>) {
+		if let Some(gate) = &self.gate {
+			gate.round_over.wait();
+		}
+		let comparing = Comparing {
+			scan: self.scan,
+			threads,
+			progress: self.progress,
+		};
+		comparing.compare(candidates, &verdicts);
 	}
 
-	/// Takes the next block for a worker; `None` when the work is over or has been
-	/// stopped.
-	fn claim_block(&self, worker: usize) -> Option<u32> {
-		if self.has_failed.load(Relaxed) || self.progress.is_cancelled() {
+	/// Plans the blocks as comparing settles which files are copies of others and
+	/// hands them to the packing threads; tells the index once comparing ends.
+	fn plan(&self, mut plan: Plan, settled: Receiver<Vec<Verdict>>) -> Index {
+		for verdicts in settled {
+			let (files, bytes) = plan.take_in(&verdicts);
+			if files > 0 {
+				self.progress.duplicates_found(files, bytes);
+				self.policy.leave_out(bytes);
+			}
+			self.hand_out(plan.advance());
+		}
+		self.planned.lock().expect(POISONED).is_over = true;
+		self.more_planned.notify_all();
+		plan.into_index()
+	}
+
+	fn hand_out(&self, blocks: Vec<PlannedBlock>) {
+		if blocks.is_empty() {
+			return;
+		}
+		self.planned.lock().expect(POISONED).blocks.extend(blocks);
+		self.more_planned.notify_all();
+	}
+
+	/// Takes the next planned block, waiting for planning to hand out more; `None`
+	/// when the work is over or has been stopped.
+	fn claim_block(&self) -> Option<PlannedBlock> {
+		let mut planned = self.planned.lock().expect(POISONED);
+		loop {
+			if self.is_stopped() {
+				return None;
+			}
+			if let Some(block) = planned.blocks.pop_front() {
+				return Some(block);
+			}
+			if planned.is_over {
+				return None;
+			}
+			planned = self.more_planned.wait(planned).expect(POISONED);
+		}
+	}
+
+	/// Takes the next block planned so far, without waiting for more.
+	fn claim_planned(&self) -> Option<PlannedBlock> {
+		if self.is_stopped() {
 			return None;
 		}
-		self.lanes.claim(worker).map(|block| block as u32)
+		self.planned.lock().expect(POISONED).blocks.pop_front()
 	}
 
-	/// Fills `target` with the data that a stored file has from `position` on. A
-	/// file that cannot be read is skipped, and the data is taken from the next file
-	/// with the same contents; if none can be read, zeros are left, so the block
-	/// keeps its planned layout.
-	fn read_source(&self, file: u32, position: u64, target: &mut [u8]) {
+	fn is_stopped(&self) -> bool {
+		self.has_failed.load(Relaxed) || self.progress.is_cancelled()
+	}
+
+	/// Fills `target` with the data of a piece of a block. A file that cannot be
+	/// read is skipped, and the data is taken from the next file with the same
+	/// contents; if none can be read, zeros are left, so the block keeps its planned
+	/// layout.
+	fn read_source(&self, piece: &Piece, target: &mut [u8]) {
 		if target.is_empty() {
 			return;
 		}
-		let same_contents = iter::once(&file).chain(self.duplicates.copies(file));
+		let same_contents = iter::once(&piece.file).chain(&piece.copies);
 		let is_read = same_contents.copied().any(|source| {
-			let read = self.read_unchanged(source, position, target);
+			let read = self.read_unchanged(source, piece.position, target);
 			read.inspect_err(|error| self.skip(source, error)).is_ok()
 		});
 		if !is_read {
@@ -838,9 +922,7 @@ impl<'a> Packer<'a> {
 		packed: &[u8],
 	) -> Result<(), Error> {
 		let mut output = self.output.lock().expect(POISONED);
-		output.block_position[block as usize] = output.writer.position;
-		output.block_packed[block as usize] = packed.len() as u32;
-		output.block_codec[block as usize] = setting.codec();
+		output.record(block as usize, packed.len() as u32, setting.codec());
 		self.progress.count_blocks(SettingUse {
 			setting,
 			blocks: 1,
@@ -850,8 +932,10 @@ impl<'a> Packer<'a> {
 		output.writer.append(packed)
 	}
 
-	fn finish(self) -> Packed {
-		let output = self.output.into_inner().expect(POISONED);
+	/// What the threads produced for the `blocks` blocks of the plan.
+	fn finish(self, blocks: usize) -> Packed {
+		let mut output = self.output.into_inner().expect(POISONED);
+		output.cover(blocks);
 		Packed {
 			block_position: output.block_position,
 			block_packed: output.block_packed,
@@ -900,13 +984,13 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		})
 	}
 
-	fn pack(&mut self, block: u32) -> Result<(), Error> {
+	fn pack(&mut self, block: &PlannedBlock) -> Result<(), Error> {
 		let read_time = self.read_timed(block);
 		self.compress(block, read_time)
 	}
 
 	/// Reads a block into the raw buffer; tells how long that took.
-	fn read_timed(&mut self, block: u32) -> Duration {
+	fn read_timed(&mut self, block: &PlannedBlock) -> Duration {
 		let read_started = Instant::now();
 		self.read(block);
 		read_started.elapsed()
@@ -914,9 +998,9 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 
 	/// Compresses a block read into the raw buffer, in `read_time`, and appends it
 	/// to the archive.
-	fn compress(&mut self, block: u32, read_time: Duration) -> Result<(), Error> {
+	fn compress(&mut self, block: &PlannedBlock, read_time: Duration) -> Result<(), Error> {
 		let packer = self.packer;
-		let raw_len = packer.layout.index.block_raw[block as usize] as usize;
+		let raw_len = block.raw_len as usize;
 		let compress_started = Instant::now();
 		let raw = &self.raw[..raw_len];
 		let choice = packer.policy.choose(raw, &mut self.probe)?;
@@ -937,9 +1021,9 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		};
 		let packed_len = kept.packed_bytes as usize;
 		let write_started = Instant::now();
-		packer.append(block, setting, raw_len, &self.packed[..packed_len])?;
+		packer.append(block.number, setting, raw_len, &self.packed[..packed_len])?;
 		let report = BlockReport {
-			files: packer.layout.files_ending_in(block),
+			files: block.files_ending,
 			bytes: raw_len as u64,
 			packed_bytes: packed_len as u64,
 			read_time,
@@ -959,33 +1043,12 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 	}
 
 	/// Fills the raw buffer with the data of the block.
-	fn read(&mut self, block: u32) {
-		let layout = self.packer.layout;
-		let first_file = layout.first_file(block);
-		self.packer.progress.file_started(first_file);
-		if layout.index.is_chunked(first_file) {
-			self.read_chunk(block, first_file);
-		} else {
-			self.read_shared_files(block);
-		}
-	}
-
-	fn read_chunk(&mut self, block: u32, file: u32) {
-		let index = &self.packer.layout.index;
-		let chunk = block - index.file_block[file as usize];
-		let position = u64::from(chunk) * u64::from(index.chunk_len);
-		let raw_len = index.block_raw[block as usize] as usize;
-		self.packer
-			.read_source(file, position, &mut self.raw[..raw_len]);
-	}
-
-	fn read_shared_files(&mut self, block: u32) {
-		let layout = self.packer.layout;
-		let index = &layout.index;
-		for &file in layout.shared_files(block) {
-			let start = index.file_offset[file as usize] as usize;
-			let end = start + index.lengths[file as usize] as usize;
-			self.packer.read_source(file, 0, &mut self.raw[start..end]);
+	fn read(&mut self, block: &PlannedBlock) {
+		self.packer.progress.file_started(block.pieces[0].file);
+		for piece in &block.pieces {
+			let start = piece.offset as usize;
+			let target = &mut self.raw[start..start + piece.len as usize];
+			self.packer.read_source(piece, target);
 		}
 	}
 }

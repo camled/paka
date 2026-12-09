@@ -164,6 +164,14 @@ impl Policy {
 		}
 	}
 
+	/// Takes the `bytes` of files found to be copies of others out of what is to
+	/// be packed.
+	pub fn leave_out(&self, bytes: u64) {
+		if let Policy::Auto(tuner) = self {
+			tuner.lock().expect(POISONED).leave_out(bytes);
+		}
+	}
+
 	/// Whether the policy learns from the speed of the disks.
 	pub fn learns_disk(&self) -> bool {
 		matches!(self, Policy::Auto(_))
