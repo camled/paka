@@ -147,7 +147,7 @@ fn level_and_threads_given_on_the_command_line_are_used() {
 	]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
-	assert!(stderr(&packed).contains("Zstandard level -5, block size 4.0 MB, threads: 2"));
+	assert!(stderr(&packed).contains("ZSTD -5, block size 4.0 MB, threads: 2"));
 }
 
 #[test]
@@ -262,18 +262,18 @@ fn lzma2_at_a_level_given_on_the_command_line_is_used() {
 }
 
 #[test]
-fn long_distance_with_lzma2_is_rejected() {
+fn a_short_range_with_lzma2_is_rejected() {
 	let run = paka([
 		"pack",
 		"archive.paka",
 		"source",
 		"--codec",
 		"lzma",
-		"--long",
+		"--short",
 	]);
 
 	assert_eq!(run.status.code(), Some(2));
-	assert!(stderr(&run).contains("--long applies to zstd only"));
+	assert!(stderr(&run).contains("--short applies to zstd only"));
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn an_unknown_lzma2_level_is_rejected() {
 }
 
 #[test]
-fn long_distance_matching_given_on_the_command_line_is_used() {
+fn a_short_range_given_on_the_command_line_is_used() {
 	let fixture = Fixture::new();
 	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
 	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
@@ -302,7 +302,7 @@ fn long_distance_matching_given_on_the_command_line_is_used() {
 		"pack".as_ref(),
 		fixture.archive().as_os_str(),
 		fixture.path("source").as_os_str(),
-		"--long".as_ref(),
+		"--short".as_ref(),
 	]);
 	let extracted = paka([
 		"extract".as_ref(),
@@ -311,7 +311,7 @@ fn long_distance_matching_given_on_the_command_line_is_used() {
 	]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
-	assert!(stderr(&packed).contains(", long distance"));
+	assert!(stderr(&packed).contains("ZSTD 5 short"));
 	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }

@@ -79,10 +79,10 @@ paka extract <archive> <destination> [path]... [--threads N] [--priority P]
 | `-p, --priority P` | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
 | `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `strong` or `max`, from the fastest packing to the smallest archive; default `normal`. Blocks are sized to the data and the threads, from 4M to 64M |
 | `--min-speed SIZE` | with the choice above: keep packing at SIZE a second at least, at the cost of the size of the archive |
-| `-c, --codec C`    | fixed compression, the same for every block, as with `-l`, `-b` and `--long`, which do not go with `--prefer` and `--min-speed`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
+| `-c, --codec C`    | fixed compression, the same for every block, as with `-l`, `-b` and `--short`, which do not go with `--prefer` and `--min-speed`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
 | `-l, --level L`    | zstd: from -7 (fastest) to 22 (strongest), default 5; lzma: `fast`, `normal`, `strong` or `max`, default `normal` |
 | `-b, --block SIZE` | files shorter than SIZE share blocks of up to SIZE, longer ones are cut into blocks of SIZE; smaller blocks make one file faster to extract, larger ones compress better; from 4K to 1G, default 4M |
-| `--long`           | zstd only: find repeats across the whole block: slower, but large blocks compress far better |
+| `--short`          | zstd only: find repeats only near each other, not across the whole block: faster, but large blocks compress far worse |
 
 SIZE is a number of bytes, or of the unit that follows it: `256K`, `4M`, `1G`.
 

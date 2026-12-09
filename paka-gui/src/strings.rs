@@ -93,8 +93,8 @@ pub enum Text {
 	DuplicateMark = 76,
 	DuplicatesLabel = 77,
 	BlockSize = 79,
-	LongDistance = 81,
-	LongDistanceTip = 82,
+	ShortRange = 81,
+	ShortRangeTip = 82,
 	LowPriorityTip = 83,
 	Preset = 84,
 	PresetFast = 85,
@@ -102,10 +102,8 @@ pub enum Text {
 	PresetStrong = 87,
 	PresetCustom = 88,
 	PresetMaximum = 89,
-	/// `%1` is the level.
-	ZstdSetting = 90,
-	/// `%1` is the setting without long distance matching.
-	LongDistanceSetting = 91,
+	/// `%1` is the setting with long distance matching.
+	ShortRangeSetting = 91,
 	Lzma2Fast = 92,
 	Lzma2Normal = 93,
 	Lzma2Strong = 94,

@@ -20,7 +20,7 @@ const LZMA2: &str = "lzma2";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompressionChoice {
 	pub preset: Preset,
-	/// The setting as the list of codecs offers it, without long distance matching.
+	/// The setting as the list of codecs offers it, with long distance matching.
 	pub codec: CodecSetting,
 	pub block_size: u32,
 	/// Whether the user wants long distance matching for Zstandard.
@@ -68,7 +68,7 @@ fn parse(text: &str) -> Option<CompressionChoice> {
 	let codec = match codec {
 		ZSTD => CodecSetting::Zstd {
 			level: level.parse().ok()?,
-			long: false,
+			long: true,
 		},
 		LZMA2 => CodecSetting::Lzma2(level.parse().ok()?),
 		_ => return None,
@@ -102,7 +102,7 @@ mod tests {
 			preset: Preset::Custom,
 			codec: CodecSetting::Zstd {
 				level: 9,
-				long: false,
+				long: true,
 			},
 			block_size: 16 << 20,
 			long_distance: true,

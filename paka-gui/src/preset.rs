@@ -63,20 +63,22 @@ impl Preset {
 /// The name of a codec, the same in every language.
 pub fn codec_name(codec: Codec) -> &'static str {
 	match codec {
-		Codec::Zstd => "Zstandard",
+		Codec::Zstd => "ZSTD",
 		Codec::Lzma2 => "LZMA2",
 	}
 }
 
-/// The name of a setting of compression in the language of the user interface.
+/// The name of a setting of compression in the language of the user interface:
+/// Zstandard goes unmarked with long distance matching, which nearly every block
+/// uses.
 pub fn setting_name(setting: CodecSetting) -> String {
 	match setting {
-		CodecSetting::Zstd { level, long: false } => {
-			Text::ZstdSetting.format(&[&level.to_string()])
-		}
 		CodecSetting::Zstd { level, long: true } => {
-			let name = setting_name(CodecSetting::Zstd { level, long: false });
-			Text::LongDistanceSetting.format(&[&name])
+			format!("{} {level}", codec_name(Codec::Zstd))
+		}
+		CodecSetting::Zstd { level, long: false } => {
+			let name = setting_name(CodecSetting::Zstd { level, long: true });
+			Text::ShortRangeSetting.format(&[&name])
 		}
 		CodecSetting::Lzma2(level) => match level {
 			Lzma2Level::Fast => Text::Lzma2Fast,

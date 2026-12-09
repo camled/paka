@@ -170,12 +170,8 @@ impl Lzma2Level {
 impl fmt::Display for CodecSetting {
 	fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
 		match self {
-			CodecSetting::Zstd { level, long: false } => {
-				write!(formatter, "Zstandard level {level}")
-			}
-			CodecSetting::Zstd { level, long: true } => {
-				write!(formatter, "Zstandard level {level}, long distance")
-			}
+			CodecSetting::Zstd { level, long: true } => write!(formatter, "ZSTD {level}"),
+			CodecSetting::Zstd { level, long: false } => write!(formatter, "ZSTD {level} short"),
 			CodecSetting::Lzma2(level) => write!(formatter, "LZMA2 {}", level.name()),
 		}
 	}

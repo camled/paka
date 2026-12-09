@@ -63,8 +63,8 @@ Options of pack:
                            ones are cut into blocks of SIZE; smaller blocks make one
                            file faster to extract, larger ones compress better;
                            default {}
-      --long               zstd finds repeats across the whole block, not only near
-                           each other: slower, but large blocks compress far better
+      --short              zstd finds repeats only near each other, not across the
+                           whole block: faster, but large blocks compress far worse
   SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G;
   from {} to {}
 
