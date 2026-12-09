@@ -23,8 +23,6 @@ pub struct CompressionChoice {
 	/// The setting as the list of codecs offers it, with long distance matching.
 	pub codec: CodecSetting,
 	pub block_size: u32,
-	/// Whether the user wants long distance matching for Zstandard.
-	pub long_distance: bool,
 }
 
 impl CompressionChoice {
@@ -41,9 +39,8 @@ impl CompressionChoice {
 }
 
 impl fmt::Display for CompressionChoice {
-	/// As it is kept: the preset, the codec with its level, the block size in bytes
-	/// and whether the user wants long distance matching, such as
-	/// `normal zstd 5 67108864 true`.
+	/// As it is kept: the preset, the codec with its level and the block size in
+	/// bytes, such as `normal zstd 5 67108864`.
 	fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
 		let (codec, level) = match self.codec {
 			CodecSetting::Zstd { level, .. } => (ZSTD, level.to_string()),
@@ -51,18 +48,19 @@ impl fmt::Display for CompressionChoice {
 		};
 		write!(
 			formatter,
-			"{} {codec} {level} {} {}",
+			"{} {codec} {level} {}",
 			preset_name(self.preset),
-			self.block_size,
-			self.long_distance
+			self.block_size
 		)
 	}
 }
 
-/// Reads a choice as [`CompressionChoice`] writes it.
+/// Reads a choice as [`CompressionChoice`] writes it, or as earlier versions
+/// wrote it, with whether the user wanted long distance matching last.
 fn parse(text: &str) -> Option<CompressionChoice> {
 	let words: Vec<&str> = text.split(' ').collect();
-	let [preset, codec, level, block_size, long_distance] = words[..] else {
+	let ([preset, codec, level, block_size] | [preset, codec, level, block_size, _]) = words[..]
+	else {
 		return None;
 	};
 	let codec = match codec {
@@ -79,7 +77,6 @@ fn parse(text: &str) -> Option<CompressionChoice> {
 			.find(|&each| preset_name(each) == preset)?,
 		codec,
 		block_size: block_size.parse().ok()?,
-		long_distance: long_distance.parse().ok()?,
 	})
 }
 
@@ -105,7 +102,6 @@ mod tests {
 				long: true,
 			},
 			block_size: 16 << 20,
-			long_distance: true,
 		};
 
 		assert_eq!(parse(&choice.to_string()), Some(choice));
@@ -117,14 +113,27 @@ mod tests {
 			preset: Preset::Maximum,
 			codec: CodecSetting::Lzma2(Lzma2Level::Strong),
 			block_size: 256 << 20,
-			long_distance: false,
 		};
 
 		assert_eq!(parse(&choice.to_string()), Some(choice));
 	}
 
 	#[test]
+	fn a_choice_kept_with_long_distance_matching_reads_without_it() {
+		let choice = CompressionChoice {
+			preset: Preset::Custom,
+			codec: CodecSetting::Zstd {
+				level: 5,
+				long: true,
+			},
+			block_size: 64 << 20,
+		};
+
+		assert_eq!(parse("custom zstd 5 67108864 false"), Some(choice));
+	}
+
+	#[test]
 	fn a_choice_kept_in_another_form_is_not_read() {
-		assert_eq!(parse("custom brotli 5 67108864 true"), None);
+		assert_eq!(parse("custom brotli 5 67108864"), None);
 	}
 }

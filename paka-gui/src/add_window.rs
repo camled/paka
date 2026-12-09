@@ -1,7 +1,7 @@
 //! The window "Add to archive": packs files and folders into an archive the
 //! user names.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::error::Error;
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,6 @@ use crate::top_window::{self, Blueprint};
 const ID_BROWSE: u16 = 100;
 const ID_ADD_FILES: u16 = 101;
 const ID_ADD_FOLDER: u16 = 102;
-const ID_SHORT_RANGE: u16 = 103;
 const ID_PRESET: u16 = 104;
 const ID_CODEC: u16 = 105;
 const ID_BLOCK_SIZE: u16 = 106;
@@ -53,7 +52,6 @@ const FIRST_CHOICE: CompressionChoice = CompressionChoice {
 	preset: Preset::Normal,
 	codec: CUSTOM.codec,
 	block_size: CUSTOM.block_size,
-	long_distance: matches!(CUSTOM.codec, CodecSetting::Zstd { long: true, .. }),
 };
 
 /// Opens the window for packing `sources`, suggesting an archive in `folder`.
@@ -104,13 +102,6 @@ fn open_for(
 			preset: ChoiceField::new(window, Text::Preset, preset_choices, ID_PRESET),
 			codec: ChoiceField::new(window, Text::Codec, codec_choices, ID_CODEC),
 			block_size: ChoiceField::new(window, Text::BlockSize, block_choices, ID_BLOCK_SIZE),
-			short_range: CheckBoxField::new(
-				window,
-				Text::ShortRange,
-				Text::ShortRangeTip,
-				ID_SHORT_RANGE,
-			),
-			wants_long_distance: Cell::new(choice.long_distance),
 			threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
 			memory: Control::muted_label(window, ""),
 			add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
@@ -119,7 +110,6 @@ fn open_for(
 			suggestion: RefCell::new(suggestion),
 		};
 		form.enable_fixed_settings(true);
-		form.show_short_range();
 		form.show_memory();
 		form
 	})
@@ -144,7 +134,7 @@ fn preset_choices() -> Choices<Preset> {
 }
 
 /// The settings of the codecs, from the fastest Zstandard to the strongest LZMA2;
-/// Zstandard with long distance matching, which the short range turns off.
+/// Zstandard with long distance matching.
 fn codec_choices() -> Choices<CodecSetting> {
 	let zstd = ZSTD_LEVELS.map(|level| CodecSetting::Zstd { level, long: true });
 	let lzma2 = Lzma2Level::ALL.map(CodecSetting::Lzma2);
@@ -172,10 +162,6 @@ struct AddForm {
 	preset: ChoiceField<Preset>,
 	codec: ChoiceField<CodecSetting>,
 	block_size: ChoiceField<u32>,
-	short_range: CheckBoxField,
-	/// Whether the user wants long distance matching for Zstandard; the check box
-	/// shows it only while Zstandard is picked.
-	wants_long_distance: Cell<bool>,
 	threads: ChoiceField<usize>,
 	/// The memory packing with the settings picked takes.
 	memory: Control,
@@ -203,25 +189,11 @@ impl AddForm {
 	}
 
 	/// Lets the user change the settings of every block only with the custom
-	/// preset picked, and the range of Zstandard only for it; nothing while the
-	/// form is disabled.
+	/// preset picked; nothing while the form is disabled.
 	fn enable_fixed_settings(&self, is_form_enabled: bool) {
 		let is_custom = is_form_enabled && self.preset.value() == Preset::Custom;
 		self.codec.set_enabled(is_custom);
 		self.block_size.set_enabled(is_custom);
-		self.short_range
-			.set_enabled(is_custom && self.is_zstd_picked());
-	}
-
-	/// Checks the short range only for Zstandard, and if the user does not want
-	/// long distance matching.
-	fn show_short_range(&self) {
-		self.short_range
-			.set_checked(!self.wants_long_distance.get() && self.is_zstd_picked());
-	}
-
-	fn is_zstd_picked(&self) -> bool {
-		matches!(self.codec.value(), CodecSetting::Zstd { .. })
 	}
 
 	fn show_memory(&self) {
@@ -245,7 +217,6 @@ impl AddForm {
 			preset: self.preset.value(),
 			codec: self.codec.value(),
 			block_size: self.block_size.value(),
-			long_distance: self.wants_long_distance.get(),
 		}
 	}
 
@@ -256,21 +227,9 @@ impl AddForm {
 				min_speed: None,
 			}),
 			None => Compression::Fixed(FixedCompression {
-				codec: self.codec_setting(),
+				codec: self.codec.value(),
 				block_size: self.block_size.value(),
 			}),
-		}
-	}
-
-	/// The setting of the codec picked, with long distance matching unless the
-	/// short range is checked for Zstandard.
-	fn codec_setting(&self) -> CodecSetting {
-		match self.codec.value() {
-			CodecSetting::Zstd { level, .. } => CodecSetting::Zstd {
-				level,
-				long: !self.short_range.is_checked(),
-			},
-			lzma2 => lzma2,
 		}
 	}
 }
@@ -281,7 +240,6 @@ impl Form for AddForm {
 		self.preset.set_fonts(fonts);
 		self.codec.set_fonts(fonts);
 		self.block_size.set_fonts(fonts);
-		self.short_range.set_fonts(fonts);
 		self.threads.set_fonts(fonts);
 		self.memory.set_font(fonts.text);
 		self.add_files.set_font(fonts.text);
@@ -306,9 +264,7 @@ impl Form for AddForm {
 		let compression_top = frame.top + field + section_gap;
 		let x = self.preset.place(frame, frame.left, compression_top);
 		let x = self.codec.place(frame, x, compression_top);
-		let x = self.block_size.place(frame, x, compression_top);
-		self.short_range
-			.place(frame, x, frame.below_label(compression_top));
+		self.block_size.place(frame, x, compression_top);
 		let running_top = compression_top + field + section_gap;
 		let x = self.threads.place(frame, frame.left, running_top);
 		self.memory
@@ -333,20 +289,11 @@ impl Form for AddForm {
 			}
 			(ID_ADD_FILES, BN_CLICKED) => self.add_sources(dialogs::choose_files(self.window)?),
 			(ID_ADD_FOLDER, BN_CLICKED) => self.add_sources(dialogs::choose_folder(self.window)?),
-			(ID_SHORT_RANGE, BN_CLICKED) => {
-				self.wants_long_distance.set(!self.short_range.is_checked());
-				self.show_memory();
-			}
 			(ID_PRESET, CBN_SELCHANGE) => {
 				self.enable_fixed_settings(true);
 				self.show_memory();
 			}
-			(ID_CODEC, CBN_SELCHANGE) => {
-				self.enable_fixed_settings(true);
-				self.show_short_range();
-				self.show_memory();
-			}
-			(ID_BLOCK_SIZE | ID_THREADS, CBN_SELCHANGE) => self.show_memory(),
+			(ID_CODEC | ID_BLOCK_SIZE | ID_THREADS, CBN_SELCHANGE) => self.show_memory(),
 			_ => {}
 		}
 		Ok(())

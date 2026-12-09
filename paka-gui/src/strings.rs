@@ -91,8 +91,6 @@ pub enum Text {
 	DuplicateMark = 76,
 	DuplicatesLabel = 77,
 	BlockSize = 79,
-	ShortRange = 81,
-	ShortRangeTip = 82,
 	LowPriorityTip = 83,
 	Preset = 84,
 	PresetFast = 85,
