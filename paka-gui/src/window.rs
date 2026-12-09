@@ -426,19 +426,13 @@ impl MainWindow {
 
 	/// Places the commands at the top left and the search box at the top right.
 	fn lay_out_command_bar(&self, frame: &Frame) {
-		let gap = frame.pixels(GAP);
 		let commands = [
 			self.open,
 			self.new_archive,
 			self.extract_selected,
 			self.extract_all,
 		];
-		let mut x = frame.left;
-		for button in commands {
-			let width = frame.button_width(button);
-			button.place(frame.cell(x, frame.top, width));
-			x += width + gap;
-		}
+		frame.buttons_at_left(frame.top, &commands);
 		let search_width = frame.pixels(SEARCH_WIDTH);
 		let search = frame.cell(frame.right - search_width, frame.top, search_width);
 		self.search.place(search);

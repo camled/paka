@@ -17,8 +17,6 @@ pub const LABEL_HEIGHT: i32 = 16;
 const LABEL_GAP: i32 = 3;
 /// Room on either side of the text of a button.
 const BUTTON_PADDING: i32 = 12;
-/// Height of a label with the control below it.
-pub const FIELD_HEIGHT: i32 = LABEL_HEIGHT + LABEL_GAP + ROW_HEIGHT;
 
 /// The client area of a window less the margins, in pixels.
 pub struct Frame {
@@ -82,6 +80,26 @@ impl Frame {
 		}
 	}
 
+	/// A label `width` pixels wide in the row at `y`, in line with the text of the
+	/// controls beside it.
+	pub fn label_in_row(&self, x: i32, y: i32, width: i32) -> Rectangle {
+		Rectangle {
+			y: y + self.pixels((ROW_HEIGHT - LABEL_HEIGHT) / 2),
+			..self.label(x, y, width)
+		}
+	}
+
+	/// The width of `label` with the gap before the control it names.
+	pub fn label_width(&self, label: Control) -> i32 {
+		label.text_width() + self.pixels(GAP)
+	}
+
+	/// Places `label` in the row at `y` right before the control at `x`.
+	pub fn place_label_before(&self, label: Control, x: i32, y: i32) {
+		let width = self.label_width(label);
+		label.place(self.label_in_row(x - width, y, width));
+	}
+
 	/// Where the control below a label at `y` begins.
 	pub fn below_label(&self, y: i32) -> i32 {
 		y + self.pixels(LABEL_HEIGHT + LABEL_GAP)
@@ -90,6 +108,17 @@ impl Frame {
 	/// The width of `button` that fits its text.
 	pub fn button_width(&self, button: Control) -> i32 {
 		button.text_width() + 2 * self.pixels(BUTTON_PADDING)
+	}
+
+	/// Buttons in a row starting at the left edge, in the given order.
+	pub fn buttons_at_left(&self, y: i32, buttons: &[Control]) {
+		let gap = self.pixels(GAP);
+		let mut x = self.left;
+		for &button in buttons {
+			let width = self.button_width(button);
+			button.place(self.cell(x, y, width));
+			x += width + gap;
+		}
 	}
 
 	/// Buttons in a row ending at the right edge, in the given order.

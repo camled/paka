@@ -30,8 +30,13 @@ use crate::theme::Theme;
 use crate::top_window::{self, Blueprint, Handler};
 
 /// The width a window of tasks opens at and cannot be made narrower than, at the
-/// design resolution: the row of how to compress packing takes fits in it.
-pub const WIDTH: i32 = 507;
+/// design resolution: the rows of the forms of packing and of extracting fit in
+/// it.
+pub const WIDTH: i32 = 600;
+/// The height a window of tasks opens at and cannot be made lower than, at the
+/// design resolution: the form, the pictures, the figures every task has, the
+/// least of the files and the buttons fit in it.
+pub const HEIGHT: i32 = 600;
 /// `BM_SETSTYLE` redraws the button when told so.
 const REDRAW: isize = 1;
 /// The identifier of the low priority check box; the forms use identifiers from 100.
@@ -48,6 +53,12 @@ pub trait Form {
 	/// window's own check box, beside the number of threads; returns where they
 	/// end.
 	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32;
+	/// Places the form's own buttons at the left of the row of the window's
+	/// buttons at `y`; the form has none by default.
+	fn place_buttons(&self, _frame: &Frame, _y: i32) {}
+	/// Hides the form's own buttons once the work starts; the form has none by
+	/// default.
+	fn hide_buttons(&self) {}
 	/// What the button that starts the work says it does.
 	fn action(&self) -> Text;
 	/// Handles a command from one of the form's own controls.
@@ -181,6 +192,8 @@ impl<F: Form> TaskWindow<F> {
 
 	fn start_tasks(&self) -> Handled {
 		self.tasks.replace(Some(self.form.tasks()?));
+		self.ok.set_visible(false);
+		self.form.hide_buttons();
 		self.form.remember_choices();
 		self.request_priority()?;
 		self.start_next_task()
@@ -231,7 +244,6 @@ impl<F: Form> TaskWindow<F> {
 		self.progress.show_summary(ending);
 		self.form.set_enabled(false);
 		self.priority.set_enabled(false);
-		self.ok.set_visible(false);
 		self.cancel.set_text(&Text::Close.load());
 		// The button takes the width of its new text.
 		self.lay_out();
@@ -269,6 +281,7 @@ impl<F: Form> TaskWindow<F> {
 		let progress_top = self.form.lay_out(&frame, self.priority) + section_gap;
 		let buttons_top = frame.bottom - row;
 		frame.buttons_at_right(buttons_top, &[self.ok, self.cancel]);
+		self.form.place_buttons(&frame, buttons_top);
 		self.progress
 			.place(frame.span(progress_top, buttons_top - section_gap - progress_top));
 	}

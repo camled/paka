@@ -16,7 +16,7 @@ use crate::debug_log;
 use crate::dialogs::{self, Handled};
 use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
 use crate::figures::NumberFormat;
-use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
+use crate::layout::{Frame, ROW_HEIGHT, SECTION_GAP};
 use crate::naming;
 use crate::placement::Memory;
 use crate::registry;
@@ -29,9 +29,6 @@ const ID_THREADS: u16 = 101;
 const ID_EXISTING: u16 = 102;
 /// The registry value that keeps what becomes of existing files.
 const EXISTING_VALUE: &str = "ExistingFiles";
-// Height at the design resolution.
-const HEIGHT: i32 = 475;
-const MINIMUM_HEIGHT: i32 = 375;
 
 /// Where each archive goes, given the destination in the window.
 type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
@@ -84,9 +81,9 @@ fn open_for(
 		class: w!("PakaExtractWindow"),
 		title: &top_window::task_title(Text::ExtractTitle),
 		width: task_window::WIDTH,
-		height: HEIGHT,
+		height: task_window::HEIGHT,
 		minimum_width: task_window::WIDTH,
-		minimum_height: MINIMUM_HEIGHT,
+		minimum_height: task_window::HEIGHT,
 		memory: Memory::Size,
 	};
 	task_window::open(&blueprint, |window| {
@@ -271,19 +268,25 @@ impl<E: Extraction> Form for ExtractForm<E> {
 		self.existing.set_enabled(is_enabled);
 	}
 
-	/// From the top: where to extract, then how: the threads with the memory they
-	/// take above the priority, and at the right what becomes of existing files.
+	/// From the top: where to extract, then a row of how: the threads with their
+	/// priority, the memory they take, and at the right what becomes of existing
+	/// files.
 	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32 {
-		let [field, section_gap] = [FIELD_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
-		self.destination.place(frame, frame.top);
-		let options_top = frame.top + field + section_gap;
-		let x = self.threads.place(frame, frame.left, options_top);
+		let [row, section_gap] = [ROW_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
+		let lists_x = frame.left
+			+ self
+				.destination
+				.label_width(frame)
+				.max(self.threads.label_width(frame));
+		self.destination.place(frame, lists_x, frame.top);
+		let options_top = frame.top + row + section_gap;
+		let x = self.threads.place_list_at(frame, lists_x, options_top);
 		let existing_x = frame.right - self.existing.width(frame);
 		self.existing.place(frame, existing_x, options_top);
+		let x = priority.place(frame, x, options_top);
 		self.memory
-			.place(frame.label(x, options_top, existing_x - section_gap - x));
-		priority.place(frame, x, frame.below_label(options_top));
-		options_top + field
+			.place(frame.label_in_row(x, options_top, existing_x - section_gap - x));
+		options_top + row
 	}
 
 	fn action(&self) -> Text {

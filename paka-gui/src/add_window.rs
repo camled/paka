@@ -21,7 +21,7 @@ use crate::debug_log;
 use crate::dialogs::{self, Handled};
 use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
 use crate::figures::NumberFormat;
-use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
+use crate::layout::{Frame, ROW_HEIGHT, SECTION_GAP};
 use crate::naming;
 use crate::placement::Memory;
 use crate::preset::{self, CUSTOM, Preset};
@@ -36,9 +36,6 @@ const ID_PRESET: u16 = 104;
 const ID_CODEC: u16 = 105;
 const ID_BLOCK_SIZE: u16 = 106;
 const ID_THREADS: u16 = 107;
-// Height at the design resolution.
-const HEIGHT: i32 = 662;
-const MINIMUM_HEIGHT: i32 = 435;
 /// The levels of Zstandard to pick from, from fastest to strongest; that of the
 /// custom preset among them.
 const ZSTD_LEVELS: [i32; 6] = [1, 3, 5, 9, 15, 19];
@@ -85,9 +82,9 @@ fn open_for(
 		class: w!("PakaAddWindow"),
 		title: &top_window::task_title(Text::AddTitle),
 		width: task_window::WIDTH,
-		height: HEIGHT,
+		height: task_window::HEIGHT,
 		minimum_width: task_window::WIDTH,
-		minimum_height: MINIMUM_HEIGHT,
+		minimum_height: task_window::HEIGHT,
 		memory: Memory::Size,
 	};
 	let choice = remembered_choice();
@@ -268,24 +265,36 @@ impl Form for AddForm {
 		self.add_folder.set_enabled(is_enabled);
 	}
 
-	/// From the top: the archive; a row of how to compress it; a row of how to
-	/// run, with the memory that takes above, and the buttons that add to the list
-	/// of what to pack at its right.
+	/// From the top: the archive; a row of how to compress it; a row of how to run:
+	/// the threads with their priority, then the memory they take.
 	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32 {
-		let [field, section_gap] = [FIELD_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
-		self.archive.place(frame, frame.top);
-		let compression_top = frame.top + field + section_gap;
-		let x = self.preset.place(frame, frame.left, compression_top);
+		let [row, section_gap] = [ROW_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
+		let lists_x = frame.left
+			+ self
+				.archive
+				.label_width(frame)
+				.max(self.preset.label_width(frame))
+				.max(self.threads.label_width(frame));
+		self.archive.place(frame, lists_x, frame.top);
+		let compression_top = frame.top + row + section_gap;
+		let x = self.preset.place_list_at(frame, lists_x, compression_top);
 		let x = self.codec.place(frame, x, compression_top);
 		self.block_size.place(frame, x, compression_top);
-		let running_top = compression_top + field + section_gap;
-		let x = self.threads.place(frame, frame.left, running_top);
+		let running_top = compression_top + row + section_gap;
+		let x = self.threads.place_list_at(frame, lists_x, running_top);
+		let x = priority.place(frame, x, running_top);
 		self.memory
-			.place(frame.label(x, running_top, frame.right - x));
-		let buttons_top = frame.below_label(running_top);
-		priority.place(frame, x, buttons_top);
-		frame.buttons_at_right(buttons_top, &[self.add_files, self.add_folder]);
-		running_top + field
+			.place(frame.label_in_row(x, running_top, frame.right - x));
+		running_top + row
+	}
+
+	fn place_buttons(&self, frame: &Frame, y: i32) {
+		frame.buttons_at_left(y, &[self.add_files, self.add_folder]);
+	}
+
+	fn hide_buttons(&self) {
+		self.add_files.set_visible(false);
+		self.add_folder.set_visible(false);
 	}
 
 	fn action(&self) -> Text {

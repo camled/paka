@@ -7,14 +7,14 @@ use paka::default_threads;
 use windows::Win32::Foundation::HWND;
 
 use crate::controls::{
-	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, Fonts, ID_NONE, Rectangle, TIP_MARK_GAP, TIP_MARK_SIZE,
+	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, Fonts, ID_NONE, TIP_MARK_GAP, TIP_MARK_SIZE,
 };
 use crate::layout::{Frame, GAP, SECTION_GAP};
 use crate::strings::Text;
 
 // Sizes at the design resolution.
 /// The narrowest drop-down list, so that short lists line up.
-const CHOICE_WIDTH: i32 = 100;
+const CHOICE_WIDTH: i32 = 60;
 /// Room for the arrow of a drop-down list and the margins around its value.
 const CHOICE_ARROW_ROOM: i32 = 32;
 const BROWSE_WIDTH: i32 = 28;
@@ -53,7 +53,7 @@ impl Choices<usize> {
 	}
 }
 
-/// A label and a drop-down list below it to pick a value from.
+/// A label and a drop-down list right of it to pick a value from.
 pub struct ChoiceField<T> {
 	label: Control,
 	list: Control,
@@ -90,19 +90,30 @@ impl<T: Copy + PartialEq> ChoiceField<T> {
 		self.list.set_enabled(is_enabled);
 	}
 
-	/// Places the field with its label at `y` from `x`; returns where the next
-	/// field goes.
+	/// Places the field in the row at `y` from `x`; returns where the next field
+	/// goes.
 	pub fn place(&self, frame: &Frame, x: i32, y: i32) -> i32 {
-		let width = self.width(frame);
-		self.label.place(frame.label(x, y, width));
-		self.list
-			.place_choice(frame.cell(x, frame.below_label(y), self.list_width(frame)));
-		x + width + frame.pixels(SECTION_GAP)
+		self.place_list_at(frame, x + self.label_width(frame), y)
 	}
 
-	/// The width of the field: that of the wider of its label and its list.
+	/// Places the field in the row at `y` with its list at `list_x`, in line with
+	/// the fields above and below, and its label right before it; returns where
+	/// the next field goes.
+	pub fn place_list_at(&self, frame: &Frame, list_x: i32, y: i32) -> i32 {
+		frame.place_label_before(self.label, list_x, y);
+		let list_width = self.list_width(frame);
+		self.list.place_choice(frame.cell(list_x, y, list_width));
+		list_x + list_width + frame.pixels(SECTION_GAP)
+	}
+
+	/// The width of the label with the gap before the list.
+	pub fn label_width(&self, frame: &Frame) -> i32 {
+		frame.label_width(self.label)
+	}
+
+	/// The width of the field: its label and its list.
 	pub fn width(&self, frame: &Frame) -> i32 {
-		self.label.text_width().max(self.list_width(frame))
+		self.label_width(frame) + self.list_width(frame)
 	}
 
 	/// The width of the list: wide enough for its longest value.
@@ -171,16 +182,19 @@ impl PathField {
 		self.browse.set_enabled(is_enabled);
 	}
 
-	/// Places the field with its label at `y` across the whole width.
-	pub fn place(self, frame: &Frame, y: i32) {
-		self.label.place(frame.label(frame.left, y, frame.width()));
-		let y = frame.below_label(y);
+	/// The width of the label with the gap before the box.
+	pub fn label_width(self, frame: &Frame) -> i32 {
+		frame.label_width(self.label)
+	}
+
+	/// Places the field in the row at `y` up to the right edge, its box at `box_x`,
+	/// in line with the fields below, and its label right before it.
+	pub fn place(self, frame: &Frame, box_x: i32, y: i32) {
+		frame.place_label_before(self.label, box_x, y);
 		let browse_width = frame.pixels(BROWSE_WIDTH);
 		let browse = frame.cell(frame.right - browse_width, y, browse_width);
-		self.edit.place(Rectangle {
-			width: browse.x - frame.pixels(GAP) - frame.left,
-			..frame.cell(frame.left, y, 0)
-		});
+		self.edit
+			.place(frame.cell(box_x, y, browse.x - frame.pixels(GAP) - box_x));
 		self.browse.place(browse);
 	}
 
@@ -215,11 +229,13 @@ impl CheckBoxField {
 		self.check_box.set_enabled(is_enabled);
 	}
 
-	/// Places the field in the row at `y`, from `x`.
-	pub fn place(self, frame: &Frame, x: i32, y: i32) {
+	/// Places the field in the row at `y`, from `x`; returns where the next field
+	/// goes.
+	pub fn place(self, frame: &Frame, x: i32, y: i32) -> i32 {
 		let marks = frame.pixels(CHECK_BOX_SIZE + CHECK_BOX_GAP + TIP_MARK_GAP + TIP_MARK_SIZE);
 		let width = marks + self.check_box.text_width();
 		self.check_box.place(frame.cell(x, y, width));
+		x + width + frame.pixels(SECTION_GAP)
 	}
 
 	pub fn is_checked(self) -> bool {
