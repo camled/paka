@@ -40,9 +40,9 @@ zstd level 3 to LZMA2 at its strongest:
   it, and now and then tries a block with the setting above and the one below to see whether a move pays off.
 - **Time weighed against size**: Fast spends little time for a smaller archive, Maximum much; `--min-speed` keeps
   packing at a speed at least.
-- **The disk's waiting is free**: Paka measures the disk on the first reads, and shows what it measured. While the threads would wait for a slow
-  disk anyway, the codec takes that time for a smaller archive at next to no cost; on a fast disk, or on data the
-  system has in its cache, it chooses faster settings.
+- **The disk's waiting is free**: Paka measures the disk on the first reads, and shows what it measured. While the
+  threads would wait for a slow disk anyway, the codec takes that time for a smaller archive at next to no cost; on
+  a fast disk, or on data the system has in its cache, it chooses faster settings.
 - **Data that does not compress**, such as photos, videos or archives, is packed with zstd with long distance
   matching: as fast as the fastest setting, yet it finds the same files packed twice.
 - **Block size** follows the data and the threads: from 4 MB to 64 MB, so that every thread has a few blocks, and
@@ -86,7 +86,8 @@ paka extract <archive> <destination> [path]... [--threads N] [--priority P]
 
 SIZE is a number of bytes, or of the unit that follows it: `256K`, `4M`, `1G`.
 
-After packing, `paka` tells how much of the data each codec setting packed.
+While packing, `paka` draws the block map coloured by the setting that packed each part; after packing it prints
+the summary of the window: settings, result, size, time, speed, duplicates, codecs, processors and disk.
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed.
 
