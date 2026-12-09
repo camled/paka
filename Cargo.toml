@@ -2,6 +2,11 @@
 resolver = "3"
 members = ["paka", "paka-gui", "paka-naming", "paka-shell"]
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
 [profile.release]
 opt-level = 3
 lto = "fat"
