@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::add_window;
+use crate::command_bar::{COMMAND_BAR_HEIGHT, Command, CommandBar};
 use crate::controls::{Control, Fonts, Rectangle, Scale};
 use crate::dialogs::{self, Handled};
 use crate::drag_out;
@@ -52,6 +53,35 @@ const ID_EXTRACT_SELECTED: u16 = 102;
 const ID_EXTRACT_ALL: u16 = 103;
 const ID_SEARCH: u16 = 104;
 const ID_FILES: u16 = 105;
+
+/// The commands of the window that open archives, and the characters of their
+/// icons in the icon font.
+const ARCHIVE_COMMANDS: &[Command] = &[
+	Command {
+		id: ID_OPEN,
+		text: Text::OpenArchive,
+		glyph: '\u{E838}',
+	},
+	Command {
+		id: ID_NEW_ARCHIVE,
+		text: Text::NewArchive,
+		glyph: '\u{E710}',
+	},
+];
+/// The commands of the window that extract files, and the characters of their
+/// icons in the icon font.
+const EXTRACT_COMMANDS: &[Command] = &[
+	Command {
+		id: ID_EXTRACT_SELECTED,
+		text: Text::ExtractSelected,
+		glyph: '\u{E896}',
+	},
+	Command {
+		id: ID_EXTRACT_ALL,
+		text: Text::ExtractAll,
+		glyph: '\u{E8B3}',
+	},
+];
 
 // Sizes at the design resolution.
 const INITIAL_WIDTH: i32 = 960;
@@ -101,10 +131,7 @@ fn open_main(prepare: impl FnOnce(&MainWindow)) -> windows::core::Result<HWND> {
 struct MainWindow {
 	window: HWND,
 	scale: Scale,
-	open: Control,
-	new_archive: Control,
-	extract_selected: Control,
-	extract_all: Control,
+	commands: CommandBar,
 	search: Control,
 	files: Control,
 	panel_heading: Control,
@@ -136,7 +163,9 @@ impl Handler for MainWindow {
 	}
 
 	fn draw_custom(&self, draw: &NMCUSTOMDRAW, theme: &Theme) -> Option<LRESULT> {
-		self.statistics.draw_custom(draw, theme)
+		self.commands
+			.draw_custom(draw, theme)
+			.or_else(|| self.statistics.draw_custom(draw, theme))
 	}
 }
 
@@ -146,15 +175,9 @@ impl MainWindow {
 		let main_window = MainWindow {
 			window,
 			scale,
-			open: Control::default_button(window, &Text::OpenArchive.load(), ID_OPEN),
-			new_archive: Control::button(window, &Text::NewArchive.load(), ID_NEW_ARCHIVE),
-			extract_selected: Control::button(
-				window,
-				&Text::ExtractSelected.load(),
-				ID_EXTRACT_SELECTED,
-			),
-			extract_all: Control::button(window, &Text::ExtractAll.load(), ID_EXTRACT_ALL),
+			// The search box lies over the command bar, so it is created first.
 			search: Control::search_box(window, &Text::Search.load(), ID_SEARCH),
+			commands: CommandBar::new(window, &[ARCHIVE_COMMANDS, EXTRACT_COMMANDS]),
 			files: Control::virtual_list(window, ID_FILES, &columns()),
 			panel_heading: Control::label(window, &Text::ArchivePanel.load()),
 			statistics: Table::new(window, listing::STATISTICS_LABELS),
@@ -168,18 +191,10 @@ impl MainWindow {
 	}
 
 	fn set_fonts(&self, fonts: &Fonts) {
-		let with_text_font = [
-			self.open,
-			self.new_archive,
-			self.extract_selected,
-			self.extract_all,
-			self.search,
-			self.files,
-			self.status,
-		];
-		for control in with_text_font {
+		for control in [self.search, self.files, self.status] {
 			control.set_font(fonts.text);
 		}
+		self.commands.set_font(fonts.text);
 		self.panel_heading.set_font(fonts.strong);
 		self.statistics.set_font(fonts.text);
 	}
@@ -301,7 +316,7 @@ impl MainWindow {
 	/// Lets the user extract the selected files only while any are selected.
 	fn follow_selection(&self) {
 		let selected = self.files.send(LVM_GETSELECTEDCOUNT, 0, 0);
-		self.extract_selected.set_enabled(selected > 0);
+		self.commands.set_enabled(ID_EXTRACT_SELECTED, selected > 0);
 	}
 
 	fn extract_selected(&self) -> Handled {
@@ -398,10 +413,10 @@ impl MainWindow {
 
 	fn lay_out(&self) {
 		let frame = Frame::of(self.window, self.scale);
-		let [gap, section_gap, row, label] =
-			[GAP, SECTION_GAP, ROW_HEIGHT, LABEL_HEIGHT].map(|size| frame.pixels(size));
+		let [gap, section_gap, command_bar, label] =
+			[GAP, SECTION_GAP, COMMAND_BAR_HEIGHT, LABEL_HEIGHT].map(|size| frame.pixels(size));
 		self.lay_out_command_bar(&frame);
-		let top = frame.top + row + section_gap;
+		let top = command_bar + frame.top;
 		let status_top = frame.bottom - label;
 		let bottom = status_top - gap;
 		let panel_width = frame.pixels(PANEL_WIDTH);
@@ -424,17 +439,18 @@ impl MainWindow {
 			.place(frame.label(frame.left, status_top, frame.width()));
 	}
 
-	/// Places the commands at the top left and the search box at the top right.
+	/// Places the command bar across the top of the window, and the search box at
+	/// its right, in the middle of its height.
 	fn lay_out_command_bar(&self, frame: &Frame) {
-		let commands = [
-			self.open,
-			self.new_archive,
-			self.extract_selected,
-			self.extract_all,
-		];
-		frame.buttons_at_left(frame.top, &commands);
+		self.commands.place(Rectangle {
+			x: 0,
+			y: 0,
+			width: frame.client_width(),
+			height: frame.pixels(COMMAND_BAR_HEIGHT),
+		});
 		let search_width = frame.pixels(SEARCH_WIDTH);
-		let search = frame.cell(frame.right - search_width, frame.top, search_width);
+		let search_top = frame.pixels((COMMAND_BAR_HEIGHT - ROW_HEIGHT) / 2);
+		let search = frame.cell(frame.right - search_width, search_top, search_width);
 		self.search.place(search);
 	}
 }

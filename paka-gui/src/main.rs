@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod add_window;
+mod command_bar;
 mod compression_choice;
 mod controls;
 mod debug_log;
@@ -42,7 +43,8 @@ use strings::Text;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::Controls::{
-	ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+	ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+	InitCommonControlsEx,
 };
 use windows::Win32::UI::HiDpi::{
 	DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, SetProcessDpiAwarenessContext,
@@ -59,7 +61,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 	Priority::default().apply()?;
 	let controls = INITCOMMONCONTROLSEX {
 		dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-		dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES,
+		dwICC: ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES,
 	};
 	// SAFETY: process-wide initialization, done once before any window exists.
 	unsafe {

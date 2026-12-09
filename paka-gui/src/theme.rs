@@ -35,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::command_bar::{COMMAND_PADDING, ICON_GAP, ICON_SIZE};
 use crate::controls::{
 	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, MUTED_LABEL_ID, Scale, TIP_MARK_GAP, TIP_MARK_SIZE,
 };
@@ -190,6 +191,12 @@ pub struct ValueCell<'a> {
 	pub mark: Option<Mark>,
 	pub font: HGDIOBJ,
 	pub color: COLORREF,
+}
+
+/// The icon of a button of a command bar: a character of an icon font.
+pub struct Icon {
+	pub glyph: char,
+	pub font: HGDIOBJ,
 }
 
 /// A palette with the brushes a window paints with.
@@ -509,6 +516,62 @@ impl Theme {
 		painter.fill(&draw.rc, &self.window_brush);
 		painter.round_box(&draw.rc, fill, outline);
 		painter.text(&draw.rc, &button.text(), button.font(), text);
+		LRESULT(CDRF_SKIPDEFAULT as isize)
+	}
+
+	/// Draws the band of a command bar: the colour of the buttons, with a line
+	/// along the bottom that sets it apart from the window.
+	pub fn draw_command_band(&self, draw: &NMCUSTOMDRAW) -> LRESULT {
+		let band = Control::from(draw.hdr.hwndFrom).client_area();
+		let line = RECT {
+			top: band.bottom - 1,
+			..band
+		};
+		let painter = self.painter(draw.hdc);
+		painter.fill_color(&band, self.palette.surface);
+		painter.fill_color(&line, self.palette.border);
+		LRESULT(CDRF_SKIPDEFAULT as isize)
+	}
+
+	/// Draws a button of a command bar flat on its band, its icon before `text`: on
+	/// a rounded box while the mouse is over it or presses it.
+	pub fn draw_command(&self, draw: &NMCUSTOMDRAW, icon: &Icon, text: &str) -> LRESULT {
+		let font = Control::from(draw.hdr.hwndFrom).font();
+		let state = draw.uItemState;
+		let palette = &self.palette;
+		let fill = match (state.contains(CDIS_SELECTED), state.contains(CDIS_HOT)) {
+			(true, _) => Some(palette.surface_pressed),
+			(false, true) => Some(palette.surface_hot),
+			(false, false) => None,
+		};
+		let color = match state.contains(CDIS_DISABLED) {
+			true => palette.muted_text,
+			false => palette.text,
+		};
+		let pixels = |size| self.scale.pixels(size);
+		let icon_area = RECT {
+			left: draw.rc.left + pixels(COMMAND_PADDING),
+			right: draw.rc.left + pixels(COMMAND_PADDING + ICON_SIZE),
+			..draw.rc
+		};
+		let label = RECT {
+			left: icon_area.right + pixels(ICON_GAP),
+			right: draw.rc.right - pixels(COMMAND_PADDING),
+			..draw.rc
+		};
+		let painter = self.painter(draw.hdc);
+		painter.fill_color(&draw.rc, palette.surface);
+		if let Some(fill) = fill {
+			painter.round_box(&draw.rc, fill, palette.border);
+		}
+		let mut glyph = [0; 4];
+		painter.text(
+			&icon_area,
+			icon.glyph.encode_utf8(&mut glyph),
+			icon.font,
+			color,
+		);
+		painter.text_at_left(&label, text, font, color);
 		LRESULT(CDRF_SKIPDEFAULT as isize)
 	}
 

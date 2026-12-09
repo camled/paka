@@ -9,13 +9,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
-	BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER, HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW,
-	HDM_GETITEMCOUNT, HDM_GETITEMW, HDM_SETITEMW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT,
-	LVCFMT_RIGHT, LVCOLUMNW, LVIS_SELECTED, LVITEMW, LVM_GETHEADER, LVM_INSERTCOLUMNW,
-	LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-	LVS_EX_LABELTIP, LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS,
-	LVS_SINGLESEL, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH,
-	TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WC_COMBOBOXW, WC_LISTVIEWW,
+	BST_CHECKED, BST_UNCHECKED, CCS_NODIVIDER, CCS_NOPARENTALIGN, CCS_NORESIZE, EM_SETCUEBANNER,
+	HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMW, HDM_SETITEMW,
+	LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIS_SELECTED, LVITEMW,
+	LVM_GETHEADER, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE,
+	LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_LABELTIP, LVS_NOCOLUMNHEADER, LVS_OWNERDATA,
+	LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, TB_BUTTONSTRUCTSIZE, TBBUTTON,
+	TBSTYLE_CUSTOMERASE, TBSTYLE_FLAT, TBSTYLE_LIST, TOOLBARCLASSNAMEW, TOOLTIPS_CLASSW,
+	TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP, TTS_NOPREFIX,
+	TTTOOLINFOW, WC_COMBOBOXW, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -26,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 	ES_AUTOHSCROLL, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
 	GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW,
 	SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow,
-	WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE,
-	WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+	WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS,
+	WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -330,6 +332,21 @@ impl Control {
 		search
 	}
 
+	/// An empty toolbar of flat buttons with their texts beside their pictures,
+	/// which its parent places, and helps draw from the background up. It leaves
+	/// alone the controls created before it that lie over it.
+	pub fn toolbar(parent: HWND) -> Self {
+		let style = TBSTYLE_FLAT | TBSTYLE_LIST | TBSTYLE_CUSTOMERASE;
+		let placement = (CCS_NODIVIDER | CCS_NORESIZE | CCS_NOPARENTALIGN) as u32;
+		let recipe = Recipe {
+			style: WS_CLIPSIBLINGS.0 | style | placement,
+			..Recipe::new(TOOLBARCLASSNAMEW, "")
+		};
+		let toolbar = Self::create(parent, &recipe);
+		toolbar.send(TB_BUTTONSTRUCTSIZE, size_of::<TBBUTTON>(), 0);
+		toolbar
+	}
+
 	/// A picture the window draws when `WM_DRAWITEM` asks it to.
 	pub fn owner_drawn(parent: HWND) -> Self {
 		let recipe = Recipe {
@@ -495,6 +512,12 @@ impl Control {
 		self.wide_width_of(&self.wide_text())
 	}
 
+	/// Width of `text` in the font of the control, in pixels.
+	pub fn width_of(self, text: &str) -> i32 {
+		let text: Vec<u16> = text.encode_utf16().collect();
+		self.wide_width_of(&text)
+	}
+
 	/// Width of the widest choice of a drop-down list in its font, in pixels.
 	pub fn widest_choice_width(self) -> i32 {
 		let count = self.send(CB_GETCOUNT, 0, 0).max(0) as usize;
@@ -575,7 +598,8 @@ impl Control {
 		self.window_height() - self.client_area().bottom
 	}
 
-	fn client_area(self) -> RECT {
+	/// The inside of the control, without its border and scroll bars.
+	pub fn client_area(self) -> RECT {
 		let mut client = RECT::default();
 		// SAFETY: the structure outlives the call.
 		let measured = unsafe { GetClientRect(self.0, &mut client) };
