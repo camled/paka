@@ -16,9 +16,6 @@ use crate::preset;
 use crate::strings::Text;
 use crate::table::Row;
 
-/// Marks a packed size estimated from the share of a block.
-const ESTIMATE_MARK: &str = "≈ ";
-
 /// Width of the path column at the design resolution, and the least it gets
 /// when it takes the room the other columns leave.
 const PATH_WIDTH: i32 = 300;
@@ -201,10 +198,7 @@ impl Listing {
 			SIZE_COLUMN => format.bytes(entry.size),
 			PACKED_COLUMN if !entry.is_stored => UNKNOWN.to_owned(),
 			PACKED_COLUMN if self.archive.original(file).is_some() => Text::DuplicateMark.load(),
-			PACKED_COLUMN => match self.archive.packed_size(file) {
-				PackedSize::Exact(size) => format.bytes(size),
-				PackedSize::Estimated(size) => format!("{ESTIMATE_MARK}{}", format.bytes(size)),
-			},
+			PACKED_COLUMN => format.bytes(bytes(self.archive.packed_size(file))),
 			_ => report::timestamp(entry.modified),
 		}
 	}
@@ -212,19 +206,16 @@ impl Listing {
 	/// What the window says about the files listed.
 	pub fn status(&self) -> String {
 		let format = NumberFormat::user();
-		let (mut size, mut packed, mut is_estimated) = (0, 0, false);
+		let (mut size, mut packed) = (0, 0);
 		for &file in &self.rows {
 			size += self.archive.entry(file).size;
-			let file_packed = own_packed_size(&self.archive, file);
-			packed += bytes(file_packed);
-			is_estimated |= matches!(file_packed, PackedSize::Estimated(_));
+			packed += bytes(own_packed_size(&self.archive, file));
 		}
-		let mark = if is_estimated { ESTIMATE_MARK } else { "" };
 		Text::StatusLine.format(&[
 			&format.count(self.rows.len() as u64),
 			&format.count(u64::from(self.archive.file_count())),
 			&format.bytes(size),
-			&format!("{mark}{}", format.bytes(packed)),
+			&format.bytes(packed),
 			&format.percent(packed, size),
 		])
 	}
