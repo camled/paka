@@ -270,15 +270,17 @@ impl<E: Extraction> Form for ExtractForm<E> {
 		self.existing.set_enabled(is_enabled);
 	}
 
-	/// From the top: where to extract, then how, with the memory that takes above.
+	/// From the top: where to extract, then how: the threads with the memory they
+	/// take above the priority, and at the right what becomes of existing files.
 	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32 {
 		let [field, section_gap] = [FIELD_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
 		self.destination.place(frame, frame.top);
 		let options_top = frame.top + field + section_gap;
 		let x = self.threads.place(frame, frame.left, options_top);
-		let x = self.existing.place(frame, x, options_top);
+		let existing_x = frame.right - self.existing.width(frame);
+		self.existing.place(frame, existing_x, options_top);
 		self.memory
-			.place(frame.label(x, options_top, frame.right - x));
+			.place(frame.label(x, options_top, existing_x - section_gap - x));
 		priority.place(frame, x, frame.below_label(options_top));
 		options_top + field
 	}

@@ -85,17 +85,25 @@ impl<T: Copy + PartialEq> ChoiceField<T> {
 		self.list.set_enabled(is_enabled);
 	}
 
-	/// Places the field with its label at `y` from `x`, as wide as the wider of the
-	/// two and the list wide enough for its longest value; returns where the next
+	/// Places the field with its label at `y` from `x`; returns where the next
 	/// field goes.
 	pub fn place(&self, frame: &Frame, x: i32, y: i32) -> i32 {
-		let fitting_width = self.list.widest_choice_width() + frame.pixels(CHOICE_ARROW_ROOM);
-		let list_width = frame.pixels(CHOICE_WIDTH).max(fitting_width);
-		let width = self.label.text_width().max(list_width);
+		let width = self.width(frame);
 		self.label.place(frame.label(x, y, width));
 		self.list
-			.place_choice(frame.cell(x, frame.below_label(y), list_width));
+			.place_choice(frame.cell(x, frame.below_label(y), self.list_width(frame)));
 		x + width + frame.pixels(SECTION_GAP)
+	}
+
+	/// The width of the field: that of the wider of its label and its list.
+	pub fn width(&self, frame: &Frame) -> i32 {
+		self.label.text_width().max(self.list_width(frame))
+	}
+
+	/// The width of the list: wide enough for its longest value.
+	fn list_width(&self, frame: &Frame) -> i32 {
+		let fitting_width = self.list.widest_choice_width() + frame.pixels(CHOICE_ARROW_ROOM);
+		frame.pixels(CHOICE_WIDTH).max(fitting_width)
 	}
 
 	pub fn value(&self) -> T {
