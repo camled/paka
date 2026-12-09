@@ -31,6 +31,7 @@ use crate::drag_out;
 use crate::extract_window;
 use crate::layout::{Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT, SECTION_GAP};
 use crate::listing::{self, Listing, Sorting, columns};
+use crate::placement::Memory;
 use crate::strings::Text;
 use crate::table::{Figure, Table};
 use crate::theme::Theme;
@@ -81,6 +82,7 @@ fn open_main(prepare: impl FnOnce(&MainWindow)) -> windows::core::Result<HWND> {
 		height: INITIAL_HEIGHT,
 		minimum_width: MINIMUM_WIDTH,
 		minimum_height: MINIMUM_HEIGHT,
+		memory: Memory::Place,
 	};
 	let window = top_window::open(&blueprint, |window| {
 		let main_window = MainWindow::new(window);

@@ -1,7 +1,7 @@
 //! The plumbing every top-level window of the program shares: its class, its
 //! procedure, its theme and the state the procedure hands the messages to. A
-//! window opens where the system places new windows; the program ends when its
-//! last top-level window is closed.
+//! window opens where it was when it closed last, as far as its class remembers;
+//! the program ends when its last top-level window is closed.
 
 use std::cell::{Cell, RefCell};
 
@@ -15,14 +15,15 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{
 	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
 	GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO, PostQuitMessage,
-	RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-	ShowWindow, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY, WM_SETTINGCHANGE,
-	WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+	RegisterClassExW, SetWindowLongPtrW, WM_DESTROY, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY,
+	WM_NOTIFY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+	WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
 use crate::controls::Scale;
 use crate::dialogs;
+use crate::placement::{self, Memory};
 use crate::strings::Text;
 use crate::theme::{self, Palette, Theme};
 
@@ -88,6 +89,7 @@ pub struct Blueprint<'a> {
 	/// The smallest size the user can make it, at the design resolution.
 	pub minimum_width: i32,
 	pub minimum_height: i32,
+	pub memory: Memory,
 }
 
 /// The handler of a window and the theme it is painted in.
@@ -97,6 +99,8 @@ struct Window<H> {
 	scale: Scale,
 	/// The smallest size, in pixels.
 	minimum: POINT,
+	/// The name of the class, under which the place of the window is kept.
+	class_name: String,
 }
 
 /// Creates and shows a window whose messages go to the state `make` builds.
@@ -135,6 +139,8 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 		)?
 	};
 	OPEN_WINDOWS.set(OPEN_WINDOWS.get() + 1);
+	// SAFETY: the class is a NUL-terminated string that outlives the call.
+	let class_name = unsafe { blueprint.class.to_hstring() }.to_string_lossy();
 	let scale = Scale::of(window);
 	let state = Box::new(Window {
 		handler: make(window),
@@ -144,19 +150,17 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			x: scale.pixels(blueprint.minimum_width),
 			y: scale.pixels(blueprint.minimum_height),
 		},
+		class_name: class_name.clone(),
 	});
+	let size = POINT {
+		x: scale.pixels(blueprint.width),
+		y: scale.pixels(blueprint.height),
+	};
 	state.theme.borrow().apply(window);
 	// SAFETY: the window is live and owned by this thread. The state is freed by the
 	// window procedure when the window is destroyed.
-	unsafe {
-		SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(state) as isize);
-		let (width, height) = (
-			scale.pixels(blueprint.width),
-			scale.pixels(blueprint.height),
-		);
-		SetWindowPos(window, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER)?;
-		let _was_visible = ShowWindow(window, SW_SHOW);
-	}
+	unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(state) as isize) };
+	placement::show(window, &class_name, blueprint.memory, size)?;
 	Ok(window)
 }
 
@@ -170,6 +174,9 @@ impl<H: Handler> Window<H> {
 	) -> Option<LRESULT> {
 		if message == WM_SETTINGCHANGE && theme::is_color_set_change(lparam) {
 			self.follow_system_theme(window);
+		}
+		if message == WM_DESTROY {
+			placement::remember(window, &self.class_name);
 		}
 		if message == WM_GETMINMAXINFO {
 			// SAFETY: the parameter of WM_GETMINMAXINFO points to this structure.

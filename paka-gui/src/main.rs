@@ -19,6 +19,7 @@ mod listing;
 mod messages;
 mod naming;
 mod operation_report;
+mod placement;
 mod preset;
 mod priority_request;
 mod progress_view;

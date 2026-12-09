@@ -18,6 +18,7 @@ use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
 use crate::figures::NumberFormat;
 use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
 use crate::naming;
+use crate::placement::Memory;
 use crate::registry;
 use crate::strings::Text;
 use crate::table::Row;
@@ -87,6 +88,7 @@ fn open_for(
 		height: HEIGHT,
 		minimum_width: task_window::WIDTH,
 		minimum_height: MINIMUM_HEIGHT,
+		memory: Memory::Size,
 	};
 	task_window::open(&blueprint, |window| {
 		let form = ExtractForm {
