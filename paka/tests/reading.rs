@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use common::{Fixture, KIBIBYTE, MEBIBYTE, data};
+use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, fixed};
 use paka::{Archive, ContentReader, PackedSize, Statistics};
 
 /// Seconds between 1601-01-01, where FILETIME starts, and the Unix epoch.
@@ -433,4 +433,31 @@ fn statistics_count_the_duplicates_and_their_size() {
 
 	let duplicates = (statistics.duplicates, statistics.duplicate_size);
 	assert_eq!(duplicates, (2, 200 * KIBIBYTE as u64));
+}
+
+#[test]
+fn threads_beyond_the_blocks_take_no_more_memory_to_extract() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.bin", &data(3 * MEBIBYTE, 1));
+	fixture.pack_with(&fixed(DEFAULT_CODEC, MEBIBYTE as u32));
+	let archive = fixture.open();
+
+	let memory = archive.extract_memory(&archive.select_all());
+
+	assert!(memory.bytes(2) < memory.bytes(3));
+	assert_eq!(memory.bytes(3), memory.bytes(8));
+}
+
+#[test]
+fn extracting_a_small_file_takes_less_memory_than_the_whole_archive() {
+	let fixture = Fixture::new();
+	fixture.write("source\\large.bin", &data(4 * MEBIBYTE, 1));
+	fixture.write("source\\small.txt", b"small");
+	fixture.pack_with(&fixed(DEFAULT_CODEC, 4 * MEBIBYTE as u32));
+	let archive = fixture.open();
+	let small = archive.select_files([1]);
+
+	let memory = archive.extract_memory(&small);
+
+	assert!(memory.bytes(1) < archive.extract_memory(&archive.select_all()).bytes(1));
 }

@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 
 use common::{DEFAULT_CODEC, Fixture, MEBIBYTE, data, fixed_codec};
-use paka::{Codec, CodecSetting, CodecUse, Error, Lzma2Level, PackOptions, Progress};
+use paka::{Archive, Codec, CodecSetting, Error, Lzma2Level, PackOptions, Progress};
 
 fn add(fixture: &Fixture, sources: &[&str]) {
 	fixture
@@ -46,6 +46,28 @@ fn files_added_with_lzma2_to_zstd_blocks_are_extracted_with_the_archived_ones() 
 
 #[test]
 fn statistics_tell_the_bytes_every_codec_compressed() {
+	let codecs = packed_with_zstd_and_added_with_lzma2().statistics().codecs;
+
+	let bytes: Vec<_> = codecs.iter().map(|used| (used.codec, used.bytes)).collect();
+	assert_eq!(
+		bytes,
+		[
+			(Codec::Zstd, MEBIBYTE as u64),
+			(Codec::Lzma2, 2 * MEBIBYTE as u64)
+		]
+	);
+}
+
+#[test]
+fn statistics_tell_what_every_codec_packed_its_bytes_to() {
+	let statistics = packed_with_zstd_and_added_with_lzma2().statistics();
+
+	let packed: u64 = statistics.codecs.iter().map(|used| used.packed_bytes).sum();
+	assert_eq!(packed, statistics.packed);
+}
+
+/// An archive of 1 MiB packed with zstd, and 2 MiB added with LZMA2.
+fn packed_with_zstd_and_added_with_lzma2() -> Archive {
 	let fixture = Fixture::new();
 	fixture.write("source\\kept.bin", &data(MEBIBYTE, 1));
 	fixture.pack_with(&fixed_codec(DEFAULT_CODEC));
@@ -53,17 +75,7 @@ fn statistics_tell_the_bytes_every_codec_compressed() {
 	fixture
 		.add_sources_with(&["extra"], &lzma2(), &Progress::new())
 		.expect("adding succeeds");
-
-	let codecs = fixture.open().statistics().codecs;
-
-	let used = |codec, bytes| CodecUse { codec, bytes };
-	assert_eq!(
-		codecs,
-		[
-			used(Codec::Zstd, MEBIBYTE as u64),
-			used(Codec::Lzma2, 2 * MEBIBYTE as u64)
-		]
-	);
+	fixture.open()
 }
 
 fn lzma2() -> PackOptions {

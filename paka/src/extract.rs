@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::archive::{Archive, Selection};
 use crate::block::BlockLoader;
-use crate::error::{Error, Failure};
+use crate::codec::decoding_memory;
+use crate::error::{Error, Failure, IoAction, SkipReason};
 use crate::format::{Index, NO_BLOCK};
 use crate::lanes::{Lanes, even_starts};
 use crate::progress::{BlockReport, Progress, Stage};
@@ -35,12 +36,9 @@ pub(crate) fn extract(
 	progress: &Progress,
 ) -> Result<Vec<Failure>, Error> {
 	if options.threads == 0 {
-		return Err(Error::Invalid("At least one thread is needed".into()));
+		return Err(Error::argument("At least one thread is needed"));
 	}
-	let cannot_create = |error| {
-		let destination = options.destination.display();
-		Error::io(format!("Cannot create {destination}"), error)
-	};
+	let cannot_create = |error| Error::io(IoAction::Create(options.destination.clone()), error);
 	let destination = win32::literal_path(&options.destination).map_err(cannot_create)?;
 	fs::create_dir_all(&destination).map_err(cannot_create)?;
 	let plan = Plan::new(&archive.index, &selection.files);
@@ -61,6 +59,38 @@ pub(crate) fn extract(
 	extractor.create_empty_directories(&selection.empty_directories);
 	extractor.run(workers)?;
 	Ok(extractor.failures.into_inner().expect(POISONED))
+}
+
+/// The memory extracting a selection takes, told before it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtractMemory {
+	/// What one thread takes at most: the largest block it may meet, compressed and
+	/// decompressed, and its decoder.
+	per_thread: u64,
+	/// No more threads run than there are jobs.
+	jobs: usize,
+}
+
+impl ExtractMemory {
+	/// Bytes extracting on `threads` takes at most, roughly.
+	pub fn bytes(&self, threads: usize) -> u64 {
+		self.per_thread * threads.min(self.jobs) as u64
+	}
+}
+
+/// The memory extracting the files of selection takes.
+pub(crate) fn memory(index: &Index, selection: &Selection) -> ExtractMemory {
+	let plan = Plan::new(index, &selection.files);
+	let job_memory = |job: &Job| {
+		let block = plan.block(index, job) as usize;
+		let raw = index.block_raw[block] as usize;
+		let packed = u64::from(index.block_packed[block]);
+		raw as u64 + packed + decoding_memory(index.block_codec[block], raw)
+	};
+	ExtractMemory {
+		per_thread: plan.jobs.iter().map(job_memory).max().unwrap_or(0),
+		jobs: plan.jobs.len(),
+	}
 }
 
 /// A unit of work for one thread.
@@ -142,6 +172,17 @@ impl Plan {
 			.extend(chunks.map(|chunk| Job::Chunk { sink, chunk }));
 	}
 
+	/// The block a job decompresses.
+	fn block(&self, index: &Index, job: &Job) -> u32 {
+		match *job {
+			Job::Shared { block, .. } => block,
+			Job::Chunk { sink, chunk } => {
+				let first_file = self.files[self.sinks[sink].files.start];
+				index.file_block[first_file as usize] + chunk
+			}
+		}
+	}
+
 	/// Where the lanes of the given number of workers begin: evenly spread, but never
 	/// inside a sink, because its chunks are written in the order in which one lane
 	/// hands them out.
@@ -176,10 +217,7 @@ struct Extractor<'a> {
 impl Extractor<'_> {
 	fn report_unstored_files(&self) {
 		for &file in &self.plan.unstored {
-			self.fail(
-				self.path(file),
-				"it could not be read when the archive was made",
-			);
+			self.fail(self.path(file), SkipReason::Unstored);
 		}
 	}
 
@@ -187,7 +225,7 @@ impl Extractor<'_> {
 		let paths = &self.archive.index.empty_directories;
 		for path in directories.iter().map(|&number| paths.get(number as usize)) {
 			if let Err(error) = fs::create_dir_all(self.destination.join(path)) {
-				self.fail(path, &error.to_string());
+				self.fail(path, SkipReason::of(&error));
 			}
 		}
 	}
@@ -227,11 +265,11 @@ impl Extractor<'_> {
 		self.has_failed.load(Relaxed) || self.progress.is_cancelled()
 	}
 
-	fn fail(&self, path: &str, reason: &str) {
+	fn fail(&self, path: &str, reason: SkipReason) {
 		self.progress.file_skipped();
 		self.failures.lock().expect(POISONED).push(Failure {
 			path: path.to_owned(),
-			reason: reason.to_owned(),
+			reason,
 		});
 	}
 
@@ -282,7 +320,7 @@ impl Extractor<'_> {
 		let create = |&file: &u32| {
 			let created = self.create_chunked(file);
 			created
-				.inspect_err(|error| self.fail(self.path(file), &error.to_string()))
+				.inspect_err(|error| self.fail(self.path(file), SkipReason::of(error)))
 				.ok()
 		};
 		files.iter().map(create).collect()
@@ -308,7 +346,7 @@ impl Extractor<'_> {
 			let result = output.as_ref().map_or(Ok(()), |open| action(open, file));
 			if let Err(error) = result {
 				*output = None;
-				self.fail(self.path(file), &error.to_string());
+				self.fail(self.path(file), SkipReason::of(&error));
 			}
 		}
 	}
@@ -414,7 +452,7 @@ impl<'a> BlockExtractor<'a> {
 					report.files += 1;
 					extracted_bytes += size;
 				}
-				Err(error) => extractor.fail(extractor.path(file), &error.to_string()),
+				Err(error) => extractor.fail(extractor.path(file), SkipReason::of(&error)),
 			}
 			report.bytes += size;
 		}
@@ -427,9 +465,9 @@ impl<'a> BlockExtractor<'a> {
 	fn extract_chunk(&mut self, sink: usize, chunk: u32) -> Result<(), Error> {
 		let extractor = self.extractor;
 		let index = &extractor.archive.index;
+		let block = extractor.plan.block(index, &Job::Chunk { sink, chunk });
 		let sink = &extractor.plan.sinks[sink];
 		let files = &extractor.plan.files[sink.files.clone()];
-		let block = index.file_block[files[0] as usize] + chunk;
 		let mut report = self.load(block)?;
 		let data = self.loader.raw();
 		extractor.progress.file_started(files[0]);

@@ -37,6 +37,8 @@ pub struct CodecUse {
 	pub codec: Codec,
 	/// The bytes of the files in its blocks.
 	pub bytes: u64,
+	/// The size of its blocks in the archive.
+	pub packed_bytes: u64,
 }
 
 /// `originals` names, for every file, the first file with the same data.
@@ -64,12 +66,21 @@ pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statist
 
 fn codec_uses(index: &Index) -> Vec<CodecUse> {
 	let mut uses: Vec<CodecUse> = Vec::new();
-	for (&codec, &raw) in index.block_codec.iter().zip(&index.block_raw) {
+	let blocks = index
+		.block_codec
+		.iter()
+		.zip(&index.block_raw)
+		.zip(&index.block_packed);
+	for ((&codec, &raw), &packed) in blocks {
 		match uses.iter_mut().find(|used| used.codec == codec) {
-			Some(used) => used.bytes += u64::from(raw),
+			Some(used) => {
+				used.bytes += u64::from(raw);
+				used.packed_bytes += u64::from(packed);
+			}
 			None => uses.push(CodecUse {
 				codec,
 				bytes: u64::from(raw),
+				packed_bytes: u64::from(packed),
 			}),
 		}
 	}

@@ -9,9 +9,10 @@ use crate::archive::{Archive, Selection};
 use crate::error::{Error, Failure};
 use crate::extract::ExtractOptions;
 use crate::pack::{PackOptions, PackSummary};
-use crate::progress::{Progress, SettingUse};
+use crate::progress::Progress;
 use crate::report::{ExtractReport, PackReport, Row};
 use crate::scan::{Scan, SourceFile, scan};
+use crate::win32::process_cpu_time;
 
 /// What a completed task has to show.
 pub struct Outcome {
@@ -19,8 +20,6 @@ pub struct Outcome {
 	pub summary: Vec<Row>,
 	/// The files and directories that were skipped.
 	pub failures: Vec<Failure>,
-	/// The settings the blocks were compressed with; none for extracting.
-	pub settings: Vec<SettingUse>,
 }
 
 /// An operation that one thread runs while another shows its progress.
@@ -89,6 +88,7 @@ impl Task for PackTask {
 
 	fn run(&self) -> Result<Outcome, Error> {
 		let scan_started = Instant::now();
+		let cpu_started = process_cpu_time();
 		let scanned = scan(&self.sources, self.options.threads, &self.progress)?;
 		let scan = self.scan.get_or_init(|| scanned);
 		let scan_time = scan_started.elapsed();
@@ -100,6 +100,8 @@ impl Task for PackTask {
 			options: self.options,
 			scan_time,
 			pack_time: pack_started.elapsed(),
+			tuning: self.progress.tuning(),
+			cpu_time: process_cpu_time() - cpu_started,
 		};
 		let rows = report.rows();
 		let mut failures = scan.failures().to_vec();
@@ -107,7 +109,6 @@ impl Task for PackTask {
 		Ok(Outcome {
 			summary: rows,
 			failures,
-			settings: summary.settings,
 		})
 	}
 }
@@ -156,7 +157,6 @@ impl Task for ExtractTask {
 		Ok(Outcome {
 			summary: report.rows(),
 			failures,
-			settings: Vec::new(),
 		})
 	}
 }

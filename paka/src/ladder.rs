@@ -4,15 +4,17 @@
 use crate::codec::{CodecSetting, Lzma2Level};
 
 const MIB: f64 = (1 << 20) as f64;
-/// What the probe measured on the data the rungs were measured on, on average.
+/// What the probe finds on the data that the encode speeds of the rungs are given for.
 const MEASURED_COMPRESSIBILITY: f64 = 0.3336;
 /// Below this, what the probe measures tells nothing more: data made of long
 /// repeats takes the codec the time of reading it, and leaves next to nothing.
 const LOWEST_COMPRESSIBILITY: f64 = 0.05;
 
-/// A setting the automatic choice may take, with what it gives on data such as
-/// database pages, measured on a processor of 12 cores and 24 threads, with every
-/// thread busy, and fitted to what the probe found on each block.
+/// A setting the automatic choice may take, with what it gives, measured on a
+/// processor of 12 cores and 24 threads, with every thread busy, and fitted to what
+/// the probe found on each block. Four kinds of data weigh alike in the fit: two
+/// databases, the folders of software projects with what their builds made, and a
+/// mix of programs, source code and packed files.
 #[derive(Debug)]
 pub(crate) struct Rung {
 	pub setting: CodecSetting,
@@ -31,28 +33,19 @@ pub(crate) struct Rung {
 }
 
 /// The rungs, from the fastest to the strongest: each one compresses better than
-/// the one before, and more slowly.
-pub(crate) const LADDER: [Rung; 7] = [
-	Rung {
-		setting: CodecSetting::Zstd {
-			level: 1,
-			long: false,
-		},
-		size_exponent: 0.962,
-		size_curvature: -0.228,
-		encode_speed: 619.0 * MIB,
-		time_exponent: 0.77,
-		decode_speed: 900.0 * MIB,
-	},
+/// the one before, and more slowly. No Zstandard level 1: at most a quarter faster
+/// than level 3, which packs 3 to 4 points of the data smaller, and the disks hold
+/// packing up at that speed anyway.
+pub(crate) const LADDER: [Rung; 6] = [
 	Rung {
 		setting: CodecSetting::Zstd {
 			level: 3,
 			long: false,
 		},
-		size_exponent: 1.286,
-		size_curvature: -0.098,
-		encode_speed: 395.0 * MIB,
-		time_exponent: 1.0,
+		size_exponent: 1.203,
+		size_curvature: -0.161,
+		encode_speed: 440.5 * MIB,
+		time_exponent: 0.96,
 		decode_speed: 915.0 * MIB,
 	},
 	Rung {
@@ -60,10 +53,10 @@ pub(crate) const LADDER: [Rung; 7] = [
 			level: 5,
 			long: true,
 		},
-		size_exponent: 1.483,
-		size_curvature: -0.022,
-		encode_speed: 116.0 * MIB,
-		time_exponent: 0.76,
+		size_exponent: 1.338,
+		size_curvature: -0.159,
+		encode_speed: 154.4 * MIB,
+		time_exponent: 0.69,
 		decode_speed: 771.0 * MIB,
 	},
 	Rung {
@@ -71,35 +64,35 @@ pub(crate) const LADDER: [Rung; 7] = [
 			level: 9,
 			long: true,
 		},
-		size_exponent: 1.744,
-		size_curvature: 0.092,
-		encode_speed: 39.1 * MIB,
-		time_exponent: 1.16,
+		size_exponent: 1.483,
+		size_curvature: -0.11,
+		encode_speed: 54.8 * MIB,
+		time_exponent: 0.92,
 		decode_speed: 845.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Normal),
-		size_exponent: 2.304,
-		size_curvature: 0.358,
-		encode_speed: 10.6 * MIB,
-		time_exponent: 1.37,
+		size_exponent: 1.923,
+		size_curvature: 0.094,
+		encode_speed: 11.1 * MIB,
+		time_exponent: 1.6,
 		decode_speed: 246.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Strong),
-		size_exponent: 2.288,
-		size_curvature: 0.306,
-		encode_speed: 5.1 * MIB,
-		time_exponent: 0.96,
+		size_exponent: 1.934,
+		size_curvature: 0.064,
+		encode_speed: 5.5 * MIB,
+		time_exponent: 1.02,
 		decode_speed: 261.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Maximum),
 		// Measured on a quarter of the blocks: fitted as a share of the rung below.
-		size_exponent: 2.32,
-		size_curvature: 0.306,
-		encode_speed: 4.77 * MIB,
-		time_exponent: 0.96,
+		size_exponent: 1.971,
+		size_curvature: 0.064,
+		encode_speed: 5.28 * MIB,
+		time_exponent: 1.02,
 		decode_speed: 253.0 * MIB,
 	},
 ];

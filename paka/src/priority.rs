@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use crate::{Error, win32};
+use crate::{Error, IoAction, win32};
 
 /// The priority of the whole process.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -19,8 +19,7 @@ pub enum Priority {
 impl Priority {
 	/// Gives the priority to the current process, all of its threads included.
 	pub fn apply(self) -> Result<(), Error> {
-		win32::set_process_priority(self)
-			.map_err(|error| Error::io("Cannot set the process priority", error))
+		win32::set_process_priority(self).map_err(|error| Error::io(IoAction::SetPriority, error))
 	}
 }
 
@@ -32,7 +31,7 @@ impl FromStr for Priority {
 		match text {
 			"normal" => Ok(Priority::Normal),
 			"low" => Ok(Priority::Low),
-			_ => Err(Error::Invalid(format!(
+			_ => Err(Error::argument(format!(
 				"Unknown priority: {text}; expected normal or low"
 			))),
 		}

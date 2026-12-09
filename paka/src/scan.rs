@@ -5,7 +5,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 
-use crate::error::{Error, Failure};
+use crate::error::{Error, Failure, FileChanged, InvalidInput, IoAction, SkipReason};
 use crate::format::{Index, NO_BLOCK, is_safe_component};
 use crate::path_key::{Entry, PathKey, first_clash};
 use crate::progress::{Progress, Stage};
@@ -32,6 +32,16 @@ impl SourceFile {
 	/// Size of the file in bytes.
 	pub fn size(&self) -> u64 {
 		self.size
+	}
+
+	/// The file opened as `source`, unless it is no longer this file as the scan
+	/// found it.
+	fn unchanged(&self, source: File) -> io::Result<File> {
+		let metadata = source.metadata()?;
+		if metadata.len() != self.size || metadata.last_write_time() != self.modified {
+			return Err(io::Error::other(FileChanged));
+		}
+		Ok(source)
 	}
 }
 
@@ -68,12 +78,17 @@ impl Scan {
 	/// scan found. A file that has grown would be stored without its end, and one
 	/// that was rewritten would be stored as a mix of two versions, both unnoticed.
 	pub(crate) fn open_unchanged(&self, file: &SourceFile) -> io::Result<File> {
-		let source = File::open(self.roots[file.root as usize].join(&file.path))?;
-		let metadata = source.metadata()?;
-		if metadata.len() != file.size || metadata.last_write_time() != file.modified {
-			return Err(io::Error::other("the file has changed since it was listed"));
-		}
-		Ok(source)
+		file.unchanged(File::open(self.path_of(file))?)
+	}
+
+	/// Opens a scanned file like [`Scan::open_unchanged`], to be read past the
+	/// system's cache.
+	pub(crate) fn open_unbuffered_unchanged(&self, file: &SourceFile) -> io::Result<File> {
+		file.unchanged(win32::open_unbuffered(&self.path_of(file))?)
+	}
+
+	fn path_of(&self, file: &SourceFile) -> PathBuf {
+		self.roots[file.root as usize].join(&file.path)
 	}
 
 	/// Checks that the files found can be added to an archive with this index: a
@@ -92,8 +107,8 @@ impl Scan {
 			.filter(|entry| !added.contains(&entry.key));
 		let directories = archive.empty_directories.iter().map(Entry::directory);
 		match first_clash(self.entries().chain(kept).chain(directories)) {
-			Some(path) => Err(Error::Invalid(format!(
-				"{path} would take the place of a path in the archive"
+			Some(path) => Err(Error::Invalid(InvalidInput::TakesPlaceInArchive(
+				path.to_owned(),
 			))),
 			None => Ok(()),
 		}
@@ -102,12 +117,10 @@ impl Scan {
 	fn validate(&self) -> Result<(), Error> {
 		// Even one source can clash: a folder may tell names apart by case.
 		if let Some(path) = first_clash(self.entries()) {
-			return Err(Error::Invalid(format!(
-				"Two entries would be stored under the same path: {path}"
-			)));
+			return Err(Error::Invalid(InvalidInput::SamePath(path.to_owned())));
 		}
 		if self.files().len() >= NO_BLOCK as usize {
-			return Err(Error::Invalid("Too many files for one archive".into()));
+			return Err(Error::Invalid(InvalidInput::TooManyFiles));
 		}
 		Ok(())
 	}
@@ -149,7 +162,7 @@ impl Found {
 /// are reported in [`Scan::failures`]; a source that does not exist is an error.
 pub fn scan(sources: &[PathBuf], threads: usize, progress: &Progress) -> Result<Scan, Error> {
 	if threads == 0 {
-		return Err(Error::Invalid("At least one thread is needed".into()));
+		return Err(Error::argument("At least one thread is needed"));
 	}
 	progress.enter(Stage::Scanning);
 	progress.set_threads(threads);
@@ -191,20 +204,19 @@ struct Source {
 
 impl Source {
 	fn locate(source: &Path) -> Result<Self, Error> {
-		let describe = |error| Error::io(format!("Cannot read {}", source.display()), error);
+		let describe = |error| Error::io(IoAction::Read(source.to_owned()), error);
 		let path = win32::literal_path(source).map_err(describe)?;
 		let metadata = fs::metadata(&path).map_err(describe)?;
 		let name = match path.file_name() {
-			Some(name) => name.to_str().ok_or_else(|| {
-				Error::Invalid(format!("{} is not valid Unicode", source.display()))
-			})?,
+			Some(name) => name
+				.to_str()
+				.ok_or_else(|| Error::Invalid(InvalidInput::NotUnicode(source.to_owned())))?,
 			None => "",
 		};
 		// An archive with such a path could not be opened again.
 		if !name.is_empty() && !is_safe_component(name) {
-			return Err(Error::Invalid(format!(
-				"The name of {} cannot be stored in an archive",
-				source.display()
+			return Err(Error::Invalid(InvalidInput::UnstorableName(
+				source.to_owned(),
 			)));
 		}
 		// A source without a name is a drive root: its contents go to the archive root.
@@ -315,7 +327,7 @@ impl<'a> Walker<'a> {
 	fn read(&mut self, directory: PendingDirectory) {
 		let entries = match fs::read_dir(&directory.path) {
 			Ok(entries) => entries,
-			Err(error) => return self.fail(directory.place.archive_path, &error.to_string()),
+			Err(error) => return self.fail(directory.place.archive_path, SkipReason::of(&error)),
 		};
 		let mut is_empty = true;
 		for entry in entries {
@@ -336,7 +348,7 @@ impl<'a> Walker<'a> {
 		// Reading the metadata of a directory entry costs no system call on Windows.
 		let (metadata, entry) = match entry.and_then(|entry| Ok((entry.metadata()?, entry))) {
 			Ok(found) => found,
-			Err(error) => return self.fail(parent.archive_path.clone(), &error.to_string()),
+			Err(error) => return self.fail(parent.archive_path.clone(), SkipReason::of(&error)),
 		};
 		let name = entry.file_name();
 		match name.to_str().filter(|name| is_safe_component(name)) {
@@ -349,7 +361,7 @@ impl<'a> Walker<'a> {
 			}
 			None => self.fail(
 				child_path(&parent.archive_path, &name.to_string_lossy()),
-				"the name cannot be stored in an archive",
+				SkipReason::UnstorableName,
 			),
 		}
 	}
@@ -358,10 +370,7 @@ impl<'a> Walker<'a> {
 	/// for the path of a directory.
 	fn visit(&mut self, place: Place, metadata: &Metadata, path: impl FnOnce() -> PathBuf) {
 		if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			self.fail(
-				place.archive_path,
-				"links and other reparse points are not followed",
-			);
+			self.fail(place.archive_path, SkipReason::ReparsePoint);
 		} else if metadata.is_dir() {
 			self.progress.directory_found();
 			self.subdirectories.push(PendingDirectory {
@@ -380,12 +389,9 @@ impl<'a> Walker<'a> {
 		}
 	}
 
-	fn fail(&mut self, path: String, reason: &str) {
+	fn fail(&mut self, path: String, reason: SkipReason) {
 		self.progress.file_skipped();
-		self.found.failures.push(Failure {
-			path,
-			reason: reason.to_owned(),
-		});
+		self.found.failures.push(Failure { path, reason });
 	}
 }
 

@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::win32;
 
-/// What the disks gave on the first reads.
+/// What the disks gave on the first reads of packing.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DiskSpeed {
+pub struct DiskSpeed {
 	/// The seconds a byte that reading takes with no other read going on.
 	pub solo_seconds: f64,
 	/// The bytes a second the disks gave with every other thread reading at once.

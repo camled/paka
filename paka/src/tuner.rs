@@ -8,7 +8,7 @@ use crate::codec::CodecSetting;
 use crate::disk_gauge::DiskSpeed;
 use crate::ladder::Rung;
 use crate::progress::BlockReport;
-use crate::regulator::PriceRegulator;
+use crate::regulator::{PriceRegulator, Tuning};
 
 /// A block whose slices the probe cannot shrink below this share of their size
 /// is packed with [`INCOMPRESSIBLE_RUNG`], and teaches nothing: the codecs pass
@@ -17,7 +17,7 @@ const INCOMPRESSIBLE: f64 = 0.95;
 /// Zstandard level 5 with long distance matching: no stronger rung shrinks the
 /// slices of an incompressible block, yet this one finds repeats far apart in it,
 /// such as the same files packed twice, as fast as the fastest rung passes over it.
-const INCOMPRESSIBLE_RUNG: usize = 2;
+const INCOMPRESSIBLE_RUNG: usize = 1;
 /// Data that the strongest rung packs within this many seconds is packed with it:
 /// there is no time worth saving.
 const SMALL_DATA_SECONDS: f64 = 0.5;
@@ -80,6 +80,16 @@ pub(crate) struct Advice {
 	/// two compare; the smaller result is kept.
 	pub trial: Option<usize>,
 	pub compressibility: f64,
+	/// Whether the class of the block moved to its rung with it.
+	pub moved: bool,
+}
+
+impl Advice {
+	/// Whether the block hardly compresses: it is packed with [`INCOMPRESSIBLE_RUNG`]
+	/// and teaches nothing.
+	pub fn is_incompressible(&self) -> bool {
+		self.compressibility > INCOMPRESSIBLE
+	}
 }
 
 /// What a rung made of a block.
@@ -161,17 +171,19 @@ impl Tuner {
 	/// to compress to `compressibility`, and moves its class on.
 	pub fn advise(&mut self, raw_len: u64, compressibility: f64) -> Advice {
 		self.remaining -= raw_len as f64;
-		let (rung, trial) = if compressibility > INCOMPRESSIBLE {
-			(INCOMPRESSIBLE_RUNG, None)
+		let settled = |rung| Advice {
+			rung,
+			trial: None,
+			compressibility,
+			moved: false,
+		};
+		if compressibility > INCOMPRESSIBLE {
+			// The memory may leave the tuner the fastest rung alone.
+			settled(INCOMPRESSIBLE_RUNG.min(self.rungs.len() - 1))
 		} else if self.is_small {
-			(self.rungs.len() - 1, None)
+			settled(self.rungs.len() - 1)
 		} else {
 			self.next_rung(raw_len as f64, compressibility)
-		};
-		Advice {
-			rung,
-			trial,
-			compressibility,
 		}
 	}
 
@@ -185,7 +197,7 @@ impl Tuner {
 		report: &BlockReport,
 	) {
 		self.regulator.observe(report);
-		if report.bytes < SHORTEST_LEARNED || advice.compressibility > INCOMPRESSIBLE {
+		if report.bytes < SHORTEST_LEARNED || advice.is_incompressible() {
 			return;
 		}
 		let raw_len = report.bytes as f64;
@@ -220,7 +232,13 @@ impl Tuner {
 		self.regulator.learn_disk(disk);
 	}
 
-	fn next_rung(&mut self, raw_len: f64, compressibility: f64) -> (usize, Option<usize>) {
+	/// What the price of the codec's time comes from now; none until the disks are
+	/// measured.
+	pub fn tuning(&self) -> Option<Tuning> {
+		self.regulator.tuning()
+	}
+
+	fn next_rung(&mut self, raw_len: f64, compressibility: f64) -> Advice {
 		let index = class_of(compressibility);
 		let estimates: Vec<Estimate> = (0..self.rungs.len())
 			.map(|rung| self.estimate(rung, compressibility, raw_len))
@@ -235,7 +253,8 @@ impl Tuner {
 		} else {
 			LOWERING_MARGIN
 		};
-		if gain > margin * (1.0 - estimates[rung].worth(self.rate)) {
+		let moved = gain > margin * (1.0 - estimates[rung].worth(self.rate));
+		if moved {
 			class.rung = Some(best);
 			if best > rung {
 				self.wanted.above = TRIALS;
@@ -244,15 +263,22 @@ impl Tuner {
 			}
 		}
 		let rung = class.rung.unwrap_or(best);
-		let trial = self
-			.trial_rung(rung)
-			.filter(|&trial| self.is_affordable(index, rung, trial, raw_len, compressibility));
+		let trial = self.trial_rung(rung);
+		// A trial the rest of packing cannot afford counts as made: the rest only
+		// shrinks, so waiting for it would hold up the trials the other way for good.
 		match trial {
 			Some(trial) if trial > rung => self.wanted.above = self.wanted.above.saturating_sub(1),
 			Some(_) => self.wanted.below = self.wanted.below.saturating_sub(1),
 			None => {}
 		}
-		(rung, trial)
+		let trial =
+			trial.filter(|&trial| self.is_affordable(index, rung, trial, raw_len, compressibility));
+		Advice {
+			rung,
+			trial,
+			compressibility,
+			moved,
+		}
 	}
 
 	/// The neighbouring rung to try a block of `rung` with, if any: above or below
@@ -423,27 +449,38 @@ impl Learning {
 		}
 	}
 
-	/// What the rung of most blocks showed, carried over to the rung by what pairs
-	/// of neighbouring rungs showed, drawn toward what `wider` learned of them or
-	/// else toward the ladder; with nothing learned, 1.
+	/// What the rungs that blocks showed something of showed, each carried over to
+	/// the rung by what pairs of neighbouring rungs showed, drawn toward what `wider`
+	/// learned of them or else toward the ladder, and weighed by its blocks; with
+	/// nothing learned, 1. Rungs compare by the pairs alone, which the probe cannot
+	/// blur, and what is expected moves smoothly as the blocks shift from rung to
+	/// rung: taken from one rung, it would jump when another overtook it.
 	fn expected(&self, rung: usize, wider: Option<&Learning>) -> f64 {
-		let Some(anchor) = (0..self.levels.len())
-			.filter(|&other| self.levels[other].count > 0)
-			.max_by_key(|&other| self.levels[other].count)
-		else {
-			return 1.0;
-		};
 		let step = |edge: usize| {
 			let prior = wider.map_or(0.0, |wider| wider.step(edge));
 			self.steps[edge].drawn_toward(prior, self.shrinkage)
 		};
-		let mut ln = self.levels[anchor].mean().unwrap_or(0.0);
-		if rung > anchor {
-			ln += (anchor..rung).map(step).sum::<f64>();
-		} else {
-			ln -= (rung..anchor).map(step).sum::<f64>();
+		let carried = |anchor: usize, level: f64| {
+			if rung > anchor {
+				level + (anchor..rung).map(step).sum::<f64>()
+			} else {
+				level - (rung..anchor).map(step).sum::<f64>()
+			}
+		};
+		let (sum, count) = (0..self.levels.len())
+			.filter_map(|anchor| {
+				let level = self.levels[anchor];
+				let mean = level.mean()?;
+				let weight = f64::from(level.count);
+				Some((weight * carried(anchor, mean), weight))
+			})
+			.fold((0.0, 0.0), |(sum, count), (ln, weight)| {
+				(sum + ln, count + weight)
+			});
+		match count {
+			0.0 => 1.0,
+			_ => (sum / count).exp(),
 		}
-		ln.exp()
 	}
 
 	/// The logarithm of the ratio expected between a rung and the one above it,
@@ -509,6 +546,16 @@ mod tests {
 		Tuner::new(preference, preference.rungs(), 8, total, None)
 	}
 
+	#[test]
+	fn an_incompressible_block_takes_the_fastest_rung_when_the_memory_leaves_no_other() {
+		let fastest = &Preference::Normal.rungs()[..1];
+		let mut tuner = Tuner::new(Preference::Normal, fastest, 8, 1 << 40, None);
+
+		let advice = tuner.advise(BLOCK as u64, 1.0);
+
+		assert_eq!(advice.rung, 0);
+	}
+
 	/// Packs blocks in the world; tells what was advised for each.
 	fn pack<F: Fn(usize) -> f64>(
 		tuner: &mut Tuner,
@@ -564,11 +611,11 @@ mod tests {
 	#[test]
 	fn a_class_where_stronger_rungs_pay_off_more_moves_up_the_ladder() {
 		let mut tuner = tuner(Preference::Normal, ENDLESS);
-		let first = first_rung(Preference::Normal, 0.2);
+		let first = first_rung(Preference::Normal, 0.45);
 		let world = World {
-			compressibility: 0.2,
-			// The stronger rungs make half the size the ladder expects.
-			size_truth: |rung| if rung > first { 0.5 } else { 1.0 },
+			compressibility: 0.45,
+			// The stronger rungs make a quarter of the size the ladder expects.
+			size_truth: |rung| if rung > first { 0.25 } else { 1.0 },
 			slowness: 1.0,
 		};
 
@@ -594,6 +641,9 @@ mod tests {
 	#[test]
 	fn what_a_class_learned_leaves_other_classes_alone() {
 		let mut tuner = tuner(Preference::Normal, ENDLESS);
+		let other = *rungs(&pack(&mut tuner, 16, &as_measured(0.6)))
+			.last()
+			.unwrap();
 		let world = World {
 			compressibility: 0.2,
 			size_truth: |_| 0.5,
@@ -601,9 +651,7 @@ mod tests {
 		};
 		pack(&mut tuner, 64, &world);
 
-		let other = tuner.advise(BLOCK as u64, 0.6).rung;
-
-		assert_eq!(other, first_rung(Preference::Normal, 0.6));
+		assert_eq!(tuner.advise(BLOCK as u64, 0.6).rung, other);
 	}
 
 	#[test]
@@ -622,6 +670,21 @@ mod tests {
 		let advices = pack(&mut tuner, 8, &as_measured(0.2));
 
 		assert!(advices.iter().all(|advice| advice.trial.is_none()));
+	}
+
+	#[test]
+	fn a_trial_above_too_slow_to_make_leaves_the_trials_below() {
+		// Long enough data to try the faster rung below, too short for the slower
+		// one above.
+		let mut tuner = tuner(Preference::Normal, 48 * BLOCK as u64);
+
+		let advices = pack(&mut tuner, 16, &as_measured(0.2));
+
+		assert!(
+			advices
+				.iter()
+				.any(|advice| advice.trial.is_some_and(|trial| trial < advice.rung))
+		);
 	}
 
 	#[test]
@@ -707,6 +770,23 @@ mod tests {
 		learn_steps(&mut learning, 1, 0, 2.0);
 
 		assert!((learning.ratio(2, &self::learning()) - 0.4).abs() < 1e-3);
+	}
+
+	#[test]
+	fn what_is_expected_moves_smoothly_as_the_blocks_shift_to_another_rung() {
+		let mut learning = learning();
+		for (rung, blocks) in [(0, 4), (1, 3)] {
+			for _ in 0..blocks {
+				learning.learn(rung, 0.5_f64.powi(rung as i32));
+			}
+		}
+		let before = learning.ratio(0, &self::learning());
+
+		for _ in 0..2 {
+			learning.learn(1, 0.5);
+		}
+
+		assert!(learning.ratio(0, &self::learning()) / before > 0.9);
 	}
 
 	#[test]

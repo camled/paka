@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use paka::report;
 use paka::{
-	Archive, BLOCK_SIZES, Error, ExtractOptions, ExtractTask, PackTask, Priority, Selection, Task,
-	ZSTD_LEVELS,
+	Archive, BLOCK_SIZES, Error, ExtractOptions, ExtractTask, IoAction, PackTask, Priority,
+	Selection, Task, ZSTD_LEVELS,
 };
 
 use crate::arguments::DEFAULT_FIXED_BLOCK_SIZE;
@@ -190,7 +190,7 @@ fn print_entries(
 	started: Instant,
 ) -> Result<Completion, Error> {
 	let cannot_write = |source| Error::Io {
-		context: "Cannot write the list".into(),
+		action: IoAction::WriteList,
 		source,
 	};
 	let mut output = BufWriter::new(io::stdout().lock());

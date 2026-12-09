@@ -1,16 +1,18 @@
 //! What the command line and the window both show about an operation: live
 //! statistics while it runs and a summary when it ends.
 
+use std::iter;
 use std::time::{Duration, Instant};
 
 use crate::pack::{PackOptions, PackSummary};
 use crate::progress::{Counters, SettingUse, Stage};
+use crate::regulator::Tuning;
 use crate::win32;
 
 /// A labelled line of a report.
 pub type Row = (&'static str, String);
 
-const LABEL_WIDTH: usize = 12;
+const LABEL_WIDTH: usize = 17;
 const UNKNOWN: &str = "—";
 /// Weight of the newest sample in the displayed speed; the rest smooths the jitter
 /// of short sampling intervals.
@@ -37,13 +39,17 @@ impl Default for Sampler {
 impl Sampler {
 	/// Starts measuring now; meant for an operation that is about to start.
 	pub fn new() -> Self {
-		let now = Instant::now();
+		Self::starting(Stage::Scanning, 0, Instant::now())
+	}
+
+	/// Measures `stage` from `now`, when it has gone through `done` bytes.
+	fn starting(stage: Stage, done: u64, now: Instant) -> Self {
 		Sampler {
-			stage: Stage::Scanning,
+			stage,
 			stage_started: now,
-			stage_start_bytes: 0,
+			stage_start_bytes: done,
 			previous: now,
-			previous_bytes: 0,
+			previous_bytes: done,
 			speed: 0.0,
 		}
 	}
@@ -52,24 +58,24 @@ impl Sampler {
 	/// since the last call.
 	pub fn sample(&mut self, counters: Counters) -> Snapshot {
 		let now = Instant::now();
+		let done = counters.stage_work().done;
 		if counters.stage != self.stage {
-			self.stage = counters.stage;
-			self.stage_started = now;
-			self.stage_start_bytes = counters.bytes_done;
+			// Each stage counts the bytes it goes through anew.
+			*self = Self::starting(counters.stage, done, now);
 		}
 		let interval = (now - self.previous).as_secs_f64();
 		if interval > 0.0 {
-			let latest = (counters.bytes_done - self.previous_bytes) as f64 / interval;
+			let latest = done.saturating_sub(self.previous_bytes) as f64 / interval;
 			self.speed += (latest - self.speed) * SPEED_SMOOTHING;
 			self.previous = now;
-			self.previous_bytes = counters.bytes_done;
+			self.previous_bytes = done;
 		}
 		let elapsed = now - self.stage_started;
 		Snapshot {
 			counters,
 			elapsed,
 			speed: self.speed,
-			average_speed: average_speed(counters.bytes_done - self.stage_start_bytes, elapsed),
+			average_speed: average_speed(done.saturating_sub(self.stage_start_bytes), elapsed),
 		}
 	}
 }
@@ -87,22 +93,24 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-	/// Completed part of the work, from 0 to 1.
+	/// Completed part of the work of the current stage, from 0 to 1.
 	pub fn fraction(&self) -> f64 {
-		match self.counters.bytes_total {
+		let work = self.counters.stage_work();
+		match work.total {
 			0 => 0.0,
-			total => self.counters.bytes_done as f64 / total as f64,
+			total => work.done as f64 / total as f64,
 		}
 	}
 
 	/// The live statistics; always the same rows in the same order.
 	pub fn rows(&self, current_path: &str) -> Vec<Row> {
 		let counters = &self.counters;
-		vec![
+		let work = counters.stage_work();
+		let mut rows = vec![
 			(
 				"Stage",
 				format!(
-					"{}, {} threads",
+					"{}, threads: {}",
 					stage_name(counters.stage),
 					counters.threads
 				),
@@ -110,16 +118,28 @@ impl Snapshot {
 			(
 				"Progress",
 				format!(
-					"{}  {} of {}",
-					percent(counters.bytes_done, counters.bytes_total),
-					bytes(counters.bytes_done),
-					bytes(counters.bytes_total)
+					"{} of {} ({})",
+					bytes(work.done),
+					bytes(work.total),
+					percent(work.done, work.total)
+				),
+			),
+			(
+				"Time",
+				format!("{}, left: {}", clock(self.elapsed), self.time_left()),
+			),
+			(
+				"Speed",
+				format!(
+					"{}, average: {}",
+					speed(self.speed),
+					speed(self.average_speed)
 				),
 			),
 			(
 				"Files",
 				format!(
-					"{} of {}, {} directories, {} skipped",
+					"{} of {}, directories: {}, skipped: {}",
 					count(counters.files_done),
 					count(counters.files_total),
 					count(counters.directories),
@@ -127,35 +147,24 @@ impl Snapshot {
 				),
 			),
 			(
-				"Speed",
-				format!(
-					"{} now, {} average",
-					speed(self.speed),
-					speed(self.average_speed)
-				),
-			),
-			(
-				"Time",
-				format!("{} elapsed, {} left", clock(self.elapsed), self.time_left()),
-			),
-			(
 				"Compressed",
 				format!(
-					"{}, {} of the original",
+					"{} ({} of the original)",
 					bytes(counters.packed_bytes),
 					percent(counters.packed_bytes, counters.bytes_done)
 				),
 			),
-			("Time spent", time_shares(counters)),
-			("Current", current_path.to_owned()),
-		]
+		];
+		rows.push(time_spent(counters));
+		rows.push(("Current", current_path.to_owned()));
+		rows
 	}
 
 	fn time_left(&self) -> String {
 		if self.average_speed == 0.0 {
 			return UNKNOWN.to_owned();
 		}
-		let left = self.counters.bytes_total - self.counters.bytes_done;
+		let left = self.counters.stage_work().left();
 		clock(Duration::from_secs_f64(left as f64 / self.average_speed))
 	}
 }
@@ -172,21 +181,28 @@ pub(crate) struct PackReport<'a> {
 	pub scan_time: Duration,
 	/// Duration of packing, index included.
 	pub pack_time: Duration,
+	/// What the automatic choice priced the codec's time by in the end, if packing
+	/// measured the disks.
+	pub tuning: Option<Tuning>,
+	/// The processor time the process took in scanning and packing.
+	pub cpu_time: Duration,
 }
 
 impl PackReport<'_> {
 	/// The summary of the packing.
 	pub(crate) fn rows(&self) -> Vec<Row> {
 		let summary = self.summary;
-		vec![
-			(
-				"Files",
-				format!(
-					"{} in {} directories",
-					count(summary.files),
-					count(self.counters.directories)
-				),
+		let mut rows = vec![(
+			"Files",
+			format!(
+				"{}, directories: {}",
+				count(summary.files),
+				count(self.counters.directories)
 			),
+		)];
+		rows.extend(self.duplicates());
+		rows.extend([
+			("Skipped", count(self.counters.skipped)),
 			(
 				"Size",
 				format!(
@@ -197,47 +213,113 @@ impl PackReport<'_> {
 				),
 			),
 			("Blocks", count(u64::from(summary.blocks))),
+		]);
+		rows.extend(lines(
+			"Time",
+			[
+				seconds(self.scan_time + self.pack_time),
+				format!("scanning: {}", seconds(self.scan_time)),
+				format!("packing: {}", seconds(self.pack_time)),
+				format!("index: {}", seconds(summary.index_time)),
+			],
+		));
+		rows.push((
+			"Speed",
+			speed(average_speed(summary.source_bytes, self.pack_time)),
+		));
+		rows.push((
+			"Settings",
+			format!(
+				"{}, threads: {}",
+				self.options.compression, self.options.threads
+			),
+		));
+		rows.extend(setting_shares(&summary.settings));
+		rows.extend(self.choices());
+		rows.push(("Processors", self.busy_processors()));
+		rows.push(time_spent(&self.counters));
+		rows.extend(self.tuning.map(tuning_lines).into_iter().flatten());
+		rows
+	}
+
+	/// How many logical processors the process kept busy on average.
+	fn busy_processors(&self) -> String {
+		let seconds = (self.scan_time + self.pack_time).as_secs_f64();
+		let busy = match seconds {
+			0.0 => 0.0,
+			seconds => self.cpu_time.as_secs_f64() / seconds,
+		};
+		format!("{busy:.1} of {} busy on average", crate::default_threads())
+	}
+
+	/// The duplicates, if packing found any.
+	fn duplicates(&self) -> Option<Row> {
+		let counters = &self.counters;
+		(counters.duplicate_files > 0).then(|| {
 			(
-				"Time",
+				"Duplicate files",
 				format!(
-					"{}: scanning {}, packing {} (index {})",
-					seconds(self.scan_time + self.pack_time),
-					seconds(self.scan_time),
-					seconds(self.pack_time),
-					seconds(summary.index_time)
+					"{} ({})",
+					count(counters.duplicate_files),
+					bytes(counters.duplicate_bytes)
 				),
-			),
-			(
-				"Speed",
-				speed(average_speed(summary.source_bytes, self.pack_time)),
-			),
-			("Time spent", time_shares(&self.counters)),
-			(
-				"Settings",
+			)
+		})
+	}
+
+	/// What packing found and tried besides the codecs, where it found or tried
+	/// anything.
+	fn choices(&self) -> Vec<Row> {
+		let counters = &self.counters;
+		let mut rows = Vec::new();
+		if counters.incompressible_bytes > 0 {
+			rows.push(("Incompressible", bytes(counters.incompressible_bytes)));
+		}
+		if counters.trials > 0 || counters.moves > 0 {
+			rows.push((
+				"Trials",
 				format!(
-					"{}, {} threads",
-					self.options.compression, self.options.threads
+					"{}, better: {}, method changes: {}",
+					count(counters.trials),
+					count(counters.won_trials),
+					count(counters.moves)
 				),
-			),
-			("Codecs", setting_shares(&summary.settings)),
-			("Skipped", count(self.counters.skipped)),
-		]
+			));
+		}
+		rows
 	}
 }
 
-/// The settings the blocks were compressed with: the share of the data each took,
-/// and what it compressed that to.
-fn setting_shares(settings: &[SettingUse]) -> String {
-	let total: u64 = settings.iter().map(|used| used.bytes).sum();
+/// How fast the disks gave the blocks of every thread reading at once and one
+/// block read alone, and how much of the threads' time is spent waiting for them.
+fn tuning_lines(tuning: Tuning) -> Vec<Row> {
+	let disk = tuning.disk;
+	lines(
+		"Disk",
+		[
+			format!("all threads: {}", speed(disk.concurrent_speed)),
+			format!("one thread: {}", speed(1.0 / disk.solo_seconds)),
+			format!(
+				"waiting for the disk: {:.0}%",
+				tuning.free_codec_share * 100.0
+			),
+		],
+	)
+}
+
+/// A row for every setting the blocks were compressed with: the bytes it packed
+/// and what to.
+fn setting_shares(settings: &[SettingUse]) -> Vec<Row> {
 	let share = |used: &SettingUse| {
 		format!(
-			"{} {} to {}",
+			"{}: {} packed to {} ({})",
 			used.setting,
-			percent(used.bytes, total),
+			bytes(used.bytes),
+			bytes(used.packed_bytes),
 			percent(used.packed_bytes, used.bytes)
 		)
 	};
-	settings.iter().map(share).collect::<Vec<_>>().join("; ")
+	lines("Compression", settings.iter().map(share))
 }
 
 /// The figures of a finished extraction.
@@ -254,6 +336,7 @@ impl ExtractReport {
 		let counters = &self.counters;
 		vec![
 			("Files", count(counters.files_done)),
+			("Skipped", count(counters.skipped)),
 			(
 				"Size",
 				format!(
@@ -267,9 +350,8 @@ impl ExtractReport {
 				"Speed",
 				speed(average_speed(counters.bytes_done, self.time)),
 			),
-			("Time spent", time_shares(counters)),
-			("Settings", format!("{} threads", counters.threads)),
-			("Skipped", count(counters.skipped)),
+			("Settings", format!("threads: {}", counters.threads)),
+			time_spent(counters),
 		]
 	}
 }
@@ -352,19 +434,30 @@ fn stage_name(stage: Stage) -> &'static str {
 }
 
 /// Where the worker threads spent their time.
-fn time_shares(counters: &Counters) -> String {
+fn time_spent(counters: &Counters) -> Row {
 	let codec = match counters.stage {
 		Stage::Extracting => "decompressing",
 		_ => "compressing",
 	};
 	let total = (counters.read_time + counters.codec_time + counters.write_time).as_nanos() as u64;
 	let share = |time: Duration| percent(time.as_nanos() as u64, total);
-	format!(
-		"reading {}, {codec} {}, writing {}",
-		share(counters.read_time),
-		share(counters.codec_time),
-		share(counters.write_time)
+	(
+		"Time spent",
+		format!(
+			"reading: {}, {codec}: {}, writing: {}",
+			share(counters.read_time),
+			share(counters.codec_time),
+			share(counters.write_time)
+		),
 	)
+}
+
+/// The values under one label, one a row.
+fn lines(label: &'static str, values: impl IntoIterator<Item = String>) -> Vec<Row> {
+	iter::once(label)
+		.chain(iter::repeat(""))
+		.zip(values)
+		.collect()
 }
 
 #[cfg(test)]

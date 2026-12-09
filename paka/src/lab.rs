@@ -6,7 +6,7 @@
 //! `$env:PAKA_LAB_TABLE='<table.csv>'; cargo test --release -p paka lab::replay -- --ignored --nocapture`
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -18,7 +18,9 @@ use crate::codec::{Encoder, packed_bound};
 use crate::disk_gauge::{DiskGauge, DiskSpeed, Moment};
 use crate::ladder::{LADDER, Rung};
 use crate::lanes::{Lanes, even_starts};
-use crate::progress::BlockReport;
+use crate::positional::read_exact_at;
+use crate::probe::Probe;
+use crate::progress::{BlockReport, Progress};
 use crate::tuner::{Advice, Learned, Measurement, Tuner};
 
 const BLOCK_LEN: usize = 64 << 20;
@@ -44,82 +46,118 @@ fn variable(name: &str) -> String {
 #[ignore = "measures a file given by hand, for minutes"]
 fn measure() {
 	let threads = crate::default_threads();
-	let mut source = File::open(variable("PAKA_LAB_SOURCE")).unwrap();
+	let source = Source::open(&variable("PAKA_LAB_SOURCE"));
 	let mut table = BufWriter::new(File::create(variable("PAKA_LAB_TABLE")).unwrap());
 	write_header(&mut table);
+	for row in measure_blocks(&source, threads) {
+		write_row(&mut table, &row);
+	}
+}
+
+/// The file measured, read in blocks of [`BLOCK_LEN`].
+struct Source {
+	file: File,
+	len: u64,
+}
+
+impl Source {
+	fn open(path: &str) -> Self {
+		let file = File::open(path).unwrap();
+		let len = file.metadata().unwrap().len();
+		Source { file, len }
+	}
+
+	fn block_count(&self) -> usize {
+		self.len.div_ceil(BLOCK_LEN as u64) as usize
+	}
+
+	/// Reads a block into `buffer`, of [`BLOCK_LEN`] bytes; the last may be shorter.
+	fn read<'b>(&self, block: usize, buffer: &'b mut [u8]) -> &'b [u8] {
+		let position = (block * BLOCK_LEN) as u64;
+		let len = (self.len - position).min(BLOCK_LEN as u64) as usize;
+		read_exact_at(&self.file, position, &mut buffer[..len]).unwrap();
+		&buffer[..len]
+	}
+}
+
+/// Measures every rung on the blocks of the file, one rung after another over all
+/// of the file on all the threads at once: as when every thread packs with the same
+/// rung, which share the memory bus alike, and keep busy to the end, as in packing;
+/// rungs measured on a few blocks at a time make the threads that finish first
+/// leave the others faster. As in packing, every thread reads its block and probes
+/// it before it compresses it, while the other threads compress theirs.
+fn measure_blocks(source: &Source, threads: usize) -> Vec<Row> {
 	let started = Instant::now();
-	let mut index = 0;
-	loop {
-		let blocks = read_blocks(&mut source, threads);
-		if blocks.is_empty() {
-			break;
-		}
-		for row in measure_blocks(&blocks, index, threads) {
-			write_row(&mut table, &row);
-		}
-		table.flush().unwrap();
-		index += blocks.len();
-		eprintln!("{index} blocks, {:.0} s", started.elapsed().as_secs_f64());
-	}
-}
-
-fn read_blocks(source: &mut File, count: usize) -> Vec<Vec<u8>> {
-	let mut blocks = Vec::new();
-	for _ in 0..count {
-		let mut block = Vec::with_capacity(BLOCK_LEN);
-		source
-			.take(BLOCK_LEN as u64)
-			.read_to_end(&mut block)
-			.unwrap();
-		if block.is_empty() {
-			break;
-		}
-		blocks.push(block);
-	}
-	blocks
-}
-
-/// Measures every rung on the blocks, the first of which is block `first` of the
-/// file, one rung after another on all the threads at once: as when every thread
-/// packs with the same rung, which share the memory bus alike.
-fn measure_blocks(blocks: &[Vec<u8>], first: usize, threads: usize) -> Vec<Row> {
+	let blocks: Vec<usize> = (0..source.block_count()).collect();
 	let mut rows: Vec<Row> = blocks
 		.iter()
-		.map(|block| Row {
-			len: block.len(),
-			probes: probes(block),
+		.map(|_| Row {
+			len: 0,
+			probes: [0.0; PROBES.len()],
 			rungs: vec![None; LADDER.len()],
 		})
 		.collect();
+	for (block, (len, found)) in on_every_block(source, &blocks, threads, || {
+		|raw: &[u8]| (raw.len(), probes(raw))
+	}) {
+		rows[block].len = len;
+		rows[block].probes = found;
+	}
+	let progress = Progress::new();
 	for (rung, ladder) in LADDER.iter().enumerate() {
-		let chosen: Vec<usize> = (0..blocks.len())
-			.filter(|block| {
-				rung + 1 < LADDER.len() || (first + block).is_multiple_of(STRONGEST_EVERY)
-			})
+		let chosen: Vec<usize> = blocks
+			.iter()
+			.copied()
+			.filter(|block| rung + 1 < LADDER.len() || block.is_multiple_of(STRONGEST_EVERY))
 			.collect();
-		let results = Mutex::new(Vec::new());
-		let next = AtomicUsize::new(0);
-		std::thread::scope(|scope| {
-			for _ in 0..threads {
-				scope.spawn(|| {
-					let mut encoder = Encoder::new(BLOCK_LEN).unwrap();
-					let mut packed = vec![0; packed_bound(BLOCK_LEN)];
-					while let Some(&block) = chosen.get(next.fetch_add(1, Ordering::Relaxed)) {
-						let started = Instant::now();
-						let size = encoder
-							.encode(ladder.setting, &blocks[block], &mut packed)
-							.unwrap();
-						let seconds = started.elapsed().as_secs_f64();
-						results.lock().unwrap().push((block, size, seconds));
-					}
-				});
+		let measured = on_every_block(source, &chosen, threads, || {
+			let mut probe = Probe::new().unwrap();
+			let mut encoder = Encoder::new(BLOCK_LEN, &progress).unwrap();
+			let mut packed = vec![0; packed_bound(BLOCK_LEN)];
+			move |raw: &[u8]| {
+				// Only for the load packing puts on the memory beside the codec: the
+				// table holds the probes of the first pass.
+				probe.compressibility(raw).unwrap();
+				let started = Instant::now();
+				let size = encoder.encode(ladder.setting, raw, &mut packed).unwrap();
+				(size, started.elapsed().as_secs_f64())
 			}
 		});
-		for (block, size, seconds) in results.into_inner().unwrap() {
-			rows[block].rungs[rung] = Some((size, seconds));
+		for (block, measurement) in measured {
+			rows[block].rungs[rung] = Some(measurement);
 		}
+		eprintln!(
+			"{}, {:.0} s",
+			ladder.setting,
+			started.elapsed().as_secs_f64()
+		);
 	}
 	rows
+}
+
+/// Reads the blocks on `threads` at once, each thread its next block into a buffer
+/// of its own, and hands every block read to the work `start` gives the thread.
+fn on_every_block<T: Send, W: FnMut(&[u8]) -> T>(
+	source: &Source,
+	blocks: &[usize],
+	threads: usize,
+	start: impl Fn() -> W + Sync,
+) -> Vec<(usize, T)> {
+	let results = Mutex::new(Vec::new());
+	let next = AtomicUsize::new(0);
+	std::thread::scope(|scope| {
+		for _ in 0..threads {
+			scope.spawn(|| {
+				let mut work = start();
+				let mut buffer = vec![0; BLOCK_LEN];
+				while let Some(&block) = blocks.get(next.fetch_add(1, Ordering::Relaxed)) {
+					let result = work(source.read(block, &mut buffer));
+					results.lock().unwrap().push((block, result));
+				}
+			});
+		}
+	});
+	results.into_inner().unwrap()
 }
 
 fn probes(block: &[u8]) -> [f64; PROBES.len()] {
@@ -284,6 +322,33 @@ fn replay() {
 	}
 }
 
+#[test]
+#[ignore = "sweeps the rates over a table measured by hand"]
+fn sweep() {
+	let lab = Lab {
+		rows: with_strongest_everywhere(read_table()),
+		threads: crate::default_threads(),
+		disk_speed: std::env::var("PAKA_LAB_DISK")
+			.map_or(DISK_SPEED, |speed| speed.parse().unwrap()),
+		thread_read_speed: std::env::var("PAKA_LAB_THREAD_READ")
+			.map_or(THREAD_READ_SPEED, |speed| speed.parse().unwrap()),
+		probe: std::env::var("PAKA_LAB_PROBE").map_or(1, |probe| probe.parse().unwrap()),
+	};
+	let raw: usize = lab.rows.iter().map(|row| row.len).sum();
+	let allowed = LADDER.len() - 1;
+	for megabytes in [
+		400.0, 200.0, 120.0, 80.0, 60.0, 40.0, 30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0, 2.0, 1.0,
+		0.5, 0.3,
+	] {
+		let rate = megabytes * 1e6;
+		let probe = lab.run(&mut Planned(lab.probe_oracle(allowed, rate)));
+		let block = lab.run(&mut Planned(lab.block_oracle(allowed, rate)));
+		println!("{megabytes:6.1} MB  probe {}", probe.describe(raw, rate));
+		println!("{:10}      {}", "", probe.shares(raw));
+		println!("{:10}  block {}", "", block.describe(raw, rate));
+	}
+}
+
 impl Lab {
 	/// For every class of blocks, what the tuner learned of the rungs beside what
 	/// the table holds: the geometric means of the size and time ratios.
@@ -367,6 +432,7 @@ impl Picker for Fixed {
 			rung: self.0,
 			trial: None,
 			compressibility,
+			moved: false,
 		}
 	}
 
@@ -400,6 +466,7 @@ impl Picker for Planned {
 			rung: self.0[block],
 			trial: None,
 			compressibility,
+			moved: false,
 		}
 	}
 

@@ -46,17 +46,21 @@ pub use archive::{Archive, Entry, PackedSize, Selection};
 pub use choice::Preference;
 pub use codec::{CodecSetting, Lzma2Level, ZSTD_LEVELS};
 pub use contents::ContentReader;
-pub use error::{Error, Failure};
-pub use extract::ExtractOptions;
+pub use disk_gauge::DiskSpeed;
+pub use error::{Error, Failure, InvalidInput, IoAction, SkipReason};
+pub use extract::{ExtractMemory, ExtractOptions};
 pub use format::Codec;
 pub use pack::{
-	AutoCompression, BLOCK_SIZES, Compression, FixedCompression, PackOptions, PackSummary,
+	AutoCompression, BLOCK_SIZES, Compression, FixedCompression, PackMemory, PackOptions,
+	PackSummary,
 };
 pub use priority::Priority;
-pub use progress::{Counters, Progress, SettingUse, Stage};
+pub use progress::{Counters, Progress, SettingUse, Stage, Work};
+pub use regulator::Tuning;
 pub use scan::{Scan, SourceFile, scan};
 pub use statistics::{CodecUse, Statistics};
 pub use task::{ExtractTask, Outcome, PackTask, Task};
+pub use win32::process_cpu_time;
 
 /// Default number of worker threads: one per logical processor.
 pub fn default_threads() -> usize {

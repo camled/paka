@@ -21,10 +21,10 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
 	DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
 	FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
-	FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_WRITE,
-	FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ,
-	FILE_SHARE_WRITE, FILE_TRAVERSE, FileBasicInfo, FileDispositionInfo, GetFinalPathNameByHandleW,
-	SYNCHRONIZE, SetFileInformationByHandle,
+	FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
+	FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE,
+	FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileBasicInfo, FileDispositionInfo,
+	GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -136,7 +136,7 @@ pub(crate) fn available_memory() -> io::Result<u64> {
 
 /// The processor time every thread of the process took so far, in the system and
 /// in its own code.
-pub(crate) fn process_cpu_time() -> Duration {
+pub fn process_cpu_time() -> Duration {
 	let mut times = [FILETIME::default(); 4];
 	let [creation, exit, kernel, user] = &mut times;
 	// SAFETY: every pointer refers to a valid, live structure on the stack.
@@ -167,6 +167,15 @@ pub(crate) fn local_timestamp(filetime: u64) -> Option<String> {
 			local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
 		)
 	})
+}
+
+/// Opens a file for reading past the system's cache: every read starts and ends
+/// on a boundary of the disk's sectors, in the file and in memory.
+pub(crate) fn open_unbuffered(path: &Path) -> io::Result<File> {
+	OpenOptions::new()
+		.read(true)
+		.custom_flags(FILE_FLAG_NO_BUFFERING)
+		.open(path)
 }
 
 /// Opens a directory so that files can be created in it with [`create_pending_in`].

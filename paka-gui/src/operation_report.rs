@@ -185,7 +185,7 @@ pub fn codec_shares(uses: &[(String, u64)]) -> Vec<Row> {
 
 /// The files and folders skipped, each with the reason.
 pub fn skipped(failures: &[Failure]) -> Vec<Row> {
-	let row = |failure: &Failure| (failure.path.clone(), failure.reason.clone());
+	let row = |failure: &Failure| (failure.path.clone(), failure.reason.to_string());
 	failures.iter().map(row).collect()
 }
 

@@ -120,13 +120,11 @@ impl ProgressView {
 	/// Adds the figures of the task that ended to the totals; returns how it ended.
 	pub fn finish(&self, result: Result<Outcome, paka::Error>) -> Ending {
 		if let Some(mut job) = self.job.take() {
-			let settings = result
-				.as_ref()
-				.map_or(&[][..], |outcome| &outcome.settings[..]);
+			let settings = job.settings();
 			let counters = job.snapshot().counters;
 			self.totals
 				.borrow_mut()
-				.add(&counters, job.elapsed(), settings);
+				.add(&counters, job.elapsed(), &settings);
 		}
 		// SAFETY: the window is live; a timer that is no longer set is no harm.
 		let _killed = unsafe { KillTimer(Some(self.window), REFRESH_TIMER) };

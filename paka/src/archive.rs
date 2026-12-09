@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 
 use zstd::bulk::Decompressor;
 
-use crate::error::{Error, Failure};
-use crate::extract::{self, ExtractOptions};
+use crate::error::{Error, Failure, InvalidInput, IoAction};
+use crate::extract::{self, ExtractMemory, ExtractOptions};
 use crate::format::{
 	FOOTER_LEN, Footer, HEADER_LEN, Index, NO_BLOCK, decode_header, not_an_archive,
 };
@@ -196,13 +196,18 @@ impl Archive {
 			files.extend(self.directory(&path));
 			empty_directories.extend(self.empty_directories_at(&path));
 			if files.len() + empty_directories.len() == selected_before {
-				return Err(Error::Invalid(format!("{path} is not in the archive")));
+				return Err(Error::Invalid(InvalidInput::NotInArchive(path)));
 			}
 		}
 		Ok(Selection {
 			files: ascending_unique(files),
 			empty_directories: ascending_unique(empty_directories),
 		})
+	}
+
+	/// The memory extracting the selection takes.
+	pub fn extract_memory(&self, selection: &Selection) -> ExtractMemory {
+		extract::memory(&self.index, selection)
 	}
 
 	/// Writes the selected files below the destination directory.
@@ -283,7 +288,7 @@ fn normalized(path: &str) -> String {
 }
 
 fn cannot_read(path: &Path, error: std::io::Error) -> Error {
-	Error::io(format!("Cannot read {}", path.display()), error)
+	Error::io(IoAction::Read(path.to_owned()), error)
 }
 
 fn footer_position(len: u64) -> Result<u64, Error> {

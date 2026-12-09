@@ -31,7 +31,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::mem;
 
-use crate::error::Error;
+use crate::error::{Error, InvalidInput};
 use crate::path_key::PathKey;
 
 /// Length of the header: [`MAGIC`], [`VERSION`] as a 32-bit number and the length
@@ -145,7 +145,7 @@ impl PathPool {
 	pub fn push(&mut self, path: &str) -> Result<(), Error> {
 		self.text.push_str(path);
 		let end = u32::try_from(self.text.len())
-			.map_err(|_| Error::Invalid("The paths of the archive exceed 4 GiB".into()))?;
+			.map_err(|_| Error::Invalid(InvalidInput::PathsTooLong))?;
 		self.ends.push(end);
 		Ok(())
 	}

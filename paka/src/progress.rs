@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64};
 use std::time::Duration;
 
 use crate::codec::CodecSetting;
+use crate::regulator::Tuning;
 
-const POISONED: &str = "a thread panicked while counting the settings used";
+const POISONED: &str = "a thread panicked while recording how packing goes";
 
 /// Stage of an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,10 +45,16 @@ pub struct Counters {
 	pub files_total: u64,
 	/// Files processed; when extracting, files written.
 	pub files_done: u64,
-	/// Bytes of file data to process.
+	/// Bytes of file data to process; when packing, less the duplicates once they
+	/// are found, which are stored with another file without being read again.
 	pub bytes_total: u64,
-	/// Bytes of file data processed.
+	/// Bytes of file data processed; when packing, without the duplicates.
 	pub bytes_done: u64,
+	/// Bytes of the files that may have a duplicate, to read to compare them; less
+	/// those not read once a file shows it has none.
+	pub bytes_to_compare: u64,
+	/// Bytes read to compare files.
+	pub bytes_compared: u64,
 	/// Compressed bytes: written to the archive or read from it.
 	pub packed_bytes: u64,
 	/// When extracting, bytes of the files written; unlike `bytes_done`, without
@@ -55,6 +62,19 @@ pub struct Counters {
 	pub extracted_bytes: u64,
 	/// Files and directories skipped.
 	pub skipped: u64,
+	/// Files found to hold what an earlier file holds, stored once.
+	pub duplicate_files: u64,
+	/// The bytes of those files.
+	pub duplicate_bytes: u64,
+	/// The bytes of the blocks that hardly compress, packed the fastest way.
+	pub incompressible_bytes: u64,
+	/// Blocks compressed with a neighbouring setting as well, to learn how the two
+	/// compare.
+	pub trials: u64,
+	/// Of those, the blocks the neighbouring setting packed smaller.
+	pub won_trials: u64,
+	/// Times blocks alike moved to another setting.
+	pub moves: u64,
 	/// Number of the most recently started file.
 	pub current_file: u32,
 	/// Total time the workers spent reading.
@@ -63,6 +83,39 @@ pub struct Counters {
 	pub codec_time: Duration,
 	/// Total time the workers spent writing.
 	pub write_time: Duration,
+}
+
+impl Counters {
+	/// What the current stage has gone through of what it has to: when comparing,
+	/// the bytes read to compare files; otherwise the bytes of file data.
+	pub fn stage_work(&self) -> Work {
+		match self.stage {
+			Stage::Comparing => Work {
+				done: self.bytes_compared,
+				total: self.bytes_to_compare,
+			},
+			_ => Work {
+				done: self.bytes_done,
+				total: self.bytes_total,
+			},
+		}
+	}
+}
+
+/// Bytes a stage of an operation has gone through, of those it has to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+	/// The bytes gone through.
+	pub done: u64,
+	/// The bytes the stage has to go through.
+	pub total: u64,
+}
+
+impl Work {
+	/// The bytes still to go through.
+	pub fn left(&self) -> u64 {
+		self.total.saturating_sub(self.done)
+	}
 }
 
 /// Counters describing the course of an operation, and its cancellation flag.
@@ -79,9 +132,17 @@ pub struct Progress {
 	files_done: AtomicU64,
 	bytes_total: AtomicU64,
 	bytes_done: AtomicU64,
+	bytes_to_compare: AtomicU64,
+	bytes_compared: AtomicU64,
 	packed_bytes: AtomicU64,
 	extracted_bytes: AtomicU64,
 	skipped: AtomicU64,
+	duplicate_files: AtomicU64,
+	duplicate_bytes: AtomicU64,
+	incompressible_bytes: AtomicU64,
+	trials: AtomicU64,
+	won_trials: AtomicU64,
+	moves: AtomicU64,
 	current_file: AtomicU32,
 	read_nanos: AtomicU64,
 	codec_nanos: AtomicU64,
@@ -89,6 +150,9 @@ pub struct Progress {
 	/// The settings the blocks were compressed with, in the order of their first
 	/// use.
 	settings: Mutex<Vec<SettingUse>>,
+	/// What the automatic choice prices the codec's time by; none until the disks
+	/// are measured.
+	tuning: Mutex<Option<Tuning>>,
 }
 
 /// The blocks compressed with one setting.
@@ -113,6 +177,14 @@ pub(crate) struct BlockReport {
 	pub write_time: Duration,
 	/// When the read of the block ended, since packing began.
 	pub read_end: Duration,
+	/// Whether the block hardly compresses.
+	pub is_incompressible: bool,
+	/// Whether the block was compressed with a neighbouring setting as well.
+	pub is_trial: bool,
+	/// Whether the neighbouring setting packed the block smaller.
+	pub won_trial: bool,
+	/// Whether blocks alike moved to the setting of this one with it.
+	pub moved: bool,
 }
 
 impl Progress {
@@ -121,7 +193,8 @@ impl Progress {
 		Self::default()
 	}
 
-	/// Asks the operation to stop; workers finish after their current block.
+	/// Asks the operation to stop; workers stop after their current block, or in
+	/// the middle of it with LZMA2.
 	pub fn cancel(&self) {
 		self.cancelled.store(true, Relaxed);
 	}
@@ -141,9 +214,17 @@ impl Progress {
 			files_done: self.files_done.load(Relaxed),
 			bytes_total: self.bytes_total.load(Relaxed),
 			bytes_done: self.bytes_done.load(Relaxed),
+			bytes_to_compare: self.bytes_to_compare.load(Relaxed),
+			bytes_compared: self.bytes_compared.load(Relaxed),
 			packed_bytes: self.packed_bytes.load(Relaxed),
 			extracted_bytes: self.extracted_bytes.load(Relaxed),
 			skipped: self.skipped.load(Relaxed),
+			duplicate_files: self.duplicate_files.load(Relaxed),
+			duplicate_bytes: self.duplicate_bytes.load(Relaxed),
+			incompressible_bytes: self.incompressible_bytes.load(Relaxed),
+			trials: self.trials.load(Relaxed),
+			won_trials: self.won_trials.load(Relaxed),
+			moves: self.moves.load(Relaxed),
 			current_file: self.current_file.load(Relaxed),
 			read_time: Duration::from_nanos(self.read_nanos.load(Relaxed)),
 			codec_time: Duration::from_nanos(self.codec_nanos.load(Relaxed)),
@@ -155,6 +236,13 @@ impl Progress {
 	/// their first use.
 	pub fn settings(&self) -> Vec<SettingUse> {
 		self.settings.lock().expect(POISONED).clone()
+	}
+
+	/// What the automatic choice prices the codec's time by; none until packing
+	/// measures the disks, and when it does not: with fixed compression or one
+	/// thread.
+	pub fn tuning(&self) -> Option<Tuning> {
+		*self.tuning.lock().expect(POISONED)
 	}
 
 	pub(crate) fn enter(&self, stage: Stage) {
@@ -179,6 +267,30 @@ impl Progress {
 		self.bytes_total.store(bytes, Relaxed);
 	}
 
+	pub(crate) fn set_bytes_to_compare(&self, bytes: u64) {
+		self.bytes_to_compare.store(bytes, Relaxed);
+	}
+
+	/// Leaves out of comparing the `bytes` of a file that need not be read.
+	pub(crate) fn skip_comparing(&self, bytes: u64) {
+		self.bytes_to_compare.fetch_sub(bytes, Relaxed);
+	}
+
+	pub(crate) fn add_compared(&self, bytes: u64) {
+		self.bytes_compared.fetch_add(bytes, Relaxed);
+	}
+
+	/// Counts the files found to hold what an earlier file holds as done, and their
+	/// bytes as not to be processed: packing stores them with that file.
+	pub(crate) fn duplicates_found(&self, files: u64, bytes: u64) {
+		self.duplicate_files.fetch_add(files, Relaxed);
+		self.duplicate_bytes.fetch_add(bytes, Relaxed);
+		self.files_done.fetch_add(files, Relaxed);
+		// Packing with other counters than scanning counted no bytes to take them from.
+		let leave_out = |total: u64| Some(total.saturating_sub(bytes));
+		let _ = self.bytes_total.try_update(Relaxed, Relaxed, leave_out);
+	}
+
 	pub(crate) fn file_started(&self, file: u32) {
 		self.current_file.store(file, Relaxed);
 	}
@@ -189,6 +301,10 @@ impl Progress {
 
 	pub(crate) fn add_extracted_bytes(&self, bytes: u64) {
 		self.extracted_bytes.fetch_add(bytes, Relaxed);
+	}
+
+	pub(crate) fn tune(&self, tuning: Option<Tuning>) {
+		*self.tuning.lock().expect(POISONED) = tuning;
 	}
 
 	/// Adds the blocks of `added` to those of its setting.
@@ -211,6 +327,13 @@ impl Progress {
 		self.files_done.fetch_add(report.files, Relaxed);
 		self.bytes_done.fetch_add(report.bytes, Relaxed);
 		self.packed_bytes.fetch_add(report.packed_bytes, Relaxed);
+		if report.is_incompressible {
+			self.incompressible_bytes.fetch_add(report.bytes, Relaxed);
+		}
+		self.trials.fetch_add(u64::from(report.is_trial), Relaxed);
+		self.won_trials
+			.fetch_add(u64::from(report.won_trial), Relaxed);
+		self.moves.fetch_add(u64::from(report.moved), Relaxed);
 		self.read_nanos
 			.fetch_add(report.read_time.as_nanos() as u64, Relaxed);
 		self.codec_nanos

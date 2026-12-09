@@ -147,7 +147,7 @@ fn level_and_threads_given_on_the_command_line_are_used() {
 	]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
-	assert!(stderr(&packed).contains("Zstandard level -5, block size 4.0 MB, 2 threads"));
+	assert!(stderr(&packed).contains("Zstandard level -5, block size 4.0 MB, threads: 2"));
 }
 
 #[test]

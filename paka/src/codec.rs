@@ -9,8 +9,9 @@ use liblzma::stream::{Action, Check, Filters, LzmaOptions, MatchFinder, Mode, St
 use zstd::bulk::{Compressor, Decompressor};
 use zstd::zstd_safe::{CParameter, compress_bound};
 
-use crate::error::Error;
+use crate::error::{Error, IoAction};
 use crate::format::Codec;
+use crate::progress::Progress;
 
 /// Zstandard levels: from fastest to strongest.
 pub const ZSTD_LEVELS: RangeInclusive<i32> = -7..=22;
@@ -18,6 +19,8 @@ pub const ZSTD_LEVELS: RangeInclusive<i32> = -7..=22;
 /// The smallest window and dictionary a codec is given, as a power of two.
 const MIN_WINDOW_LOG: u32 = 12;
 const MIB: u32 = 1 << 20;
+/// The input LZMA2 is given between checks whether the operation was cancelled.
+const LZMA2_STEP: usize = 1 << 20;
 /// What a Zstandard compressor takes besides its window, at most: the match
 /// finder of the strongest levels.
 const ZSTD_TABLES: u64 = 96 << 20;
@@ -73,7 +76,7 @@ impl CodecSetting {
 	pub(crate) fn validate(&self) -> Result<(), Error> {
 		match self {
 			CodecSetting::Zstd { level, .. } if !ZSTD_LEVELS.contains(level) => {
-				Err(Error::Invalid(format!(
+				Err(Error::argument(format!(
 					"The Zstandard level must be between {} and {}",
 					ZSTD_LEVELS.start(),
 					ZSTD_LEVELS.end()
@@ -187,7 +190,7 @@ impl FromStr for Lzma2Level {
 			.into_iter()
 			.find(|level| level.name() == text)
 			.ok_or_else(|| {
-				Error::Invalid(format!(
+				Error::argument(format!(
 					"Unknown LZMA2 level: {text}; expected fast, normal, strong or max"
 				))
 			})
@@ -219,15 +222,18 @@ pub(crate) fn packed_bound(block_len: usize) -> usize {
 }
 
 /// Compresses blocks on one thread, reusing what it can from block to block.
-pub(crate) struct Encoder {
+pub(crate) struct Encoder<'a> {
 	zstd: Compressor<'static>,
 	/// The window of Zstandard with `long`: it spans the largest block.
 	long_window_log: u32,
+	/// The operation whose cancellation stops a block midway.
+	progress: &'a Progress,
 }
 
-impl Encoder {
-	/// An encoder of blocks of up to `largest_block` bytes.
-	pub fn new(largest_block: usize) -> Result<Self, Error> {
+impl<'a> Encoder<'a> {
+	/// An encoder of blocks of up to `largest_block` bytes for the operation of
+	/// `progress`.
+	pub fn new(largest_block: usize, progress: &'a Progress) -> Result<Self, Error> {
 		let mut zstd = Compressor::new(0).map_err(cannot_start)?;
 		// The frames carry a checksum, verified on decompression.
 		zstd.set_parameter(CParameter::ChecksumFlag(true))
@@ -235,6 +241,7 @@ impl Encoder {
 		Ok(Encoder {
 			zstd,
 			long_window_log: window_len(largest_block).trailing_zeros(),
+			progress,
 		})
 	}
 
@@ -246,11 +253,12 @@ impl Encoder {
 		raw: &[u8],
 		packed: &mut [u8],
 	) -> Result<usize, Error> {
-		let encoded = match setting {
-			CodecSetting::Zstd { level, long } => self.encode_zstd(level, long, raw, packed),
-			CodecSetting::Lzma2(level) => encode_lzma2(level, raw, packed),
-		};
-		encoded.map_err(|error| Error::io("Compression failed", error))
+		match setting {
+			CodecSetting::Zstd { level, long } => self
+				.encode_zstd(level, long, raw, packed)
+				.map_err(compression_failed),
+			CodecSetting::Lzma2(level) => self.encode_lzma2(level, raw, packed),
+		}
 	}
 
 	fn encode_zstd(
@@ -269,13 +277,40 @@ impl Encoder {
 			.set_parameter(CParameter::EnableLongDistanceMatching(long))?;
 		self.zstd.compress_to_buffer(raw, packed)
 	}
+
+	/// LZMA2 takes seconds over a large block, so it is fed a step at a time, and
+	/// stops between steps once the operation is cancelled.
+	fn encode_lzma2(
+		&self,
+		level: Lzma2Level,
+		raw: &[u8],
+		packed: &mut [u8],
+	) -> Result<usize, Error> {
+		let mut filters = Filters::new();
+		filters.lzma2(&level.options(raw.len()));
+		let mut stream = Stream::new_stream_encoder(&filters, Check::Crc64)
+			.map_err(|error| compression_failed(error.into()))?;
+		for step_end in (LZMA2_STEP..raw.len()).step_by(LZMA2_STEP) {
+			if self.progress.is_cancelled() {
+				return Err(Error::Cancelled);
+			}
+			feed(&mut stream, &raw[..step_end], packed).map_err(compression_failed)?;
+		}
+		finish(&mut stream, raw, packed).map_err(compression_failed)
+	}
 }
 
-fn encode_lzma2(level: Lzma2Level, raw: &[u8], packed: &mut [u8]) -> io::Result<usize> {
-	let mut filters = Filters::new();
-	filters.lzma2(&level.options(raw.len()));
-	let mut stream = Stream::new_stream_encoder(&filters, Check::Crc64)?;
-	finish(&mut stream, raw, packed)
+/// Runs a stream over all of `input` into `output` without ending the stream.
+fn feed(stream: &mut Stream, input: &[u8], output: &mut [u8]) -> io::Result<()> {
+	while (stream.total_in() as usize) < input.len() {
+		let consumed = stream.total_in() as usize;
+		let produced = stream.total_out() as usize;
+		stream.process(&input[consumed..], &mut output[produced..], Action::Run)?;
+		if stream.total_in() as usize == consumed && stream.total_out() as usize == produced {
+			return Err(stream_does_not_fit());
+		}
+	}
+	Ok(())
 }
 
 /// Decompresses blocks on one thread, reusing what it can from block to block.
@@ -283,10 +318,24 @@ pub(crate) struct Decoder {
 	zstd: Decompressor<'static>,
 }
 
+/// The memory decompressing a block of `block_len` bytes of the codec takes beside
+/// the block, at most.
+pub(crate) fn decoding_memory(codec: Codec, block_len: usize) -> u64 {
+	match codec {
+		Codec::Zstd => 0,
+		Codec::Lzma2 => lzma2_decoder_memory(block_len),
+	}
+}
+
+/// The dictionary of an .xz frame spans no more than the block.
+fn lzma2_decoder_memory(block_len: usize) -> u64 {
+	u64::from(window_len(block_len)) + u64::from(MIB)
+}
+
 impl Decoder {
 	pub fn new() -> Result<Self, Error> {
-		let zstd = Decompressor::new()
-			.map_err(|error| Error::io("Cannot start the decompressor", error))?;
+		let zstd =
+			Decompressor::new().map_err(|error| Error::io(IoAction::StartDecompressor, error))?;
 		Ok(Decoder { zstd })
 	}
 
@@ -299,11 +348,10 @@ impl Decoder {
 	}
 }
 
-/// Decodes an .xz frame. Its dictionary spans no more than the block, so a frame
-/// that asks for more memory is refused instead of being given it.
+/// Decodes an .xz frame. A frame that asks for more memory than its block needs
+/// is refused instead of being given it.
 fn decode_lzma2(packed: &[u8], raw: &mut [u8]) -> io::Result<usize> {
-	let memory_limit = u64::from(window_len(raw.len())) + u64::from(MIB);
-	let mut stream = Stream::new_stream_decoder(memory_limit, 0)?;
+	let mut stream = Stream::new_stream_decoder(lzma2_decoder_memory(raw.len()), 0)?;
 	finish(&mut stream, packed, raw)
 }
 
@@ -323,14 +371,23 @@ fn finish(stream: &mut Stream, input: &[u8], output: &mut [u8]) -> io::Result<us
 			Status::StreamEnd => {
 				return Err(io::Error::other("data follows the end of the stream"));
 			}
-			_ if is_stuck => return Err(io::Error::other("the stream does not fit its room")),
+			_ if is_stuck => return Err(stream_does_not_fit()),
 			_ => {}
 		}
 	}
 }
 
+/// The error of a stream that can neither take more input nor give more output.
+fn stream_does_not_fit() -> io::Error {
+	io::Error::other("the stream does not fit its room")
+}
+
 fn cannot_start(error: io::Error) -> Error {
-	Error::io("Cannot start the compressor", error)
+	Error::io(IoAction::StartCompressor, error)
+}
+
+fn compression_failed(error: io::Error) -> Error {
+	Error::io(IoAction::Compress, error)
 }
 
 #[cfg(test)]
@@ -350,7 +407,8 @@ mod tests {
 	fn round_trip(setting: CodecSetting) -> Vec<u8> {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
-		let mut encoder = Encoder::new(raw.len()).unwrap();
+		let progress = Progress::new();
+		let mut encoder = Encoder::new(raw.len(), &progress).unwrap();
 		let packed_len = encoder.encode(setting, &raw, &mut packed).unwrap();
 		assert!(packed_len < raw.len() / 4, "{setting:?} hardly compresses");
 		let mut unpacked = vec![0; raw.len()];
@@ -387,7 +445,8 @@ mod tests {
 	fn an_encoder_switches_between_settings_from_block_to_block() {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
-		let mut encoder = Encoder::new(raw.len()).unwrap();
+		let progress = Progress::new();
+		let mut encoder = Encoder::new(raw.len(), &progress).unwrap();
 		let long = CodecSetting::Zstd {
 			level: 9,
 			long: true,
@@ -405,11 +464,25 @@ mod tests {
 	}
 
 	#[test]
+	fn a_cancelled_operation_stops_an_lzma2_block_midway() {
+		let raw = sample().repeat(2);
+		let mut packed = vec![0; packed_bound(raw.len())];
+		let progress = Progress::new();
+		progress.cancel();
+		let encoded = Encoder::new(raw.len(), &progress).unwrap().encode(
+			CodecSetting::Lzma2(Lzma2Level::Fast),
+			&raw,
+			&mut packed,
+		);
+		assert!(matches!(encoded, Err(Error::Cancelled)));
+	}
+
+	#[test]
 	fn a_damaged_lzma2_block_is_refused() {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
 		let setting = CodecSetting::Lzma2(Lzma2Level::Fast);
-		let len = Encoder::new(raw.len())
+		let len = Encoder::new(raw.len(), &Progress::new())
 			.unwrap()
 			.encode(setting, &raw, &mut packed)
 			.unwrap();

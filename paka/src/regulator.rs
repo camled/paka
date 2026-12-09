@@ -18,6 +18,17 @@ const SLOW_EPOCHS: u32 = 3;
 /// How the price rises while packing is slower than the minimum speed.
 const RAISING_STEP: f64 = 1.5;
 
+/// What the automatic choice prices the codec's time by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+	/// What the disks gave on the first reads, with the speed of every thread
+	/// reading at once raised to what packing kept up since.
+	pub disk: DiskSpeed,
+	/// The share of the time of the threads the codec may take at next to no cost:
+	/// the waiting for the disks it fills, while packing keeps up with them.
+	pub free_codec_share: f64,
+}
+
 /// Sets the price of the codec's time from what the disks gave on the first reads
 /// and from the reports of the blocks packed: it reads no clock. While every
 /// thread reads, a byte comes in each `threads / speed` seconds of a thread's
@@ -86,6 +97,15 @@ impl PriceRegulator {
 	/// are measured.
 	fn reading_seconds(&self, bytes: f64) -> f64 {
 		self.disk.map_or(0.0, |disk| bytes / disk.concurrent_speed)
+	}
+
+	/// What the price of the codec's time comes from now; none until the disks are
+	/// measured.
+	pub fn tuning(&self) -> Option<Tuning> {
+		self.disk.map(|disk| Tuning {
+			disk,
+			free_codec_share: self.budget * disk.concurrent_speed / self.threads,
+		})
 	}
 
 	/// Takes in what the disks gave on the first reads.
@@ -215,6 +235,18 @@ mod tests {
 
 		let waiting = (THREADS - 1) as f64 / DISK;
 		assert!((regulator.budget() - waiting).abs() < 1e-15);
+	}
+
+	#[test]
+	fn the_tuning_tells_the_budget_as_the_share_of_the_threads_time_it_frees() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+
+		regulator.learn_disk(serial_disk());
+
+		let tuning = regulator.tuning().expect("the disks are measured");
+		let waiting = (THREADS - 1) as f64 / THREADS as f64;
+		assert!((tuning.free_codec_share - waiting).abs() < 1e-12);
+		assert_eq!(tuning.disk, serial_disk());
 	}
 
 	#[test]

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::archive::Archive;
 use crate::block::BlockLoader;
-use crate::error::Error;
+use crate::error::{Error, InvalidInput};
 use crate::format::NO_BLOCK;
 
 /// Reads the contents of archived files piece by piece, the way a stream is read.
@@ -66,10 +66,8 @@ impl ContentReader {
 		}
 		let first_block = index.file_block[file as usize];
 		if first_block == NO_BLOCK {
-			let path = index.paths.get(file as usize);
-			return Err(Error::Invalid(format!(
-				"The archive holds no data of {path}"
-			)));
+			let path = index.paths.get(file as usize).to_owned();
+			return Err(Error::Invalid(InvalidInput::NoData(path)));
 		}
 		let piece = if index.is_chunked(file) {
 			let chunk_len = u64::from(index.chunk_len);

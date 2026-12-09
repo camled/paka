@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::archive::Archive;
 use crate::codec::Decoder;
-use crate::error::Error;
+use crate::error::{Error, IoAction};
 use crate::positional::read_exact_at;
 
 /// A decoder and the buffers of one block, reused from block to block.
@@ -42,7 +42,7 @@ impl BlockLoader {
 		let raw = sized(&mut self.raw, index.block_raw[block as usize])?;
 		let read_started = Instant::now();
 		read_exact_at(&archive.file, index.block_position[block as usize], packed)
-			.map_err(|error| Error::io("Cannot read the archive", error))?;
+			.map_err(|error| Error::io(IoAction::ReadArchive, error))?;
 		let decompress_started = Instant::now();
 		let codec = index.block_codec[block as usize];
 		let decompressed = self.decoder.decode(codec, packed, raw);
@@ -69,7 +69,7 @@ fn sized(buffer: &mut Vec<u8>, len: u32) -> Result<&mut [u8], Error> {
 	let len = len as usize;
 	if let Some(missing) = len.checked_sub(buffer.len()) {
 		let out_of_memory =
-			|_| Error::io("Cannot extract a block", io::ErrorKind::OutOfMemory.into());
+			|_| Error::io(IoAction::ExtractBlock, io::ErrorKind::OutOfMemory.into());
 		buffer.try_reserve_exact(missing).map_err(out_of_memory)?;
 		buffer.resize(len, 0);
 	}

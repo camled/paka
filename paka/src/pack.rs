@@ -20,14 +20,15 @@ use crate::choice::{Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, packed_bound};
 use crate::disk_gauge::{DiskGauge, Moment};
 use crate::duplicates::Duplicates;
-use crate::error::{Error, Failure};
+use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
+use crate::ladder::Rung;
 use crate::lanes::{Lanes, even_starts};
 use crate::layout::Layout;
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
-use crate::resources::{block_size_for, memory_budget, threads_fitting};
+use crate::resources::{LARGEST_AUTO_BLOCK, block_size_for, memory_budget, threads_fitting};
 use crate::scan::Scan;
 use crate::tuner::{Measurement, Tuner};
 use crate::{default_threads, duplicates, layout, report, win32, workers};
@@ -111,13 +112,44 @@ impl Default for PackOptions {
 	}
 }
 
+/// The memory packing takes, told before the files are read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackMemory {
+	/// Bytes the threads take at most, roughly; automatic compression is taken at
+	/// its largest blocks.
+	pub bytes: u64,
+	/// Threads that run: fewer than asked when more do not fit in the memory.
+	pub threads: usize,
+	/// Settings automatic compression leaves out because they do not fit in the
+	/// memory, from the weakest.
+	pub left_out: Vec<CodecSetting>,
+}
+
 impl PackOptions {
+	/// The memory packing with these options takes, within half of the memory
+	/// available now: what does not fit is left out.
+	pub fn memory(&self) -> Result<PackMemory, Error> {
+		let budget = memory_budget()?;
+		Ok(match self.compression {
+			Compression::Fixed(fixed) => {
+				let largest_block = fixed.block_size as usize;
+				fit_fixed(fixed.codec, self.threads, largest_block, budget).memory(Vec::new())
+			}
+			Compression::Auto(auto) => {
+				let rungs = auto.preference.rungs();
+				let fit = fit_auto(rungs, self.threads, LARGEST_AUTO_BLOCK, budget);
+				let left_out = rungs[fit.settings.len()..].iter();
+				fit.memory(left_out.map(|rung| rung.setting).collect())
+			}
+		})
+	}
+
 	fn validate(&self) -> Result<(), Error> {
 		if let Compression::Fixed(fixed) = self.compression {
 			fixed.validate()?;
 		}
 		if self.threads == 0 {
-			return Err(Error::Invalid("At least one thread is needed".into()));
+			return Err(Error::argument("At least one thread is needed"));
 		}
 		Ok(())
 	}
@@ -127,7 +159,7 @@ impl FixedCompression {
 	fn validate(&self) -> Result<(), Error> {
 		self.codec.validate()?;
 		if !BLOCK_SIZES.contains(&self.block_size) {
-			return Err(Error::Invalid(format!(
+			return Err(Error::argument(format!(
 				"A block size must be between {} and {}",
 				report::bytes(u64::from(*BLOCK_SIZES.start())),
 				report::bytes(u64::from(*BLOCK_SIZES.end()))
@@ -240,13 +272,19 @@ impl Scan {
 		self.validate_addition(&existing)?;
 		writer.start_after(original_len)?;
 		let added = self.extend_archive(&mut writer, &existing, options, progress);
-		if let Err(cause) = &added
-			&& let Err(error) = writer.truncate(original_len)
-		{
-			let context = format!("{cause}; then cannot restore {}", archive.display());
-			return Err(Error::io(context, error));
+		match added {
+			Err(cause) => match writer.truncate(original_len) {
+				Ok(()) => Err(cause),
+				Err(error) => {
+					let action = IoAction::Restore {
+						cause: Box::new(cause),
+						archive: archive.to_owned(),
+					};
+					Err(Error::io(action, error))
+				}
+			},
+			summary => summary,
 		}
-		added
 	}
 
 	fn extend_archive(
@@ -293,8 +331,10 @@ impl Scan {
 		let duplicates = duplicates::find(self, options.threads, progress);
 		let originals = duplicates.originals();
 		let layout = layout::plan(self, blocks, originals)?;
+		let (duplicate_files, duplicate_bytes) = duplicates_size(&layout.index, originals);
+		// Before the stage changes: its first reading shows the bytes to pack alone.
+		progress.duplicates_found(duplicate_files, duplicate_bytes);
 		progress.enter(Stage::Packing);
-		progress.block_done(&duplicates_report(&layout.index, originals));
 		let blocks = layout.index.block_count() as usize;
 		let largest_block = layout.index.block_raw.iter().copied().max().unwrap_or(0) as usize;
 		let total = layout
@@ -375,16 +415,16 @@ fn block_sizes_of(index: &Index) -> BlockSizes {
 	}
 }
 
-/// The files that are done without being read again: those stored with another file.
-fn duplicates_report(index: &Index, originals: &[u32]) -> BlockReport {
-	let mut report = BlockReport::default();
+/// How many files are stored with another file, and their bytes.
+fn duplicates_size(index: &Index, originals: &[u32]) -> (u64, u64) {
+	let (mut files, mut bytes) = (0, 0);
 	for (file, &original) in originals.iter().enumerate() {
 		if original != file as u32 {
-			report.files += 1;
-			report.bytes += index.lengths[file];
+			files += 1;
+			bytes += index.lengths[file];
 		}
 	}
-	report
+	(files, bytes)
 }
 
 /// Marks the skipped files as having no data in the archive.
@@ -395,7 +435,7 @@ fn leave_out(index: &mut Index, skipped: impl Iterator<Item = u32>) {
 }
 
 /// The skipped files, given by number with the reason, as failures.
-fn skipped_failures(index: &Index, skipped: BTreeMap<u32, String>) -> Vec<Failure> {
+fn skipped_failures(index: &Index, skipped: BTreeMap<u32, SkipReason>) -> Vec<Failure> {
 	let failure = |(file, reason)| Failure {
 		path: index.paths.get(file as usize).to_owned(),
 		reason,
@@ -407,8 +447,8 @@ fn write_index(writer: &mut ArchiveWriter, index: &Index) -> Result<(), Error> {
 	let raw = index.encode();
 	let packed = index_compressor()
 		.and_then(|mut compressor| compressor.compress(&raw))
-		.map_err(|error| Error::io("Cannot compress the index", error))?;
-	let too_large = |_| Error::Invalid("The index of the archive exceeds 4 GiB".into());
+		.map_err(|error| Error::io(IoAction::CompressIndex, error))?;
+	let too_large = |_| Error::Invalid(InvalidInput::IndexTooLarge);
 	let footer = Footer {
 		index_position: writer.position,
 		index_packed_len: u32::try_from(packed.len()).map_err(too_large)?,
@@ -427,9 +467,7 @@ fn index_compressor() -> io::Result<Compressor<'static>> {
 }
 
 /// The policy that sets the codec of each block, and how many of the `threads`
-/// run it within the memory budget. The automatic choice keeps the threads and
-/// drops the rungs that take too much memory for them; only when the fastest does,
-/// it drops threads.
+/// run it within the memory budget.
 fn plan_compression(
 	compression: Compression,
 	threads: usize,
@@ -437,26 +475,87 @@ fn plan_compression(
 	total: u64,
 ) -> Result<(Policy, usize), Error> {
 	let budget = memory_budget()?;
-	let buffers = (largest_block + packed_bound(largest_block)) as u64;
-	let fitting =
-		|setting: CodecSetting| threads_fitting(budget, buffers + setting.memory(largest_block));
 	Ok(match compression {
-		Compression::Fixed(fixed) => (
-			Policy::Fixed(fixed.codec),
-			threads.min(fitting(fixed.codec)),
-		),
+		Compression::Fixed(fixed) => {
+			let fit = fit_fixed(fixed.codec, threads, largest_block, budget);
+			(Policy::Fixed(fit.settings), fit.workers)
+		}
 		Compression::Auto(auto) => {
-			let preference = auto.preference;
-			let rungs = preference.rungs();
-			let workers = threads.min(fitting(rungs[0].setting));
-			let fit = rungs
-				.iter()
-				.take_while(|rung| fitting(rung.setting) >= workers)
-				.count();
-			let tuner = Tuner::new(preference, &rungs[..fit], workers, total, auto.min_speed);
-			(Policy::Auto(Box::new(Mutex::new(tuner))), workers)
+			let rungs = auto.preference.rungs();
+			let fit = fit_auto(rungs, threads, largest_block, budget);
+			let tuner = Tuner::new(
+				auto.preference,
+				fit.settings,
+				fit.workers,
+				total,
+				auto.min_speed,
+			);
+			(Policy::Auto(Box::new(Mutex::new(tuner))), fit.workers)
 		}
 	})
+}
+
+/// The settings packing may use and the threads that run them within a memory
+/// budget.
+struct MemoryFit<S> {
+	settings: S,
+	workers: usize,
+	/// The memory each worker takes at most, in bytes.
+	per_worker: u64,
+}
+
+impl<S> MemoryFit<S> {
+	fn memory(&self, left_out: Vec<CodecSetting>) -> PackMemory {
+		PackMemory {
+			bytes: self.per_worker * self.workers as u64,
+			threads: self.workers,
+			left_out,
+		}
+	}
+}
+
+/// Fixed compression keeps its setting and drops the threads that do not fit.
+fn fit_fixed(
+	setting: CodecSetting,
+	threads: usize,
+	largest_block: usize,
+	budget: u64,
+) -> MemoryFit<CodecSetting> {
+	let per_worker = block_buffers(largest_block) + setting.memory(largest_block);
+	MemoryFit {
+		settings: setting,
+		workers: threads.min(threads_fitting(budget, per_worker)),
+		per_worker,
+	}
+}
+
+/// The automatic choice keeps the threads and drops the rungs that take too much
+/// memory for them; only when the fastest does, it drops threads.
+fn fit_auto(
+	rungs: &'static [Rung],
+	threads: usize,
+	largest_block: usize,
+	budget: u64,
+) -> MemoryFit<&'static [Rung]> {
+	// A trial compresses the block once more, into a buffer of its own.
+	let buffers = block_buffers(largest_block) + packed_bound(largest_block) as u64;
+	let per_worker = |rung: &Rung| buffers + rung.setting.memory(largest_block);
+	let workers = threads.min(threads_fitting(budget, per_worker(&rungs[0])));
+	let fit = rungs
+		.iter()
+		.take_while(|rung| threads_fitting(budget, per_worker(rung)) >= workers)
+		.count();
+	let settings = &rungs[..fit];
+	MemoryFit {
+		settings,
+		workers,
+		per_worker: settings.iter().map(per_worker).max().unwrap_or(buffers),
+	}
+}
+
+/// The block a worker reads and the room for its compressed form.
+fn block_buffers(largest_block: usize) -> u64 {
+	(largest_block + packed_bound(largest_block)) as u64
 }
 
 /// Appends to the archive file, strictly sequentially. Until [`ArchiveWriter::keep`]
@@ -470,7 +569,7 @@ struct ArchiveWriter {
 impl ArchiveWriter {
 	fn create(path: &Path) -> Result<Self, Error> {
 		let file = win32::create_pending(path)
-			.map_err(|error| Error::io(format!("Cannot create {}", path.display()), error))?;
+			.map_err(|error| Error::io(IoAction::Create(path.to_owned()), error))?;
 		Ok(ArchiveWriter {
 			file,
 			path: path.to_owned(),
@@ -485,7 +584,7 @@ impl ArchiveWriter {
 			.write(true)
 			.share_mode(FILE_SHARE_READ)
 			.open(path)
-			.map_err(|error| Error::io(format!("Cannot open {}", path.display()), error))?;
+			.map_err(|error| Error::io(IoAction::Open(path.to_owned()), error))?;
 		Ok(ArchiveWriter {
 			file,
 			path: path.to_owned(),
@@ -499,7 +598,7 @@ impl ArchiveWriter {
 		self.file
 			.set_len(len)
 			.and_then(|()| self.file.seek(SeekFrom::Start(len)))
-			.map_err(|error| self.describe("write", error))?;
+			.map_err(|error| self.cannot_write(error))?;
 		self.position = len;
 		Ok(())
 	}
@@ -512,7 +611,7 @@ impl ArchiveWriter {
 	fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {
 		self.file
 			.write_all(bytes)
-			.map_err(|error| self.describe("write", error))?;
+			.map_err(|error| self.cannot_write(error))?;
 		self.position += bytes.len() as u64;
 		Ok(())
 	}
@@ -521,7 +620,7 @@ impl ArchiveWriter {
 	fn flush_to_disk(&self) -> Result<(), Error> {
 		self.file
 			.sync_data()
-			.map_err(|error| self.describe("write", error))
+			.map_err(|error| self.cannot_write(error))
 	}
 
 	/// Writes the header with the length of everything written: from now on the
@@ -531,15 +630,15 @@ impl ArchiveWriter {
 		self.file
 			.seek(SeekFrom::Start(0))
 			.and_then(|_| self.file.write_all(&header))
-			.map_err(|error| self.describe("write", error))
+			.map_err(|error| self.cannot_write(error))
 	}
 
 	fn keep(&self) -> Result<(), Error> {
-		win32::keep(&self.file).map_err(|error| self.describe("keep", error))
+		win32::keep(&self.file).map_err(|error| Error::io(IoAction::Keep(self.path.clone()), error))
 	}
 
-	fn describe(&self, action: &str, error: io::Error) -> Error {
-		Error::io(format!("Cannot {action} {}", self.path.display()), error)
+	fn cannot_write(&self, error: io::Error) -> Error {
+		Error::io(IoAction::Write(self.path.clone()), error)
 	}
 }
 
@@ -557,7 +656,7 @@ struct Packed {
 	block_packed: Vec<u32>,
 	block_codec: Vec<Codec>,
 	/// Unreadable files and why, by file number.
-	skipped: BTreeMap<u32, String>,
+	skipped: BTreeMap<u32, SkipReason>,
 }
 
 /// Holds every thread but the first until the first has read its first block
@@ -588,7 +687,7 @@ struct Packer<'a> {
 	has_failed: AtomicBool,
 	output: Mutex<Output<'a>>,
 	/// Unreadable files and why, by file number.
-	skipped: Mutex<BTreeMap<u32, String>>,
+	skipped: Mutex<BTreeMap<u32, SkipReason>>,
 }
 
 impl<'a> Output<'a> {
@@ -667,7 +766,7 @@ impl<'a> Packer<'a> {
 			.expect(POISONED)
 			.read_in_round(bytes, Moment::now());
 		if let Some(disk) = disk {
-			self.policy.learn_disk(disk);
+			self.policy.learn_disk(disk, self.progress);
 		}
 		read
 	}
@@ -726,7 +825,7 @@ impl<'a> Packer<'a> {
 
 	fn skip(&self, file: u32, error: &io::Error) {
 		let mut skipped = self.skipped.lock().expect(POISONED);
-		if skipped.insert(file, error.to_string()).is_none() {
+		if skipped.insert(file, SkipReason::of(error)).is_none() {
 			self.progress.file_skipped();
 		}
 	}
@@ -766,7 +865,7 @@ impl<'a> Packer<'a> {
 struct BlockPacker<'p, 'a> {
 	packer: &'p Packer<'a>,
 	probe: Probe,
-	encoder: Encoder,
+	encoder: Encoder<'a>,
 	raw: Vec<u8>,
 	packed: Vec<u8>,
 	/// Where a trial compresses the block to, sized on the first.
@@ -775,7 +874,7 @@ struct BlockPacker<'p, 'a> {
 
 /// Compresses a block with a setting into `packed`; tells what came of it.
 fn measure(
-	encoder: &mut Encoder,
+	encoder: &mut Encoder<'_>,
 	setting: CodecSetting,
 	raw: &[u8],
 	packed: &mut [u8],
@@ -794,7 +893,7 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		Ok(BlockPacker {
 			packer,
 			probe: Probe::new()?,
-			encoder: Encoder::new(largest_block)?,
+			encoder: Encoder::new(largest_block, packer.progress)?,
 			raw: vec![0; largest_block],
 			packed: vec![0; packed_bound(largest_block)],
 			tried: Vec::new(),
@@ -847,8 +946,14 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			codec_time: write_started - compress_started,
 			write_time: write_started.elapsed(),
 			read_end: compress_started - packer.started,
+			is_incompressible: choice.is_incompressible(),
+			is_trial: trial.is_some(),
+			won_trial: setting != choice.setting,
+			moved: choice.moved(),
 		};
-		packer.policy.record(choice, own, trial, &report);
+		packer
+			.policy
+			.record(choice, own, trial, &report, packer.progress);
 		packer.progress.block_done(&report);
 		Ok(())
 	}
@@ -882,5 +987,34 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			let end = start + index.lengths[file as usize] as usize;
 			self.packer.read_source(file, 0, &mut self.raw[start..end]);
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::codec::Lzma2Level;
+
+	const BLOCK: usize = 16 << 20;
+
+	#[test]
+	fn fixed_compression_runs_only_the_threads_that_fit_in_memory() {
+		let setting = CodecSetting::Lzma2(Lzma2Level::Maximum);
+		let per_worker = fit_fixed(setting, 1, BLOCK, u64::MAX).per_worker;
+
+		let fit = fit_fixed(setting, 8, BLOCK, 3 * per_worker);
+
+		assert_eq!(fit.workers, 3);
+	}
+
+	#[test]
+	fn automatic_compression_leaves_out_strong_settings_before_threads() {
+		let rungs = Preference::Maximum.rungs();
+		let fastest = fit_auto(&rungs[..1], 1, BLOCK, u64::MAX).per_worker;
+
+		let fit = fit_auto(rungs, 8, BLOCK, 8 * fastest);
+
+		assert_eq!(fit.workers, 8);
+		assert!(fit.settings.len() < rungs.len());
 	}
 }

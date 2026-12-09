@@ -3,7 +3,7 @@
 use zstd::bulk::Compressor;
 use zstd::zstd_safe::compress_bound;
 
-use crate::error::Error;
+use crate::error::{Error, IoAction};
 
 /// The probe compresses this share of a block: slices spread over all of it.
 const PROBED_SHARE: usize = 64;
@@ -22,7 +22,7 @@ pub(crate) struct Probe {
 impl Probe {
 	pub fn new() -> Result<Self, Error> {
 		let compressor = Compressor::new(PROBE_LEVEL)
-			.map_err(|error| Error::io("Cannot start the compressor", error))?;
+			.map_err(|error| Error::io(IoAction::StartCompressor, error))?;
 		Ok(Probe {
 			compressor,
 			packed: vec![0; compress_bound(SLICE_LEN)],
@@ -39,7 +39,7 @@ impl Probe {
 			packed_len += self
 				.compressor
 				.compress_to_buffer(slice, &mut self.packed)
-				.map_err(|error| Error::io("Compression failed", error))?;
+				.map_err(|error| Error::io(IoAction::Compress, error))?;
 			raw_len += slice.len();
 		}
 		Ok(if raw_len == 0 {

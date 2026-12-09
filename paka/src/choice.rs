@@ -9,7 +9,7 @@ use crate::disk_gauge::DiskSpeed;
 use crate::error::Error;
 use crate::ladder::{LADDER, Rung};
 use crate::probe::Probe;
-use crate::progress::BlockReport;
+use crate::progress::{BlockReport, Progress};
 use crate::tuner::{Advice, Measurement, Tuner};
 
 const POISONED: &str = "a packing thread panicked while holding the tuner";
@@ -19,9 +19,9 @@ const MEGABYTE: f64 = 1e6;
 /// archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preference {
-	/// A second of packing has to save 200 MB.
+	/// A second of packing has to save 300 MB.
 	Fast,
-	/// A second of packing has to save 40 MB.
+	/// A second of packing has to save 20 MB.
 	Normal,
 	/// A second of packing has to save 3 MB.
 	Strong,
@@ -52,8 +52,8 @@ impl Preference {
 	/// The bytes a second of packing has to save to be worth it.
 	pub(crate) fn rate(&self) -> f64 {
 		match self {
-			Preference::Fast => 200.0 * MEGABYTE,
-			Preference::Normal => 40.0 * MEGABYTE,
+			Preference::Fast => 300.0 * MEGABYTE,
+			Preference::Normal => 20.0 * MEGABYTE,
 			Preference::Strong => 3.0 * MEGABYTE,
 			Preference::Maximum => 0.3 * MEGABYTE,
 		}
@@ -93,7 +93,7 @@ impl FromStr for Preference {
 			.into_iter()
 			.find(|preference| preference.name() == text)
 			.ok_or_else(|| {
-				Error::Invalid(format!(
+				Error::argument(format!(
 					"Unknown preference: {text}; expected fast, normal, strong or max"
 				))
 			})
@@ -120,6 +120,18 @@ pub(crate) struct Choice {
 	advice: Option<Advice>,
 }
 
+impl Choice {
+	/// Whether the block hardly compresses, as the probe found.
+	pub fn is_incompressible(&self) -> bool {
+		self.advice.is_some_and(|advice| advice.is_incompressible())
+	}
+
+	/// Whether blocks alike moved to the setting of this one with it.
+	pub fn moved(&self) -> bool {
+		self.advice.is_some_and(|advice| advice.moved)
+	}
+}
+
 impl Policy {
 	/// Picks the setting of a block; the probe measures it if the policy needs that.
 	pub fn choose(&self, raw: &[u8], probe: &mut Probe) -> Result<Choice, Error> {
@@ -142,10 +154,13 @@ impl Policy {
 		})
 	}
 
-	/// Learns what the disks gave on the first reads.
-	pub fn learn_disk(&self, disk: DiskSpeed) {
+	/// Learns what the disks gave on the first reads; tells `progress` what the
+	/// price of the codec's time comes from.
+	pub fn learn_disk(&self, disk: DiskSpeed, progress: &Progress) {
 		if let Policy::Auto(tuner) = self {
-			tuner.lock().expect(POISONED).learn_disk(disk);
+			let mut tuner = tuner.lock().expect(POISONED);
+			tuner.learn_disk(disk);
+			progress.tune(tuner.tuning());
 		}
 	}
 
@@ -155,19 +170,26 @@ impl Policy {
 	}
 
 	/// Learns from what the setting chosen, and the trial if any, made of a block,
-	/// and from the report of packing it.
+	/// and from the report of packing it; tells `progress` when the price of the
+	/// codec's time comes from something else since.
 	pub fn record(
 		&self,
 		choice: Choice,
 		own: Measurement,
 		trial: Option<Measurement>,
 		report: &BlockReport,
+		progress: &Progress,
 	) {
 		if let (Policy::Auto(tuner), Some(advice)) = (self, choice.advice) {
-			tuner
-				.lock()
-				.expect(POISONED)
-				.record(advice, own, trial, report);
+			let mut tuner = tuner.lock().expect(POISONED);
+			let before = tuner.tuning();
+			tuner.record(advice, own, trial, report);
+			let after = tuner.tuning();
+			// Most blocks leave the tuning as it was; telling only of a change keeps
+			// the lock of the progress off the way of every block.
+			if after != before {
+				progress.tune(after);
+			}
 		}
 	}
 }
