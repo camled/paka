@@ -8,23 +8,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paka::{
-	AutoCompression, CodecSetting, Compression, FixedCompression, Lzma2Level, PackOptions,
-	PackTask, Task,
+	AutoCompression, CodecSetting, Compression, FixedCompression, Lzma2Level, PackMemory,
+	PackOptions, PackTask, Task,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{BN_CLICKED, CBN_SELCHANGE};
 use windows::core::w;
 
+use crate::compression_choice::CompressionChoice;
 use crate::controls::{Control, Fonts};
+use crate::debug_log;
 use crate::dialogs::{self, Handled};
 use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
+use crate::figures::NumberFormat;
 use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
 use crate::naming;
 use crate::preset::{self, CUSTOM, Preset};
 use crate::strings::Text;
 use crate::table::Row;
 use crate::task_window::{self, Form, Tasks, path_rows};
-use crate::top_window::Blueprint;
+use crate::top_window::{self, Blueprint};
 
 const ID_BROWSE: u16 = 100;
 const ID_ADD_FILES: u16 = 101;
@@ -34,17 +37,23 @@ const ID_PRESET: u16 = 104;
 const ID_CODEC: u16 = 105;
 const ID_BLOCK_SIZE: u16 = 106;
 const ID_THREADS: u16 = 107;
-// Size at the design resolution.
-const WIDTH: i32 = 560;
-const HEIGHT: i32 = 520;
-const MINIMUM_WIDTH: i32 = 500;
-const MINIMUM_HEIGHT: i32 = 360;
+// Height at the design resolution.
+const HEIGHT: i32 = 662;
+const MINIMUM_HEIGHT: i32 = 435;
 /// The levels of Zstandard to pick from, from fastest to strongest; that of the
 /// custom preset among them.
 const ZSTD_LEVELS: [i32; 6] = [1, 3, 5, 9, 15, 19];
 /// The block sizes to pick from, in bytes; that of the custom preset among them.
 const BLOCK_SIZES: [u32; 5] = [1 << 20, 4 << 20, 16 << 20, 64 << 20, 256 << 20];
 const MEBIBYTE: u32 = 1 << 20;
+/// What the window offers before the user picks anything: the normal preset, and
+/// the settings of the custom one.
+const FIRST_CHOICE: CompressionChoice = CompressionChoice {
+	preset: Preset::Normal,
+	codec: without_long_distance(CUSTOM.codec),
+	block_size: CUSTOM.block_size,
+	long_distance: matches!(CUSTOM.codec, CodecSetting::Zstd { long: true, .. }),
+};
 
 /// Opens the window for packing `sources`, suggesting an archive in `folder`.
 pub fn open(folder: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
@@ -76,39 +85,59 @@ fn open_for(
 ) -> windows::core::Result<HWND> {
 	let blueprint = Blueprint {
 		class: w!("PakaAddWindow"),
-		title: &Text::AddTitle.load(),
-		width: WIDTH,
+		title: &top_window::task_title(Text::AddTitle),
+		width: task_window::WIDTH,
 		height: HEIGHT,
-		minimum_width: MINIMUM_WIDTH,
+		minimum_width: task_window::WIDTH,
 		minimum_height: MINIMUM_HEIGHT,
 	};
+	let choice = remembered_choice();
 	task_window::open(&blueprint, |window| {
-		let long_distance = long_distance_box(window);
+		let preset_choices = preset_choices().picking(choice.preset);
+		let codec_choices = codec_choices().picking(choice.codec);
+		let block_choices = block_choices().picking(choice.block_size);
 		let form = AddForm {
 			window,
 			archive: PathField::new(window, Text::ArchiveLabel, archive, ID_BROWSE),
-			preset: ChoiceField::new(window, Text::Preset, preset_choices(), ID_PRESET),
-			codec: ChoiceField::new(window, Text::Codec, codec_choices(), ID_CODEC),
-			block_size: ChoiceField::new(window, Text::BlockSize, block_choices(), ID_BLOCK_SIZE),
-			long_distance,
-			wants_long_distance: Cell::new(long_distance.is_checked()),
+			preset: ChoiceField::new(window, Text::Preset, preset_choices, ID_PRESET),
+			codec: ChoiceField::new(window, Text::Codec, codec_choices, ID_CODEC),
+			block_size: ChoiceField::new(window, Text::BlockSize, block_choices, ID_BLOCK_SIZE),
+			long_distance: CheckBoxField::new(
+				window,
+				Text::LongDistance,
+				Text::LongDistanceTip,
+				ID_LONG_DISTANCE,
+			),
+			wants_long_distance: Cell::new(choice.long_distance),
 			threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
+			memory: Control::muted_label(window, ""),
 			add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
 			add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
 			sources: RefCell::new(sources),
 			suggestion: RefCell::new(suggestion),
 		};
 		form.enable_fixed_settings(true);
+		form.show_long_distance();
+		form.show_memory();
 		form
 	})
 }
 
-/// The presets, the normal one picked.
+/// What the user picked last, or the first choice before anything was picked.
+fn remembered_choice() -> CompressionChoice {
+	let remembered = CompressionChoice::remembered().unwrap_or_else(|error| {
+		debug_log::write(&format!("cannot read the compression picked last: {error}"));
+		None
+	});
+	remembered.unwrap_or(FIRST_CHOICE)
+}
+
+/// The presets, that of the first choice picked.
 fn preset_choices() -> Choices<Preset> {
 	Choices {
 		values: Preset::ALL.to_vec(),
 		name: Preset::name,
-		picked: Preset::Normal,
+		picked: FIRST_CHOICE.preset,
 	}
 }
 
@@ -120,12 +149,12 @@ fn codec_choices() -> Choices<CodecSetting> {
 	Choices {
 		values: [&zstd[..], &lzma2].concat(),
 		name: preset::setting_name,
-		picked: without_long_distance(CUSTOM.codec),
+		picked: FIRST_CHOICE.codec,
 	}
 }
 
 /// The setting as the list of codecs offers it.
-fn without_long_distance(setting: CodecSetting) -> CodecSetting {
+const fn without_long_distance(setting: CodecSetting) -> CodecSetting {
 	match setting {
 		CodecSetting::Zstd { level, .. } => CodecSetting::Zstd { level, long: false },
 		lzma2 => lzma2,
@@ -137,22 +166,8 @@ fn block_choices() -> Choices<u32> {
 	Choices {
 		values: BLOCK_SIZES.to_vec(),
 		name: |size| format!("{} MB", size / MEBIBYTE),
-		picked: CUSTOM.block_size,
+		picked: FIRST_CHOICE.block_size,
 	}
-}
-
-fn long_distance_box(window: HWND) -> CheckBoxField {
-	let check_box = CheckBoxField::new(
-		window,
-		Text::LongDistance,
-		Text::LongDistanceTip,
-		ID_LONG_DISTANCE,
-	);
-	check_box.set_checked(matches!(
-		CUSTOM.codec,
-		CodecSetting::Zstd { long: true, .. }
-	));
-	check_box
 }
 
 struct AddForm {
@@ -168,6 +183,8 @@ struct AddForm {
 	/// shows it only while Zstandard is picked.
 	wants_long_distance: Cell<bool>,
 	threads: ChoiceField<usize>,
+	/// The memory packing with the settings picked takes.
+	memory: Control,
 	add_files: Control,
 	add_folder: Control,
 	sources: RefCell<Vec<PathBuf>>,
@@ -212,6 +229,31 @@ impl AddForm {
 		matches!(self.codec.value(), CodecSetting::Zstd { .. })
 	}
 
+	fn show_memory(&self) {
+		let threads = self.threads.value();
+		let options = PackOptions {
+			compression: self.compression(),
+			threads,
+		};
+		let text = match options.memory() {
+			Ok(memory) => memory_text(&memory, threads),
+			Err(error) => {
+				debug_log::write(&format!("cannot tell the memory packing takes: {error}"));
+				String::new()
+			}
+		};
+		self.memory.set_text(&text);
+	}
+
+	fn choice(&self) -> CompressionChoice {
+		CompressionChoice {
+			preset: self.preset.value(),
+			codec: self.codec.value(),
+			block_size: self.block_size.value(),
+			long_distance: self.wants_long_distance.get(),
+		}
+	}
+
 	fn compression(&self) -> Compression {
 		match self.preset.value().preference() {
 			Some(preference) => Compression::Auto(AutoCompression {
@@ -246,6 +288,7 @@ impl Form for AddForm {
 		self.block_size.set_fonts(fonts);
 		self.long_distance.set_fonts(fonts);
 		self.threads.set_fonts(fonts);
+		self.memory.set_font(fonts.text);
 		self.add_files.set_font(fonts.text);
 		self.add_folder.set_font(fonts.text);
 	}
@@ -260,7 +303,8 @@ impl Form for AddForm {
 	}
 
 	/// From the top: the archive; a row of how to compress it; a row of how to
-	/// run, with the buttons that add to the list of what to pack at its right.
+	/// run, with the memory that takes above, and the buttons that add to the list
+	/// of what to pack at its right.
 	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32 {
 		let [field, section_gap] = [FIELD_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
 		self.archive.place(frame, frame.top);
@@ -272,10 +316,16 @@ impl Form for AddForm {
 			.place(frame, x, frame.below_label(compression_top));
 		let running_top = compression_top + field + section_gap;
 		let x = self.threads.place(frame, frame.left, running_top);
+		self.memory
+			.place(frame.label(x, running_top, frame.right - x));
 		let buttons_top = frame.below_label(running_top);
 		priority.place(frame, x, buttons_top);
 		frame.buttons_at_right(buttons_top, &[self.add_files, self.add_folder]);
 		running_top + field
+	}
+
+	fn action(&self) -> Text {
+		Text::Pack
 	}
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
@@ -291,12 +341,18 @@ impl Form for AddForm {
 			(ID_LONG_DISTANCE, BN_CLICKED) => {
 				self.wants_long_distance
 					.set(self.long_distance.is_checked());
+				self.show_memory();
 			}
-			(ID_PRESET, CBN_SELCHANGE) => self.enable_fixed_settings(true),
+			(ID_PRESET, CBN_SELCHANGE) => {
+				self.enable_fixed_settings(true);
+				self.show_memory();
+			}
 			(ID_CODEC, CBN_SELCHANGE) => {
 				self.enable_fixed_settings(true);
 				self.show_long_distance();
+				self.show_memory();
 			}
+			(ID_BLOCK_SIZE | ID_THREADS, CBN_SELCHANGE) => self.show_memory(),
 			_ => {}
 		}
 		Ok(())
@@ -304,6 +360,12 @@ impl Form for AddForm {
 
 	fn plan(&self) -> Vec<Row> {
 		path_rows(&self.sources.borrow())
+	}
+
+	fn remember_choices(&self) {
+		if let Err(error) = self.choice().remember() {
+			debug_log::write(&format!("cannot keep the compression picked: {error}"));
+		}
 	}
 
 	fn tasks(&self) -> Result<Tasks, Box<dyn Error>> {
@@ -326,15 +388,34 @@ impl Form for AddForm {
 	}
 }
 
+/// The memory packing takes, and what it leaves out of the `threads` picked and
+/// of the settings so as to fit in the memory.
+fn memory_text(memory: &PackMemory, threads: usize) -> String {
+	let format = NumberFormat::user();
+	let mut parts = vec![Text::MemoryValue.format(&[&format.bytes(memory.bytes)])];
+	if memory.threads < threads {
+		let [fitting, picked] = [memory.threads, threads].map(|count| format.count(count as u64));
+		parts.push(Text::ThreadsFitValue.format(&[&fitting, &picked]));
+	}
+	if !memory.left_out.is_empty() {
+		let names: Vec<String> = memory
+			.left_out
+			.iter()
+			.map(|&setting| preset::setting_name(setting))
+			.collect();
+		parts.push(Text::LeftOutValue.format(&[&names.join(", ")]));
+	}
+	parts.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 
 	#[test]
-	fn the_lists_offer_the_settings_of_the_custom_preset() {
-		let codecs = codec_choices().values;
-		assert!(codecs.contains(&without_long_distance(CUSTOM.codec)));
-		assert!(BLOCK_SIZES.contains(&CUSTOM.block_size));
+	fn the_lists_offer_the_first_choice() {
+		assert!(codec_choices().values.contains(&FIRST_CHOICE.codec));
+		assert!(BLOCK_SIZES.contains(&FIRST_CHOICE.block_size));
 	}
 
 	#[test]

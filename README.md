@@ -11,8 +11,11 @@ single file do not touch the rest of the archive.
 
 - **Fast packing and extracting** on every core. The presets Fast, Normal, Strong and Maximum choose zstd or
   LZMA2 and their setting for each block from its data and from how fast the disk reads it; the Custom preset
-  packs every block with one codec, level and block size the user picks. The window shows how much of the data
-  each setting packed, while packing and after; the figures of an archive show how much each codec packed.
+  packs every block with one codec, level and block size the user picks. The window offers the preset and the
+  settings picked last. While packing and after, the window shows
+  what each setting packed and to what size, the duplicates, the data that does not compress, the trials of
+  neighbouring settings, how fast the disk gave the first blocks and how busy the processors were; the figures of
+  an archive show what each codec packed.
 - **Duplicates stored once**: files with the same contents take the space of one.
 - **Quick access to single files**: small files share blocks, large ones are cut into blocks, so a file is
   extracted without unpacking everything before it.
@@ -28,8 +31,8 @@ single file do not touch the rest of the archive.
 
 ## How the presets choose the codec
 
-The presets do not compress every block with one setting. They choose for each block from seven settings, from
-zstd level 1 to LZMA2 at its strongest:
+The presets do not compress every block with one setting. They choose for each block from six settings, from
+zstd level 3 to LZMA2 at its strongest:
 
 - **A quick probe** compresses slices spread over the block before it is packed, and tells how well it compresses.
   Blocks that compress alike, whichever file they come from, form a class.
@@ -37,7 +40,7 @@ zstd level 1 to LZMA2 at its strongest:
   it, and now and then tries a block with the setting above and the one below to see whether a move pays off.
 - **Time weighed against size**: Fast spends little time for a smaller archive, Maximum much; `--min-speed` keeps
   packing at a speed at least.
-- **The disk's waiting is free**: Paka measures the disk on the first reads. While the threads would wait for a slow
+- **The disk's waiting is free**: Paka measures the disk on the first reads, and shows what it measured. While the threads would wait for a slow
   disk anyway, the codec takes that time for a smaller archive at next to no cost; on a fast disk, or on data the
   system has in its cache, it chooses faster settings.
 - **Data that does not compress**, such as photos, videos or archives, is packed with zstd with long distance

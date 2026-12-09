@@ -13,9 +13,9 @@ use windows::Win32::UI::Controls::{
 	HDM_GETITEMCOUNT, HDM_GETITEMW, HDM_SETITEMW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT,
 	LVCFMT_RIGHT, LVCOLUMNW, LVIS_SELECTED, LVITEMW, LVM_GETHEADER, LVM_INSERTCOLUMNW,
 	LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-	LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL,
-	TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP,
-	TTS_NOPREFIX, TTTOOLINFOW, WC_COMBOBOXW, WC_LISTVIEWW,
+	LVS_EX_LABELTIP, LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS,
+	LVS_SINGLESEL, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH,
+	TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WC_COMBOBOXW, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -23,11 +23,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 	BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
 	CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
 	CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE,
-	GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-	GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE,
-	SW_SHOW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE,
-	WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP,
-	WS_TABSTOP, WS_VISIBLE,
+	GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU,
+	MoveWindow, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW,
+	SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD,
+	WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -41,12 +40,10 @@ pub const MUTED_LABEL_ID: u16 = 1;
 const SELECTION_FIELD: usize = usize::MAX;
 /// The item a list view means by -1: every row.
 const ALL_ROWS: usize = usize::MAX;
-/// A progress bar counts in thousandths of the work.
-pub const PROGRESS_RANGE: isize = 1000;
 /// The side of the box of a check box, at the design resolution.
 pub const CHECK_BOX_SIZE: i32 = 16;
 /// Between the box of a check box and its label, at the design resolution.
-pub const CHECK_BOX_GAP: i32 = 8;
+pub const CHECK_BOX_GAP: i32 = 4;
 /// The side of the mark after the label of a control that has a tip, at the
 /// design resolution.
 pub const TIP_MARK_SIZE: i32 = 14;
@@ -54,6 +51,8 @@ pub const TIP_MARK_SIZE: i32 = 14;
 pub const TIP_MARK_GAP: i32 = 5;
 /// Width at which a tip wraps, at the design resolution.
 const TIP_WIDTH: i32 = 320;
+/// The height of the small font, in percent of that of the text.
+const SMALL_TEXT_PERCENT: i32 = 90;
 
 /// A rectangle in pixels, relative to the parent window.
 #[derive(Clone, Copy, Default)]
@@ -111,6 +110,8 @@ pub struct Fonts {
 	pub text: HFONT,
 	/// For headings.
 	pub strong: HFONT,
+	/// For the notes of pictures, such as their legends.
+	pub small: HFONT,
 }
 
 impl Fonts {
@@ -136,11 +137,16 @@ impl Fonts {
 			lfWeight: FW_SEMIBOLD.0 as i32,
 			..text
 		};
+		let small = LOGFONTW {
+			lfHeight: text.lfHeight * SMALL_TEXT_PERCENT / 100,
+			..text
+		};
 		// SAFETY: the descriptions are live variables.
 		unsafe {
 			Fonts {
 				text: CreateFontIndirectW(&text),
 				strong: CreateFontIndirectW(&strong),
+				small: CreateFontIndirectW(&small),
 			}
 		}
 	}
@@ -153,12 +159,13 @@ impl Drop for Fonts {
 		unsafe {
 			let _deleted = DeleteObject(self.text.into());
 			let _deleted = DeleteObject(self.strong.into());
+			let _deleted = DeleteObject(self.small.into());
 		}
 	}
 }
 
 /// A child window of a top-level window.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Control(HWND);
 
 impl From<HWND> for Control {
@@ -322,8 +329,8 @@ impl Control {
 		search
 	}
 
-	/// A thin bar the theme draws, filled as far as [`Control::set_progress`] says.
-	pub fn progress_bar(parent: HWND) -> Self {
+	/// A picture the window draws when `WM_DRAWITEM` asks it to.
+	pub fn owner_drawn(parent: HWND) -> Self {
 		let recipe = Recipe {
 			style: SS_OWNERDRAW.0,
 			..Recipe::new(w!("STATIC"), "")
@@ -380,7 +387,8 @@ impl Control {
 			..Recipe::new(WC_LISTVIEWW, "")
 		};
 		let list = Self::create(parent, &recipe);
-		let row_style = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
+		// The label tip shows the whole of a text cut short.
+		let row_style = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP) as isize;
 		list.send(LVM_SETEXTENDEDLISTVIEWSTYLE, 0, row_style);
 		let scale = Scale::of(parent);
 		for (position, column) in columns.iter().enumerate() {
@@ -465,14 +473,14 @@ impl Control {
 
 	/// Width of the text of the control in its font, in pixels.
 	pub fn text_width(self) -> i32 {
-		self.width_of(&self.wide_text())
+		self.wide_width_of(&self.wide_text())
 	}
 
 	/// Width of the widest choice of a drop-down list in its font, in pixels.
 	pub fn widest_choice_width(self) -> i32 {
 		let count = self.send(CB_GETCOUNT, 0, 0).max(0) as usize;
 		(0..count)
-			.map(|position| self.width_of(&self.choice_text(position)))
+			.map(|position| self.wide_width_of(&self.choice_text(position)))
 			.max()
 			.unwrap_or(0)
 	}
@@ -487,7 +495,11 @@ impl Control {
 	}
 
 	/// Width of `text` in the font of the control, in pixels.
-	fn width_of(self, text: &[u16]) -> i32 {
+	pub fn width_of(self, text: &str) -> i32 {
+		self.wide_width_of(&text.encode_utf16().collect::<Vec<u16>>())
+	}
+
+	fn wide_width_of(self, text: &[u16]) -> i32 {
 		let mut size = SIZE::default();
 		// SAFETY: the device context is the control's own, released before the
 		// function returns; the font is the control's and outlives the call.
@@ -532,24 +544,29 @@ impl Control {
 		let _was_visible = unsafe { ShowWindow(self.0, command) };
 	}
 
-	/// Fills a progress bar up to `fraction`, from 0 to 1.
-	pub fn set_progress(self, fraction: f64) {
-		let done = progress_done(fraction);
-		// SAFETY: the control is a live window of this thread; the theme reads the
-		// value when it draws the bar.
-		unsafe {
-			SetWindowLongPtrW(self.0, GWLP_USERDATA, done);
-			let _invalidated = InvalidateRect(Some(self.0), None, false);
-		}
+	/// Has the control drawn again; the background is left for it to paint.
+	pub fn redraw(self) {
+		// SAFETY: the control is a live window of this thread.
+		let _invalidated = unsafe { InvalidateRect(Some(self.0), None, false) };
 	}
 
 	/// Width of the inside of the control, without its border and scroll bar.
 	pub fn client_width(self) -> i32 {
+		self.client_area().right
+	}
+
+	/// What the border and a horizontal scroll bar add to the height of the inside
+	/// of the control.
+	pub fn frame_height(self) -> i32 {
+		self.window_height() - self.client_area().bottom
+	}
+
+	fn client_area(self) -> RECT {
 		let mut client = RECT::default();
 		// SAFETY: the structure outlives the call.
 		let measured = unsafe { GetClientRect(self.0, &mut client) };
 		measured.expect("a live control can be measured");
-		client.right
+		client
 	}
 
 	/// Places a drop-down list; its box takes the height of the rectangle.
@@ -579,9 +596,4 @@ impl Control {
 		let moved = unsafe { MoveWindow(self.0, x, y, width.max(0), height.max(0), true) };
 		moved.expect("a live control can be moved");
 	}
-}
-
-/// How much of [`PROGRESS_RANGE`] a bar filled up to `fraction`, from 0 to 1, shows.
-pub fn progress_done(fraction: f64) -> isize {
-	(fraction.clamp(0.0, 1.0) * PROGRESS_RANGE as f64) as isize
 }

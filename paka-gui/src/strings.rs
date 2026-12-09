@@ -33,7 +33,6 @@ pub enum Text {
 	ExtractTitle = 26,
 	ArchiveLabel = 27,
 	DestinationLabel = 28,
-	Ok = 29,
 	DefaultArchiveName = 30,
 	BadCommandLine = 31,
 	StageLabel = 32,
@@ -49,22 +48,22 @@ pub enum Text {
 	StagePacking = 42,
 	StageIndexing = 43,
 	StageExtracting = 44,
-	/// `%1` is the stage, `%2` the number of threads.
-	StageValue = 45,
-	/// `%1` is the percent done, `%2` the bytes done, `%3` all the bytes.
-	ProgressValue = 46,
-	/// `%1` is the files done, `%2` all the files, `%3` the skipped ones.
-	FilesValue = 47,
-	/// `%1` is the current speed, `%2` the average one.
-	SpeedValue = 48,
-	/// `%1` is the time elapsed, `%2` the time left.
-	TimeValue = 49,
+	/// `%1` is the number of threads.
+	ThreadsValue = 45,
+	/// `%1` is the part done, `%2` the whole.
+	PartOfWhole = 46,
+	/// `%1` is the files skipped.
+	SkippedValue = 47,
+	/// `%1` is the average speed.
+	AverageValue = 48,
+	/// `%1` is the time left.
+	TimeLeftValue = 49,
 	/// `%1` is the compressed size, `%2` its percent of the data.
 	CompressedValue = 50,
-	/// `%1`, `%2` and `%3` are the percents of reading, compressing and writing.
-	PackingTimeShares = 51,
-	/// `%1`, `%2` and `%3` are the percents of reading, decompressing and writing.
-	ExtractionTimeShares = 52,
+	/// `%1` is the percent of the time spent reading.
+	ReadingShare = 51,
+	/// `%1` is the percent of the time spent compressing.
+	CompressingShare = 52,
 	ResultLabel = 53,
 	Done = 54,
 	/// `%1` is the files and folders skipped.
@@ -93,7 +92,6 @@ pub enum Text {
 	PathTooLongToDrag = 75,
 	DuplicateMark = 76,
 	DuplicatesLabel = 77,
-	DuplicatesValue = 78,
 	BlockSize = 79,
 	LongDistance = 81,
 	LongDistanceTip = 82,
@@ -113,6 +111,88 @@ pub enum Text {
 	Lzma2Strong = 94,
 	Lzma2Maximum = 95,
 	CodecsLabel = 96,
+	DiskLabel = 97,
+	/// `%1` is how fast the disks gave the blocks of every thread reading at once.
+	AllThreadsValue = 98,
+	ProcessorsLabel = 99,
+	/// `%1` is how many processors were busy on average, of the `%2` there are.
+	ProcessorsValue = 100,
+	IncompressibleLabel = 101,
+	TrialsLabel = 102,
+	/// `%1` is the trials that packed smaller.
+	BetterValue = 103,
+	/// `%1` is the percent of the time spent decompressing.
+	DecompressingShare = 104,
+	/// `%1` is the percent of the time spent writing.
+	WritingShare = 105,
+	/// `%1` is the times the setting moved to a stronger or weaker one.
+	MethodChangesValue = 106,
+	/// `%1` is how fast the disks gave a block read alone.
+	OneThreadValue = 107,
+	/// `%1` is the percent of the threads' time spent waiting for the disks, which
+	/// the codec may take at next to no cost.
+	WaitingValue = 108,
+	/// The stage of an operation asked to stop, until it stops.
+	StageCancelling = 109,
+	/// Why a file was skipped: it changed after it was listed.
+	ChangedReason = 110,
+	/// Why a file was skipped: it ended before the data expected of it.
+	ShorterReason = 111,
+	/// Why an entry was skipped: its name cannot be stored in an archive.
+	UnstorableNameReason = 112,
+	/// Why an entry was skipped: it is a link or another reparse point.
+	ReparsePointReason = 113,
+	/// Why a file was skipped: it could not be read when the archive was made.
+	UnstoredReason = 114,
+	/// `%1` is the file or folder.
+	CannotRead = 115,
+	CannotReadArchive = 116,
+	CannotExtractBlock = 117,
+	CannotStartDecompressor = 118,
+	CannotStartCompressor = 119,
+	CompressionFailed = 120,
+	CannotCompressIndex = 121,
+	/// `%1` is the file or folder.
+	CannotCreate = 122,
+	/// `%1` is the archive.
+	CannotOpen = 123,
+	/// `%1` is the archive.
+	CannotWrite = 124,
+	/// `%1` is the archive.
+	CannotKeep = 125,
+	/// `%1` is the archive that keeps what an adding that failed wrote to it.
+	CannotRestore = 126,
+	CannotSetPriority = 127,
+	CannotLearnMemory = 128,
+	/// Why an I/O operation failed: the memory ran out.
+	OutOfMemory = 129,
+	CorruptArchive = 130,
+	NewerVersionNeeded = 131,
+	/// `%1` is the path.
+	NotInArchive = 132,
+	/// `%1` is the path of the file.
+	NoData = 133,
+	PathsTooLong = 134,
+	IndexTooLarge = 135,
+	/// `%1` is the added path.
+	TakesPlaceInArchive = 136,
+	/// `%1` is the path.
+	SamePath = 137,
+	TooManyFiles = 138,
+	/// `%1` is the file or folder.
+	NotUnicode = 139,
+	/// `%1` is the file or folder.
+	UnstorableName = 140,
+	/// `%1` is the memory a task takes at most.
+	MemoryValue = 141,
+	/// `%1` is the threads that fit in the memory, `%2` the threads picked.
+	ThreadsFitValue = 142,
+	/// `%1` is the settings that do not fit in the memory.
+	LeftOutValue = 143,
+	/// The button that starts packing.
+	Pack = 144,
+	/// The button that starts extracting.
+	Extract = 145,
 }
 
 impl Text {

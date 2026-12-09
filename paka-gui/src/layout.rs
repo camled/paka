@@ -6,16 +6,17 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use crate::controls::{Control, Rectangle, Scale};
 
 // Sizes at the design resolution.
-pub const MARGIN: i32 = 12;
+pub const MARGIN: i32 = 10;
 /// Between controls that belong together.
 pub const GAP: i32 = 6;
 /// Between groups of controls.
-pub const SECTION_GAP: i32 = 14;
+pub const SECTION_GAP: i32 = 10;
 pub const ROW_HEIGHT: i32 = 24;
 pub const LABEL_HEIGHT: i32 = 16;
 /// Between a label and the control below it.
 const LABEL_GAP: i32 = 3;
-pub const BUTTON_WIDTH: i32 = 88;
+/// Room on either side of the text of a button.
+const BUTTON_PADDING: i32 = 12;
 /// Height of a label with the control below it.
 pub const FIELD_HEIGHT: i32 = LABEL_HEIGHT + LABEL_GAP + ROW_HEIGHT;
 
@@ -86,15 +87,19 @@ impl Frame {
 		y + self.pixels(LABEL_HEIGHT + LABEL_GAP)
 	}
 
-	/// Buttons in a row ending at the right edge, in the given order; returns
-	/// where the leftmost begins.
-	pub fn buttons_at_right(&self, y: i32, buttons: &[Control]) -> i32 {
-		let [gap, width] = [GAP, BUTTON_WIDTH].map(|size| self.pixels(size));
-		let mut x = self.right + gap;
-		for button in buttons.iter().rev() {
-			x -= width + gap;
-			button.place(self.cell(x, y, width));
+	/// The width of `button` that fits its text.
+	pub fn button_width(&self, button: Control) -> i32 {
+		button.text_width() + 2 * self.pixels(BUTTON_PADDING)
+	}
+
+	/// Buttons in a row ending at the right edge, in the given order.
+	pub fn buttons_at_right(&self, y: i32, buttons: &[Control]) {
+		let gap = self.pixels(GAP);
+		let mut right = self.right;
+		for &button in buttons.iter().rev() {
+			let width = self.button_width(button);
+			button.place(self.cell(right - width, y, width));
+			right -= width + gap;
 		}
-		x
 	}
 }

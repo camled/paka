@@ -27,6 +27,19 @@ pub struct Choices<T> {
 	pub picked: T,
 }
 
+impl<T: PartialEq> Choices<T> {
+	/// Picks `value` if it is one of the values; keeps the value picked otherwise.
+	pub fn picking(self, value: T) -> Self {
+		match self.values.contains(&value) {
+			true => Choices {
+				picked: value,
+				..self
+			},
+			false => self,
+		}
+	}
+}
+
 impl Choices<usize> {
 	/// Numbers of threads from one to [`default_threads`], which is picked.
 	pub fn threads() -> Self {

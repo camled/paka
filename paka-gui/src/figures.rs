@@ -58,7 +58,7 @@ impl NumberFormat {
 		}
 		match unit {
 			0 => format!("{} B", self.count(size)),
-			_ => format!("{} {}", self.decimal_number(value), UNITS[unit]),
+			_ => format!("{} {}", self.tenths(value), UNITS[unit]),
 		}
 	}
 
@@ -71,11 +71,17 @@ impl NumberFormat {
 	pub fn percent(&self, part: u64, whole: u64) -> String {
 		match whole {
 			0 => UNKNOWN.to_owned(),
-			_ => format!("{:.0}%", part as f64 * 100.0 / whole as f64),
+			_ => self.share(part as f64 / whole as f64),
 		}
 	}
 
-	fn decimal_number(&self, value: f64) -> String {
+	/// A share, from 0 to 1, in whole percents, such as `98%`.
+	pub fn share(&self, share: f64) -> String {
+		format!("{:.0}%", share * 100.0)
+	}
+
+	/// A number with tenths, such as `12,4`.
+	pub fn tenths(&self, value: f64) -> String {
 		format!("{value:.1}").replace('.', &self.decimal)
 	}
 }

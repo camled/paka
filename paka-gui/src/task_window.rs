@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use paka::{Priority, Task};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
 	BM_SETSTYLE, BN_CLICKED, BS_DEFPUSHBUTTON, DestroyWindow, IDCANCEL, IDOK, PostMessageW,
 	WM_CLOSE, WM_COMMAND, WM_SIZE, WM_TIMER,
@@ -19,16 +20,19 @@ use crate::controls::{Control, Fonts, Scale};
 use crate::dialogs::{self, Handled};
 use crate::fields::CheckBoxField;
 use crate::job::{WM_JOB_DONE, take_result};
-use crate::layout::{Frame, GAP, ROW_HEIGHT, SECTION_GAP};
+use crate::layout::{Frame, ROW_HEIGHT, SECTION_GAP};
+use crate::messages;
 use crate::operation_report::Ending;
 use crate::priority_request::LowPriorityRequest;
 use crate::progress_view::ProgressView;
 use crate::strings::Text;
 use crate::table::Row;
+use crate::theme::Theme;
 use crate::top_window::{self, Blueprint, Handler};
 
-/// Height of the progress bar at the design resolution.
-const BAR_HEIGHT: i32 = 8;
+/// The width a window of tasks opens at and cannot be made narrower than, at the
+/// design resolution: the row of how to compress packing takes fits in it.
+pub const WIDTH: i32 = 507;
 /// `BM_SETSTYLE` redraws the button when told so.
 const REDRAW: isize = 1;
 /// The identifier of the low priority check box; the forms use identifiers from 100.
@@ -37,7 +41,7 @@ const ID_PRIORITY: u16 = 90;
 /// The tasks a form describes, created as they are run.
 pub type Tasks = Box<dyn Iterator<Item = Result<Arc<dyn Task>, paka::Error>>>;
 
-/// The controls above the progress bar, which say what to do.
+/// The controls above the progress, which say what to do.
 pub trait Form {
 	fn set_fonts(&self, fonts: &Fonts);
 	fn set_enabled(&self, is_enabled: bool);
@@ -45,12 +49,17 @@ pub trait Form {
 	/// window's own check box, beside the number of threads; returns where they
 	/// end.
 	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32;
+	/// What the button that starts the work says it does.
+	fn action(&self) -> Text;
 	/// Handles a command from one of the form's own controls.
 	fn run_command(&self, id: u16, notification: u32) -> Handled;
 	/// What the window will work on, shown until it starts.
 	fn plan(&self) -> Vec<Row>;
 	/// What the form describes; an error tells the user what to correct.
 	fn tasks(&self) -> Result<Tasks, Box<dyn Error>>;
+	/// Keeps what the user picked for the next time the window opens; nothing by
+	/// default.
+	fn remember_choices(&self) {}
 }
 
 /// Creates and shows a window with the form `make_form` builds.
@@ -130,18 +139,23 @@ impl<F: Form> Handler for TaskWindow<F> {
 		}
 		true
 	}
+
+	fn draw(&self, item: &DRAWITEMSTRUCT, theme: &Theme) -> bool {
+		self.progress.draw(item, theme)
+	}
 }
 
 impl<F: Form> TaskWindow<F> {
 	fn new(window: HWND, form: F) -> Self {
 		let scale = Scale::of(window);
+		let action = form.action().load();
 		let task_window = TaskWindow {
 			window,
 			scale,
 			form,
 			priority: priority_box(window),
 			low_priority: LowPriorityRequest::default(),
-			ok: Control::default_button(window, &Text::Ok.load(), IDOK.0 as u16),
+			ok: Control::default_button(window, &action, IDOK.0 as u16),
 			cancel: Control::button(window, &Text::Cancel.load(), IDCANCEL.0 as u16),
 			progress: ProgressView::new(window),
 			tasks: RefCell::default(),
@@ -177,6 +191,7 @@ impl<F: Form> TaskWindow<F> {
 
 	fn start_tasks(&self) -> Handled {
 		self.tasks.replace(Some(self.form.tasks()?));
+		self.form.remember_choices();
 		self.request_priority()?;
 		self.start_next_task()
 	}
@@ -205,7 +220,7 @@ impl<F: Form> TaskWindow<F> {
 				self.progress.start(task);
 				Ok(())
 			}
-			Some(Err(error)) => self.end(&Ending::Failed(error.to_string())),
+			Some(Err(error)) => self.end(&Ending::Failed(messages::error(&error))),
 			None => self.end(&self.progress.completion()),
 		}
 	}
@@ -228,6 +243,9 @@ impl<F: Form> TaskWindow<F> {
 		self.priority.set_enabled(false);
 		self.ok.set_visible(false);
 		self.cancel.set_text(&Text::Close.load());
+		// The button takes the width of its new text.
+		self.lay_out();
+		self.cancel.set_enabled(true);
 		self.cancel
 			.send(BM_SETSTYLE, BS_DEFPUSHBUTTON as usize, REDRAW);
 		self.low_priority.set(false)?;
@@ -237,6 +255,7 @@ impl<F: Form> TaskWindow<F> {
 	fn cancel_or_close(&self) {
 		if self.progress.is_running() {
 			self.progress.cancel();
+			self.cancel.set_enabled(false);
 		} else {
 			self.close()
 				.expect("a live window of this thread can be destroyed");
@@ -256,15 +275,11 @@ impl<F: Form> TaskWindow<F> {
 
 	fn lay_out(&self) {
 		let frame = Frame::of(self.window, self.scale);
-		let [gap, section_gap, row, bar] =
-			[GAP, SECTION_GAP, ROW_HEIGHT, BAR_HEIGHT].map(|size| frame.pixels(size));
-		let bar_top = self.form.lay_out(&frame, self.priority) + section_gap;
-		let table_top = bar_top + bar + gap;
+		let [section_gap, row] = [SECTION_GAP, ROW_HEIGHT].map(|size| frame.pixels(size));
+		let progress_top = self.form.lay_out(&frame, self.priority) + section_gap;
 		let buttons_top = frame.bottom - row;
 		frame.buttons_at_right(buttons_top, &[self.ok, self.cancel]);
-		self.progress.place(
-			frame.span(bar_top, bar),
-			frame.span(table_top, buttons_top - section_gap - table_top),
-		);
+		self.progress
+			.place(frame.span(progress_top, buttons_top - section_gap - progress_top));
 	}
 }

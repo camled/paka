@@ -11,7 +11,7 @@ use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
 use crate::controls::{Column, Control, Scale};
 use crate::figures::{NumberFormat, UNKNOWN};
-use crate::operation_report;
+use crate::operation_report::{self, CodecShare};
 use crate::preset;
 use crate::strings::Text;
 use crate::table::Row;
@@ -82,6 +82,19 @@ pub fn stretch_path_column(list: Control, scale: Scale) {
 	let width = (list.client_width() - others).max(scale.pixels(PATH_WIDTH));
 	list.send(LVM_SETCOLUMNWIDTH, PATH_COLUMN, width as isize);
 }
+
+/// Every label of the statistics.
+pub const STATISTICS_LABELS: &[Text] = &[
+	Text::FilesLabel,
+	Text::DirectoriesLabel,
+	Text::SizeColumn,
+	Text::DuplicatesLabel,
+	Text::PackedLabel,
+	Text::CodecsLabel,
+	Text::BlocksLabel,
+	Text::ArchiveFileLabel,
+	Text::UnstoredLabel,
+];
 
 /// An open archive and the files of it that pass the search.
 pub struct Listing {
@@ -220,25 +233,31 @@ impl Listing {
 	pub fn statistics(&self) -> Vec<Row> {
 		let format = NumberFormat::user();
 		let statistics = &self.statistics;
-		let codecs: Vec<(String, u64)> = statistics
+		let codecs: Vec<CodecShare> = statistics
 			.codecs
 			.iter()
-			.map(|used| (preset::codec_name(used.codec).to_owned(), used.bytes))
+			.map(|used| CodecShare {
+				name: preset::codec_name(used.codec).to_owned(),
+				bytes: used.bytes,
+				packed_bytes: used.packed_bytes,
+			})
 			.collect();
+		let duplicates = match statistics.duplicates {
+			0 => format.count(0),
+			count => operation_report::duplicates(count, statistics.duplicate_size),
+		};
 		let mut rows = vec![
 			(Text::FilesLabel.load(), format.count(statistics.files)),
 			(
 				Text::DirectoriesLabel.load(),
 				format.count(statistics.directories),
 			),
-			(Text::SizeColumn.load(), format.bytes(statistics.size)),
+			(Text::DuplicatesLabel.load(), duplicates),
 			(
-				Text::DuplicatesLabel.load(),
-				Text::DuplicatesValue.format(&[
-					&format.count(statistics.duplicates),
-					&format.bytes(statistics.duplicate_size),
-				]),
+				Text::UnstoredLabel.load(),
+				format.count(statistics.unstored),
 			),
+			(Text::SizeColumn.load(), format.bytes(statistics.size)),
 			(
 				Text::PackedLabel.load(),
 				Text::PackedValue.format(&[
@@ -256,10 +275,6 @@ impl Listing {
 			(
 				Text::ArchiveFileLabel.load(),
 				format.bytes(statistics.archive_size),
-			),
-			(
-				Text::UnstoredLabel.load(),
-				format.count(statistics.unstored),
 			),
 		]);
 		rows

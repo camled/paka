@@ -3,7 +3,10 @@
 #![windows_subsystem = "windows"]
 
 mod add_window;
+mod codec_ribbon;
+mod compression_choice;
 mod controls;
+mod debug_log;
 mod dialogs;
 mod drag_out;
 mod extract_window;
@@ -14,11 +17,14 @@ mod job;
 mod launch;
 mod layout;
 mod listing;
+mod messages;
 mod naming;
 mod operation_report;
 mod preset;
 mod priority_request;
 mod progress_view;
+mod registry;
+mod speed_chart;
 mod strings;
 mod table;
 mod task_window;

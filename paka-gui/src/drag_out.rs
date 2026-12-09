@@ -23,7 +23,6 @@ use windows::Win32::System::Com::{
 	STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
-use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::System::Memory::{
 	GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
 };
@@ -36,8 +35,9 @@ use windows::Win32::UI::Shell::{
 	FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, IDataObjectAsyncCapability,
 	IDataObjectAsyncCapability_Impl, SHCreateStdEnumFmtEtc,
 };
-use windows::core::{BOOL, Error, HRESULT, HSTRING, Ref, Result, implement};
+use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
 
+use crate::debug_log;
 use crate::dialogs::Handled;
 use crate::strings::Text;
 
@@ -364,11 +364,7 @@ impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
 /// Writes why a file could not be read to the debugger log: the Explorer learns
 /// only that reading failed.
 fn log_read_failure(file: u32, error: &paka::Error) {
-	let line = HSTRING::from(format!(
-		"Paka: cannot read file {file} of the archive: {error}\n"
-	));
-	// SAFETY: the string is NUL-terminated and outlives the call.
-	unsafe { OutputDebugStringW(&line) };
+	debug_log::write(&format!("cannot read file {file} of the archive: {error}"));
 }
 
 /// The contents of one archived file, read from the archive as they are asked for.

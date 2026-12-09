@@ -55,10 +55,8 @@ const INITIAL_WIDTH: i32 = 960;
 const INITIAL_HEIGHT: i32 = 600;
 const MINIMUM_WIDTH: i32 = 800;
 const MINIMUM_HEIGHT: i32 = 420;
-const COMMAND_WIDTH: i32 = 140;
 const SEARCH_WIDTH: i32 = 200;
 const PANEL_WIDTH: i32 = 260;
-const PANEL_LABEL_WIDTH: i32 = 150;
 
 /// Creates and shows the main window.
 pub fn open() -> windows::core::Result<HWND> {
@@ -73,9 +71,10 @@ pub fn open_with_archive(archive: &Path) -> windows::core::Result<HWND> {
 }
 
 fn open_main(prepare: impl FnOnce(&MainWindow)) -> windows::core::Result<HWND> {
+	let title = top_window::program();
 	let blueprint = Blueprint {
 		class: w!("PakaMainWindow"),
-		title: dialogs::TITLE,
+		title: &title,
 		width: INITIAL_WIDTH,
 		height: INITIAL_HEIGHT,
 		minimum_width: MINIMUM_WIDTH,
@@ -150,7 +149,7 @@ impl MainWindow {
 			search: Control::search_box(window, &Text::Search.load(), ID_SEARCH),
 			files: Control::virtual_list(window, ID_FILES, &columns()),
 			panel_heading: Control::label(window, &Text::ArchivePanel.load()),
-			statistics: Table::new(window, PANEL_LABEL_WIDTH),
+			statistics: Table::new(window, listing::STATISTICS_LABELS),
 			status: Control::muted_label(window, &Text::Hint.load()),
 			listing: RefCell::default(),
 			fonts: Fonts::new(scale),
@@ -407,16 +406,18 @@ impl MainWindow {
 
 	/// Places the commands at the top left and the search box at the top right.
 	fn lay_out_command_bar(&self, frame: &Frame) {
-		let [gap, command] = [GAP, COMMAND_WIDTH].map(|size| frame.pixels(size));
+		let gap = frame.pixels(GAP);
 		let commands = [
 			self.open,
 			self.new_archive,
 			self.extract_selected,
 			self.extract_all,
 		];
-		for (command_number, button) in (0..).zip(commands) {
-			let x = frame.left + command_number * (command + gap);
-			button.place(frame.cell(x, frame.top, command));
+		let mut x = frame.left;
+		for button in commands {
+			let width = frame.button_width(button);
+			button.place(frame.cell(x, frame.top, width));
+			x += width + gap;
 		}
 		let search_width = frame.pixels(SEARCH_WIDTH);
 		let search = frame.cell(frame.right - search_width, frame.top, search_width);

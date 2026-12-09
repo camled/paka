@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use paka::report::{Sampler, Snapshot};
-use paka::{Error, Outcome, SettingUse, Task};
+use paka::{Error, Outcome, Progress, Task, process_cpu_time};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -21,6 +21,8 @@ pub struct Job {
 	task: Arc<dyn Task>,
 	sampler: Sampler,
 	started: Instant,
+	/// The processor time the process took before the task started.
+	cpu_started: Duration,
 }
 
 impl Job {
@@ -30,11 +32,14 @@ impl Job {
 		// A window handle is an address that only the system interprets, so it may
 		// cross to the worker thread as a number.
 		let window = window.0 as usize;
+		let cpu_started = process_cpu_time();
+		let started = Instant::now();
 		thread::spawn(move || post_result(window, worker_task.run()));
 		Job {
 			task,
 			sampler: Sampler::new(),
-			started: Instant::now(),
+			started,
+			cpu_started,
 		}
 	}
 
@@ -43,14 +48,19 @@ impl Job {
 		self.sampler.sample(self.task.progress().counters())
 	}
 
-	/// The settings the blocks packed so far were compressed with.
-	pub fn settings(&self) -> Vec<SettingUse> {
-		self.task.progress().settings()
+	/// The progress of the task.
+	pub fn progress(&self) -> &Progress {
+		self.task.progress()
 	}
 
 	/// Time since the task started.
 	pub fn elapsed(&self) -> Duration {
 		self.started.elapsed()
+	}
+
+	/// The processor time the process took since the task started.
+	pub fn cpu_time(&self) -> Duration {
+		process_cpu_time() - self.cpu_started
 	}
 
 	/// Path of the file the task is working on.

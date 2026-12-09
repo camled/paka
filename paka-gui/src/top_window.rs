@@ -5,21 +5,25 @@
 
 use std::cell::{Cell, RefCell};
 
+use paka::report;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
 	RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
 	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
 	GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO, PostQuitMessage,
 	RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-	ShowWindow, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN,
-	WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+	ShowWindow, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
+	WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
 use crate::controls::Scale;
+use crate::dialogs;
+use crate::strings::Text;
 use crate::theme::{self, Palette, Theme};
 
 /// The icon in res/paka-gui.rc.
@@ -31,10 +35,35 @@ thread_local! {
 	static OPEN_WINDOWS: Cell<usize> = const { Cell::new(0) };
 }
 
+/// The program, its version and when it was built: every window shows it, so
+/// that builds of the same version tell apart.
+pub fn program() -> String {
+	let built: u64 = env!("PAKA_BUILT")
+		.parse()
+		.expect("the build script gives the time of the build as a FILETIME");
+	format!(
+		"{} {} ({})",
+		dialogs::TITLE,
+		env!("CARGO_PKG_VERSION"),
+		report::timestamp(built)
+	)
+}
+
+/// The title of a window of a task, such as packing: the task, then the program.
+pub fn task_title(task: Text) -> String {
+	format!("{} — {}", task.load(), program())
+}
+
 /// The state of a window, which gets the messages of the window.
 pub trait Handler {
 	/// Handles a message; false leaves it to the default procedure.
 	fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool;
+
+	/// Draws a control of the window that the window draws itself, in the colours
+	/// of `theme`; false when the window has no such control.
+	fn draw(&self, _item: &DRAWITEMSTRUCT, _theme: &Theme) -> bool {
+		false
+	}
 }
 
 /// The identifier of the control and the notification code that the parameter
@@ -141,6 +170,12 @@ impl<H: Handler> Window<H> {
 			let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
 			limits.ptMinTrackSize = self.minimum;
 			return Some(LRESULT(0));
+		}
+		if message == WM_DRAWITEM {
+			// SAFETY: the parameter of WM_DRAWITEM points to this structure.
+			let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+			let is_drawn = self.handler.draw(item, &self.theme.borrow());
+			return is_drawn.then_some(LRESULT(1));
 		}
 		let painted = self.theme.borrow().answer(window, message, wparam, lparam);
 		painted.or_else(|| {

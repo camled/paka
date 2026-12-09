@@ -16,6 +16,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use crate::messages;
 use crate::strings::Text;
 
 /// The title of the windows and message boxes.
@@ -27,7 +28,11 @@ pub type Handled = std::result::Result<(), Box<dyn Error>>;
 /// Tells the user why an action failed.
 pub fn show_failure(owner: HWND, handled: Handled) {
 	if let Err(error) = handled {
-		let text = HSTRING::from(error.to_string());
+		let message = match error.downcast_ref::<paka::Error>() {
+			Some(error) => messages::error(error),
+			None => error.to_string(),
+		};
+		let text = HSTRING::from(message);
 		// SAFETY: the strings are NUL-terminated and outlive the call.
 		unsafe { MessageBoxW(Some(owner), &text, &HSTRING::from(TITLE), MB_ICONERROR) };
 	}
