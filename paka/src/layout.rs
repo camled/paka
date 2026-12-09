@@ -156,16 +156,16 @@ impl Plan {
 		blocks
 	}
 
-	/// The index of the archive once every file is placed: every copy is stored
-	/// with its original.
-	pub fn into_index(self) -> Index {
+	/// The index of the archive, every copy stored with its original; none when
+	/// comparing ended, as on cancelling, before every file was placed.
+	pub fn into_index(self) -> Option<Index> {
 		let mut index = self.index;
 		for (file, original) in self.originals.iter().enumerate() {
-			let original = original.expect("every file is placed before the index is made");
-			index.file_block[file] = index.file_block[original as usize];
-			index.file_offset[file] = index.file_offset[original as usize];
+			let original = (*original)? as usize;
+			index.file_block[file] = index.file_block[original];
+			index.file_offset[file] = index.file_offset[original];
 		}
-		index
+		Some(index)
 	}
 
 	fn place(&mut self, file: u32) {

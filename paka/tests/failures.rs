@@ -318,6 +318,26 @@ fn cancelled_packing_leaves_no_archive() {
 }
 
 #[test]
+fn cancelled_packing_of_possible_copies_reports_the_cancellation() {
+	let fixture = Fixture::new();
+	fixture.write("source\\first.bin", &data(100 * KIBIBYTE, 1));
+	fixture.write("source\\second.bin", &data(100 * KIBIBYTE, 2));
+	let scan = paka::scan(
+		&[fixture.path("source")],
+		default_threads(),
+		&Progress::new(),
+	)
+	.unwrap();
+	let progress = Progress::new();
+	progress.cancel();
+
+	let packed = scan.pack(&fixture.archive(), &PackOptions::default(), &progress);
+
+	assert!(matches!(packed, Err(Error::Cancelled)));
+	assert!(!fixture.archive().exists());
+}
+
+#[test]
 fn a_cancelled_scan_reports_the_cancellation() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", b"x");

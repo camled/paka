@@ -718,7 +718,8 @@ impl<'a> Packer<'a> {
 			let packed = packing
 				.join()
 				.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-			packed.map(|()| index)
+			packed?;
+			index.ok_or(Error::Cancelled)
 		})
 	}
 
@@ -818,8 +819,9 @@ impl<'a> Packer<'a> {
 	}
 
 	/// Plans the blocks as comparing settles which files are copies of others and
-	/// hands them to the packing threads; tells the index once comparing ends.
-	fn plan(&self, mut plan: Plan, settled: Receiver<Vec<Verdict>>) -> Index {
+	/// hands them to the packing threads; tells the index once comparing ends,
+	/// none when it ended before every file was placed.
+	fn plan(&self, mut plan: Plan, settled: Receiver<Vec<Verdict>>) -> Option<Index> {
 		for verdicts in settled {
 			let (files, bytes) = plan.take_in(&verdicts);
 			if files > 0 {
