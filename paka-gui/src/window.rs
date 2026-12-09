@@ -14,8 +14,9 @@ use paka::Selection;
 use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::{
-	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW,
-	LVNI_SELECTED, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
+	LVIF_TEXT, LVM_GETNEXTITEM, LVM_GETSELECTEDCOUNT, LVM_SETITEMCOUNT, LVN_BEGINDRAG,
+	LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_ODSTATECHANGED, LVNI_SELECTED,
+	NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -160,6 +161,7 @@ impl MainWindow {
 			fonts: Fonts::new(scale),
 		};
 		main_window.set_fonts(&main_window.fonts);
+		main_window.follow_selection();
 		main_window
 	}
 
@@ -286,10 +288,18 @@ impl MainWindow {
 		});
 		if let Some((rows, status)) = shown {
 			self.files.send(LVM_SETITEMCOUNT, rows, 0);
+			// Rows that went took their selection with them.
+			self.follow_selection();
 			// The scroll bar comes or goes with the rows, which changes the room.
 			listing::stretch_path_column(self.files, self.scale);
 			self.status.set_text(&status);
 		}
+	}
+
+	/// Lets the user extract the selected files only while any are selected.
+	fn follow_selection(&self) {
+		let selected = self.files.send(LVM_GETSELECTEDCOUNT, 0, 0);
+		self.extract_selected.set_enabled(selected > 0);
 	}
 
 	fn extract_selected(&self) -> Handled {
@@ -352,6 +362,8 @@ impl MainWindow {
 				self.fill_cell(unsafe { &mut *(lparam.0 as *mut NMLVDISPINFOW) });
 			}
 			(true, LVN_BEGINDRAG) => dialogs::show_failure(self.window, self.drag_selected()),
+			// A list of its own data tells of one row changing, or of a range.
+			(true, LVN_ITEMCHANGED | LVN_ODSTATECHANGED) => self.follow_selection(),
 			(true, LVN_COLUMNCLICK) => {
 				// SAFETY: the header begins a list view notification.
 				let click = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
