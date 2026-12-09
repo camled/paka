@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 
 use paka::report;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
 	RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
 };
@@ -14,12 +14,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{
 	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
-	GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO, PostQuitMessage,
-	RegisterClassExW, SetWindowLongPtrW, WM_DESTROY, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY,
-	WM_NOTIFY, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
-	WS_OVERLAPPEDWINDOW,
+	GetPropW, GetWindowLongPtrW, HACCEL, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW,
+	MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW, RemovePropW, SetPropW, SetWindowLongPtrW,
+	TranslateAcceleratorW, WM_DESTROY, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY,
+	WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
-use windows::core::{HSTRING, PCWSTR, Result};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::controls::Scale;
 use crate::dialogs;
@@ -29,6 +29,10 @@ use crate::theme::{self, Palette, Theme};
 
 /// The icon in res/paka-gui.rc.
 const APPLICATION_ICON: PCWSTR = PCWSTR(1 as _);
+/// The property of a window that holds the table of its shortcuts.
+const SHORTCUTS_PROPERTY: PCWSTR = w!("PakaShortcuts");
+/// The notification code of a `WM_COMMAND` message that a shortcut sends.
+pub const SHORTCUT: u32 = 1;
 
 thread_local! {
 	/// Top-level windows that are open; all of them belong to the thread of the
@@ -77,6 +81,28 @@ pub trait Handler {
 /// of a `WM_COMMAND` message carries.
 pub fn command(wparam: WPARAM) -> (u16, u32) {
 	(wparam.0 as u16, u32::from((wparam.0 >> 16) as u16))
+}
+
+/// Lets the shortcuts of the table `resource` in res/paka-gui.rc send their
+/// commands to the window while it or a control of it has the keyboard.
+pub fn add_shortcuts(window: HWND, resource: PCWSTR) -> Result<()> {
+	// SAFETY: the table is a resource of the program, freed with it; the window is
+	// live and owned by this thread, and loses the property when it is destroyed.
+	unsafe {
+		let instance = GetModuleHandleW(None)?;
+		let table = LoadAcceleratorsW(Some(instance.into()), resource)?;
+		SetPropW(window, SHORTCUTS_PROPERTY, Some(HANDLE(table.0)))
+	}
+}
+
+/// Sends `window` the command of the shortcut that the message presses, if the
+/// window has shortcuts and the message presses one; whether it did.
+pub fn send_shortcut(window: HWND, message: &MSG) -> bool {
+	// SAFETY: the property, when the window has it, is a table `add_shortcuts` loaded.
+	unsafe {
+		let table = GetPropW(window, SHORTCUTS_PROPERTY);
+		!table.is_invalid() && TranslateAcceleratorW(window, HACCEL(table.0), message) != 0
+	}
 }
 
 /// What a new window is.
@@ -177,6 +203,8 @@ impl<H: Handler> Window<H> {
 		}
 		if message == WM_DESTROY {
 			placement::remember(window, &self.class_name);
+			// SAFETY: the window is live; it may have no such property.
+			let _removed = unsafe { RemovePropW(window, SHORTCUTS_PROPERTY) };
 		}
 		if message == WM_GETMINMAXINFO {
 			// SAFETY: the parameter of WM_GETMINMAXINFO points to this structure.

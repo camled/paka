@@ -22,7 +22,7 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
 	BN_CLICKED, EN_CHANGE, WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_DROPFILES, WM_NOTIFY, WM_SIZE,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use crate::add_window;
 use crate::command_bar::{COMMAND_BAR_HEIGHT, Command, CommandBar};
@@ -36,12 +36,14 @@ use crate::placement::Memory;
 use crate::strings::Text;
 use crate::table::{Figure, Table};
 use crate::theme::Theme;
-use crate::top_window::{self, Blueprint, Handler};
+use crate::top_window::{self, Blueprint, Handler, SHORTCUT};
 
 /// The part of the WM_ACTIVATE parameter that says whether the window is active.
 const ACTIVATION_STATE: u32 = 0xFFFF;
 /// `DragQueryFileW` returns the number of dropped files for this index.
 const DROPPED_FILE_COUNT: u32 = u32::MAX;
+/// The shortcuts of the commands in res/paka-gui.rc.
+const SHORTCUTS: PCWSTR = PCWSTR(1 as _);
 /// `LVM_GETNEXTITEM` searches from the first row when it is told to start here.
 const BEFORE_FIRST_ROW: isize = -1;
 
@@ -121,6 +123,7 @@ fn open_main(prepare: impl FnOnce(&MainWindow)) -> windows::core::Result<HWND> {
 	})?;
 	// SAFETY: the window is live and owned by this thread.
 	unsafe { DragAcceptFiles(window, true) };
+	top_window::add_shortcuts(window, SHORTCUTS)?;
 	Ok(window)
 }
 
@@ -146,7 +149,10 @@ impl Handler for MainWindow {
 		match message {
 			WM_COMMAND => {
 				let (id, notification) = top_window::command(wparam);
-				dialogs::show_failure(self.window, self.run_command(id, notification));
+				// The shortcut of a command whose button is disabled does nothing.
+				if notification != SHORTCUT || self.commands.is_enabled(id) {
+					dialogs::show_failure(self.window, self.run_command(id, notification));
+				}
 			}
 			WM_NOTIFY => self.answer_notification(lparam),
 			WM_DROPFILES => {
@@ -201,13 +207,13 @@ impl MainWindow {
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
 		match (id, notification) {
-			(ID_OPEN, BN_CLICKED) => return self.open_archive(),
-			(ID_NEW_ARCHIVE, BN_CLICKED) => {
+			(ID_OPEN, BN_CLICKED | SHORTCUT) => return self.open_archive(),
+			(ID_NEW_ARCHIVE, BN_CLICKED | SHORTCUT) => {
 				add_window::open_empty()?;
 			}
 			(ID_SEARCH, EN_CHANGE) => self.search_archive(),
-			(ID_EXTRACT_SELECTED, BN_CLICKED) => return self.extract_selected(),
-			(ID_EXTRACT_ALL, BN_CLICKED) => return self.extract_all(),
+			(ID_EXTRACT_SELECTED, BN_CLICKED | SHORTCUT) => return self.extract_selected(),
+			(ID_EXTRACT_ALL, BN_CLICKED | SHORTCUT) => return self.extract_all(),
 			_ => {}
 		}
 		Ok(())

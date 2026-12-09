@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::{
 	BTNS_BUTTON, BTNS_SEP, CDDS_ITEMPREPAINT, CDDS_PREERASE, CDDS_PREPAINT, CDRF_DODEFAULT,
 	CDRF_NOTIFYITEMDRAW, I_IMAGENONE, NMCUSTOMDRAW, TB_ADDBUTTONSW, TB_ENABLEBUTTON,
-	TB_SETBUTTONINFOW, TB_SETBUTTONSIZE, TB_SETMETRICS, TBBUTTON, TBBUTTONINFOW, TBIF_SIZE,
-	TBMETRICS, TBMF_BARPAD, TBSTATE_ENABLED,
+	TB_ISBUTTONENABLED, TB_SETBUTTONINFOW, TB_SETBUTTONSIZE, TB_SETMETRICS, TBBUTTON,
+	TBBUTTONINFOW, TBIF_SIZE, TBMETRICS, TBMF_BARPAD, TBSTATE_ENABLED,
 };
 use windows::core::HSTRING;
 
@@ -141,6 +141,10 @@ impl CommandBar {
 	pub fn set_enabled(&self, id: u16, is_enabled: bool) {
 		self.toolbar
 			.send(TB_ENABLEBUTTON, usize::from(id), isize::from(is_enabled));
+	}
+
+	pub fn is_enabled(&self, id: u16) -> bool {
+		self.toolbar.send(TB_ISBUTTONENABLED, usize::from(id), 0) != 0
 	}
 
 	/// Places the band; it is `COMMAND_BAR_HEIGHT` high.

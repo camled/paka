@@ -80,6 +80,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 		while GetMessageW(&mut message, None, 0, 0).0 > 0 {
 			// Lets Tab move between the controls of the window the message is for.
 			let window = GetAncestor(message.hwnd, GA_ROOT);
+			if top_window::send_shortcut(window, &message) {
+				continue;
+			}
 			if !IsDialogMessageW(window, &message).as_bool() {
 				let _translated = TranslateMessage(&message);
 				DispatchMessageW(&message);
