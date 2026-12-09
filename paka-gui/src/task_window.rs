@@ -194,6 +194,9 @@ impl<F: Form> TaskWindow<F> {
 		self.tasks.replace(Some(self.form.tasks()?));
 		self.ok.set_visible(false);
 		self.form.hide_buttons();
+		self.cancel.set_text(&Text::Stop.load());
+		// The button takes the width of its new text.
+		self.lay_out();
 		self.form.remember_choices();
 		self.request_priority()?;
 		self.start_next_task()

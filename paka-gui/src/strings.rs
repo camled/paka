@@ -188,6 +188,8 @@ pub enum Text {
 	ExistingFilesLabel = 146,
 	SkipExisting = 147,
 	ReplaceExisting = 148,
+	/// The button that stops the work while it runs.
+	Stop = 149,
 	/// In place of a setting Paka chooses for the user.
 	Automatic = 150,
 }

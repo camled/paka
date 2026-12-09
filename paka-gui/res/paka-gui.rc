@@ -141,6 +141,7 @@ BEGIN
 	146, "Existing files"
 	147, "Skip"
 	148, "Replace"
+	149, "Stop"
 	150, "Auto"
 END
 
@@ -277,5 +278,6 @@ BEGIN
 	146, "Istniejące pliki"
 	147, "Pomiń"
 	148, "Zastąp"
+	149, "Przerwij"
 	150, "Auto"
 END
