@@ -190,6 +190,8 @@ pub enum Text {
 	ExistingFilesLabel = 146,
 	SkipExisting = 147,
 	ReplaceExisting = 148,
+	/// In place of a setting Paka chooses for the user.
+	Automatic = 150,
 }
 
 impl Text {

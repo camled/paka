@@ -1,5 +1,6 @@
 //! Input fields with their labels, which the windows are built from.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use paka::default_threads;
@@ -57,6 +58,9 @@ pub struct ChoiceField<T> {
 	label: Control,
 	list: Control,
 	values: Vec<T>,
+	/// The position of the value while the list shows that it is chosen
+	/// automatically instead.
+	kept: Cell<Option<usize>>,
 }
 
 impl<T: Copy + PartialEq> ChoiceField<T> {
@@ -71,6 +75,7 @@ impl<T: Copy + PartialEq> ChoiceField<T> {
 			label: Control::label(window, &label.load()),
 			list: Control::choice(window, id, &names),
 			values: choices.values,
+			kept: Cell::new(None),
 		};
 		field.set_value(choices.picked);
 		field
@@ -107,7 +112,26 @@ impl<T: Copy + PartialEq> ChoiceField<T> {
 	}
 
 	pub fn value(&self) -> T {
-		self.values[self.list.picked()]
+		let position = self.kept.get().unwrap_or_else(|| self.list.picked());
+		self.values[position]
+	}
+
+	/// Shows "Auto" in place of the value, which the field keeps: the value is
+	/// chosen for the user.
+	pub fn show_automatic(&self) {
+		if self.kept.get().is_none() {
+			self.kept.set(Some(self.list.picked()));
+			self.list.add_choice(&Text::Automatic.load());
+			self.list.pick(self.values.len());
+		}
+	}
+
+	/// Shows the value kept while the list showed "Auto".
+	pub fn show_value(&self) {
+		if let Some(position) = self.kept.take() {
+			self.list.remove_choice(self.values.len());
+			self.list.pick(position);
+		}
 	}
 
 	/// Picks `value`, which is one of the values of the list.

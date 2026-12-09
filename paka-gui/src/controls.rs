@@ -21,12 +21,13 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
 	BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
-	CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
-	CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE,
-	GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU,
-	MoveWindow, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW,
-	SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD,
-	WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+	CB_DELETESTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN,
+	CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW,
+	ES_AUTOHSCROLL, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
+	GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW,
+	SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow,
+	WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_EX_CLIENTEDGE,
+	WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -347,10 +348,20 @@ impl Control {
 		};
 		let choice = Self::create(parent, &recipe);
 		for text in choices {
-			let text = HSTRING::from(text);
-			choice.send(CB_ADDSTRING, 0, text.as_ptr() as isize);
+			choice.add_choice(text);
 		}
 		choice
+	}
+
+	/// Adds `text` as the last choice of a drop-down list.
+	pub fn add_choice(self, text: &str) {
+		let text = HSTRING::from(text);
+		self.send(CB_ADDSTRING, 0, text.as_ptr() as isize);
+	}
+
+	/// Removes the choice at `position` from a drop-down list.
+	pub fn remove_choice(self, position: usize) {
+		self.send(CB_DELETESTRING, position, 0);
 	}
 
 	/// The position of the choice picked in a drop-down list.

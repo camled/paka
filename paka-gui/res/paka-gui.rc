@@ -77,7 +77,7 @@ BEGIN
 	75, "%1 is too long a path to drag out; extract it instead."
 	76, "duplicate"
 	77, "Duplicate files"
-	79, "Block size"
+	79, "Block"
 	83, "Other programs get the processor as soon as they need it; on an otherwise idle computer the work goes as fast."
 	84, "Preset"
 	85, "Fast"
@@ -143,6 +143,7 @@ BEGIN
 	146, "Existing files"
 	147, "Skip"
 	148, "Replace"
+	150, "Auto"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -214,7 +215,7 @@ BEGIN
 	75, "Ścieżka %1 jest za długa, żeby ją przeciągnąć; wypakuj ten plik."
 	76, "duplikat"
 	77, "Kopie plików"
-	79, "Rozmiar bloku"
+	79, "Blok"
 	83, "Inne programy dostają procesor, gdy tylko go potrzebują; na bezczynnym komputerze praca idzie równie szybko."
 	84, "Profil"
 	85, "Szybki"
@@ -280,4 +281,5 @@ BEGIN
 	146, "Istniejące pliki"
 	147, "Pomiń"
 	148, "Zastąp"
+	150, "Auto"
 END

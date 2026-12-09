@@ -110,6 +110,7 @@ fn open_for(
 			suggestion: RefCell::new(suggestion),
 		};
 		form.enable_fixed_settings(true);
+		form.show_fixed_settings();
 		form.show_memory();
 		form
 	})
@@ -194,6 +195,19 @@ impl AddForm {
 		let is_custom = is_form_enabled && self.preset.value() == Preset::Custom;
 		self.codec.set_enabled(is_custom);
 		self.block_size.set_enabled(is_custom);
+	}
+
+	/// Shows the settings of every block with the custom preset picked, and "Auto"
+	/// in their place with any other: Paka chooses them for each archive.
+	fn show_fixed_settings(&self) {
+		let is_custom = self.preset.value() == Preset::Custom;
+		if is_custom {
+			self.codec.show_value();
+			self.block_size.show_value();
+		} else {
+			self.codec.show_automatic();
+			self.block_size.show_automatic();
+		}
 	}
 
 	fn show_memory(&self) {
@@ -291,6 +305,7 @@ impl Form for AddForm {
 			(ID_ADD_FOLDER, BN_CLICKED) => self.add_sources(dialogs::choose_folder(self.window)?),
 			(ID_PRESET, CBN_SELCHANGE) => {
 				self.enable_fixed_settings(true);
+				self.show_fixed_settings();
 				self.show_memory();
 			}
 			(ID_CODEC | ID_BLOCK_SIZE | ID_THREADS, CBN_SELCHANGE) => self.show_memory(),
