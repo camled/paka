@@ -73,9 +73,6 @@ pub enum Text {
 	NewArchive = 60,
 	ArchivePanel = 61,
 	DirectoriesLabel = 62,
-	PackedLabel = 63,
-	/// `%1` is the packed size, `%2` its percent of the data.
-	PackedValue = 64,
 	BlocksLabel = 65,
 	ArchiveFileLabel = 66,
 	UnstoredLabel = 67,

@@ -80,13 +80,12 @@ pub fn stretch_path_column(list: Control, scale: Scale) {
 	list.send(LVM_SETCOLUMNWIDTH, PATH_COLUMN, width as isize);
 }
 
-/// Every label of the statistics.
+/// The labels of the statistics, but for the names of the codecs, which are
+/// shorter.
 pub const STATISTICS_LABELS: &[Text] = &[
 	Text::FilesLabel,
 	Text::DirectoriesLabel,
-	Text::SizeColumn,
 	Text::DuplicatesLabel,
-	Text::PackedLabel,
 	Text::CodecsLabel,
 	Text::BlocksLabel,
 	Text::ArchiveFileLabel,
@@ -248,13 +247,9 @@ impl Listing {
 				Text::UnstoredLabel.load(),
 				format.count(statistics.unstored),
 			),
-			(Text::SizeColumn.load(), format.bytes(statistics.size)),
 			(
-				Text::PackedLabel.load(),
-				Text::PackedValue.format(&[
-					&format.bytes(statistics.packed),
-					&format.percent(statistics.packed, statistics.size),
-				]),
+				Text::CodecsLabel.load(),
+				operation_report::size_change(statistics.size, statistics.packed),
 			),
 		];
 		rows.extend(operation_report::codec_shares(&codecs));

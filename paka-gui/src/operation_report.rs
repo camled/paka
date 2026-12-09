@@ -400,26 +400,35 @@ pub struct CodecShare {
 	pub packed_bytes: u64,
 }
 
-/// A row for every codec of `shares` with the bytes it packed and what to, but for
-/// those that packed only a trace of the bytes; the label of the codecs on the
-/// first.
+/// A row for every codec of `shares`, under its name, with the bytes it packed and
+/// what to, but for those that packed only a trace of the bytes.
 pub fn codec_shares(shares: &[CodecShare]) -> Vec<Row> {
 	let total: u64 = shares.iter().map(|share| share.bytes).sum();
-	let shown = shares
+	let row = |share: &CodecShare| {
+		let change = size_change(share.bytes, share.packed_bytes);
+		(share.name.clone(), change)
+	};
+	shares
 		.iter()
-		.filter(|share| is_noticeable(share.bytes, total));
-	lines(Text::CodecsLabel, shown.map(share_value))
+		.filter(|share| is_noticeable(share.bytes, total))
+		.map(row)
+		.collect()
 }
 
 /// The name of the codec of the share, the bytes it packed and what to.
 fn share_value(share: &CodecShare) -> String {
-	let format = NumberFormat::user();
-	let change = Text::SizeChange.format(&[
-		&format.bytes(share.bytes),
-		&format.bytes(share.packed_bytes),
-		&format.percent(share.packed_bytes, share.bytes),
-	]);
+	let change = size_change(share.bytes, share.packed_bytes);
 	format!("{}: {change}", share.name)
+}
+
+/// The bytes packed, what to, and what part of them that is.
+pub fn size_change(bytes: u64, packed_bytes: u64) -> String {
+	let format = NumberFormat::user();
+	Text::SizeChange.format(&[
+		&format.bytes(bytes),
+		&format.bytes(packed_bytes),
+		&format.percent(packed_bytes, bytes),
+	])
 }
 
 /// How many duplicates there are and how many bytes they take.
