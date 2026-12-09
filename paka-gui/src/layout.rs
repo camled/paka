@@ -55,6 +55,11 @@ impl Frame {
 		self.width() + 2 * self.pixels(MARGIN)
 	}
 
+	/// The height of the client area, margins included.
+	pub fn client_height(&self) -> i32 {
+		self.bottom - self.top + 2 * self.pixels(MARGIN)
+	}
+
 	/// The whole width, at the given height.
 	pub fn span(&self, y: i32, height: i32) -> Rectangle {
 		Rectangle {

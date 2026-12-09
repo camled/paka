@@ -14,9 +14,9 @@ use paka::Selection;
 use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::{
-	LVIF_TEXT, LVM_GETNEXTITEM, LVM_GETSELECTEDCOUNT, LVM_SETITEMCOUNT, LVN_BEGINDRAG,
-	LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_ODSTATECHANGED, LVNI_SELECTED,
-	NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
+	DRAWITEMSTRUCT, LVIF_TEXT, LVM_GETNEXTITEM, LVM_GETSELECTEDCOUNT, LVM_SETITEMCOUNT,
+	LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_ODSTATECHANGED,
+	LVNI_SELECTED, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -30,7 +30,7 @@ use crate::controls::{Control, Fonts, Rectangle, Scale};
 use crate::dialogs::{self, Handled};
 use crate::drag_out;
 use crate::extract_window;
-use crate::layout::{Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT, SECTION_GAP};
+use crate::layout::{Frame, GAP, ROW_HEIGHT, SECTION_GAP};
 use crate::listing::{self, Listing, Sorting, columns};
 use crate::placement::Memory;
 use crate::strings::Text;
@@ -92,6 +92,7 @@ const MINIMUM_WIDTH: i32 = 800;
 const MINIMUM_HEIGHT: i32 = 420;
 const SEARCH_WIDTH: i32 = 200;
 const PANEL_WIDTH: i32 = 260;
+const STATUS_BAR_HEIGHT: i32 = 28;
 
 /// Creates and shows the main window.
 pub fn open() -> windows::core::Result<HWND> {
@@ -168,6 +169,14 @@ impl Handler for MainWindow {
 		true
 	}
 
+	fn draw(&self, item: &DRAWITEMSTRUCT, theme: &Theme) -> bool {
+		let is_status = Control::from(item.hwndItem) == self.status;
+		if is_status {
+			theme.draw_status_bar(item, &self.status.text());
+		}
+		is_status
+	}
+
 	fn draw_custom(&self, draw: &NMCUSTOMDRAW, theme: &Theme) -> Option<LRESULT> {
 		self.commands
 			.draw_custom(draw, theme)
@@ -187,10 +196,11 @@ impl MainWindow {
 			files: Control::virtual_list(window, ID_FILES, &columns()),
 			panel_heading: Control::label(window, &Text::ArchivePanel.load()),
 			statistics: Table::new(window, listing::STATISTICS_LABELS),
-			status: Control::muted_label(window, &Text::Hint.load()),
+			status: Control::owner_drawn(window),
 			listing: RefCell::default(),
 			fonts: Fonts::new(scale),
 		};
+		main_window.status.set_text(&Text::Hint.load());
 		main_window.set_fonts(&main_window.fonts);
 		main_window.follow_selection();
 		main_window
@@ -417,32 +427,41 @@ impl MainWindow {
 		*room.get_mut(written).unwrap_or(terminator) = 0;
 	}
 
+	/// Places the lists from the command bar down to the status bar, from edge to
+	/// edge of the window.
 	fn lay_out(&self) {
 		let frame = Frame::of(self.window, self.scale);
-		let [gap, section_gap, command_bar, label] =
-			[GAP, SECTION_GAP, COMMAND_BAR_HEIGHT, LABEL_HEIGHT].map(|size| frame.pixels(size));
+		let [gap, section_gap, command_bar, status_bar] =
+			[GAP, SECTION_GAP, COMMAND_BAR_HEIGHT, STATUS_BAR_HEIGHT]
+				.map(|size| frame.pixels(size));
 		self.lay_out_command_bar(&frame);
-		let top = command_bar + frame.top;
-		let status_top = frame.bottom - label;
-		let bottom = status_top - gap;
+		let client_width = frame.client_width();
+		let bottom = frame.client_height() - status_bar;
 		let panel_width = frame.pixels(PANEL_WIDTH);
-		let panel_left = frame.right - panel_width;
+		let panel_left = client_width - panel_width;
 		self.files.place(Rectangle {
-			width: panel_left - section_gap - frame.left,
-			..frame.span(top, bottom - top)
+			x: 0,
+			y: command_bar,
+			width: panel_left - section_gap,
+			height: bottom - command_bar,
 		});
 		listing::stretch_path_column(self.files, self.scale);
+		let heading_top = command_bar + gap;
 		self.panel_heading
-			.place(frame.label(panel_left, top, panel_width));
-		let table_top = frame.below_label(top);
+			.place(frame.label(panel_left, heading_top, panel_width));
+		let table_top = frame.below_label(heading_top);
 		self.statistics.place(Rectangle {
 			x: panel_left,
 			y: table_top,
 			width: panel_width,
 			height: bottom - table_top,
 		});
-		self.status
-			.place(frame.label(frame.left, status_top, frame.width()));
+		self.status.place(Rectangle {
+			x: 0,
+			y: bottom,
+			width: client_width,
+			height: status_bar,
+		});
 	}
 
 	/// Places the command bar across the top of the window, and the search box at

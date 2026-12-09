@@ -57,6 +57,8 @@ const VALUE_MARGIN: i32 = 6;
 pub const SPEED_CHART_HEIGHT: i32 = 56;
 /// Between the edge of the speed chart and what it draws.
 const CHART_PADDING: i32 = 2;
+/// Between the edges of a status bar and its text.
+const STATUS_INDENT: i32 = 10;
 /// The speed chart is never divided into fewer columns, so that its first samples
 /// do not stretch across it.
 const LEAST_CHART_COLUMNS: usize = 60;
@@ -531,6 +533,27 @@ impl Theme {
 		painter.fill_color(&band, self.palette.surface);
 		painter.fill_color(&line, self.palette.border);
 		LRESULT(CDRF_SKIPDEFAULT as isize)
+	}
+
+	/// Draws a status bar: a band like the command bar, set off by a line at its
+	/// top, with `text` in the muted colour.
+	pub fn draw_status_bar(&self, item: &DRAWITEMSTRUCT, text: &str) {
+		let font = Control::from(item.hwndItem).font();
+		self.draw_buffered(item, |painter, area| {
+			let line = RECT {
+				bottom: area.top + 1,
+				..area
+			};
+			let indent = self.scale.pixels(STATUS_INDENT);
+			let text_area = RECT {
+				left: area.left + indent,
+				right: area.right - indent,
+				..area
+			};
+			painter.fill_color(&area, self.palette.surface);
+			painter.fill_color(&line, self.palette.border);
+			painter.text_at_left(&text_area, text, font, self.palette.muted_text);
+		});
 	}
 
 	/// Draws a button of a command bar flat on its band, its icon before `text`: on
