@@ -225,8 +225,8 @@ pub fn apps_use_dark_theme() -> bool {
 	read == 0 && is_light == 0
 }
 
-/// A FILETIME value as local time, `YYYY-MM-DD hh:mm:ss`.
-pub(crate) fn local_timestamp(filetime: u64) -> Option<String> {
+/// A FILETIME value as local time.
+pub(crate) fn local_time(filetime: u64) -> Option<SYSTEMTIME> {
 	let utc = FILETIME {
 		dwLowDateTime: filetime as u32,
 		dwHighDateTime: (filetime >> 32) as u32,
@@ -239,12 +239,7 @@ pub(crate) fn local_timestamp(filetime: u64) -> Option<String> {
 		FileTimeToSystemTime(&utc, &mut system) != 0
 			&& SystemTimeToTzSpecificLocalTime(ptr::null(), &system, &mut local) != 0
 	};
-	converted.then(|| {
-		format!(
-			"{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-			local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
-		)
-	})
+	converted.then_some(local)
 }
 
 /// Opens a file for reading past the system's cache: every read starts and ends

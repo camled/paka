@@ -1,6 +1,7 @@
 //! Figures about a whole archive.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 
 use crate::format::{Codec, Index, NO_BLOCK, PathPool};
 
@@ -19,6 +20,8 @@ pub struct Statistics {
 	pub packed: u64,
 	/// Number of compressed blocks.
 	pub blocks: u32,
+	/// The size of the largest block before compression; none without blocks.
+	pub largest_block: u32,
 	/// Files that could not be read when packing, listed without their data.
 	pub unstored: u64,
 	/// Files stored as copies of an earlier file with the same contents.
@@ -29,6 +32,12 @@ pub struct Statistics {
 	pub archive_size: u64,
 	/// The codecs the blocks are compressed with, in the order of their first block.
 	pub codecs: Vec<CodecUse>,
+	/// When the files were modified, from the earliest to the latest, in FILETIME
+	/// units; `None` for an archive without files.
+	pub modified: Option<RangeInclusive<u64>>,
+	/// Whether the archive has sections a later version of Paka wrote, which this
+	/// one skips.
+	pub has_unknown_sections: bool,
 }
 
 /// How much of an archive a codec compressed.
@@ -56,12 +65,21 @@ pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statist
 		size: index.stored_bytes(),
 		packed: index.block_packed.iter().copied().map(u64::from).sum(),
 		blocks: index.block_count(),
+		largest_block: index.block_raw.iter().copied().max().unwrap_or(0),
 		unstored: unstored.count() as u64,
 		duplicates,
 		duplicate_size,
 		archive_size,
 		codecs: codec_uses(index),
+		modified: modified_range(&index.modified),
+		has_unknown_sections: index.has_unknown_sections,
 	}
+}
+
+fn modified_range(modified: &[u64]) -> Option<RangeInclusive<u64>> {
+	let earliest = modified.iter().copied().min()?;
+	let latest = modified.iter().copied().max()?;
+	Some(earliest..=latest)
 }
 
 fn codec_uses(index: &Index) -> Vec<CodecUse> {

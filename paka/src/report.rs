@@ -4,6 +4,8 @@
 use std::iter;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Foundation::SYSTEMTIME;
+
 use crate::codec::CodecSetting;
 use crate::pack::{PackOptions, PackSummary};
 use crate::progress::{Counters, SettingUse, Stage};
@@ -462,7 +464,20 @@ pub fn seconds(duration: Duration) -> String {
 
 /// A FILETIME value as local time, `YYYY-MM-DD hh:mm:ss`.
 pub fn timestamp(filetime: u64) -> String {
-	win32::local_timestamp(filetime).unwrap_or_else(|| UNKNOWN.to_owned())
+	let format = |time: SYSTEMTIME| {
+		let (hour, minute, second) = (time.wHour, time.wMinute, time.wSecond);
+		format!("{} {hour:02}:{minute:02}:{second:02}", calendar_date(&time))
+	};
+	win32::local_time(filetime).map_or_else(|| UNKNOWN.to_owned(), format)
+}
+
+/// A FILETIME value as the local date, `YYYY-MM-DD`.
+pub fn date(filetime: u64) -> String {
+	win32::local_time(filetime).map_or_else(|| UNKNOWN.to_owned(), |time| calendar_date(&time))
+}
+
+fn calendar_date(time: &SYSTEMTIME) -> String {
+	format!("{:04}-{:02}-{:02}", time.wYear, time.wMonth, time.wDay)
 }
 
 fn clock(duration: Duration) -> String {

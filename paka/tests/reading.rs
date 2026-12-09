@@ -314,13 +314,40 @@ fn statistics_count_the_files_the_directories_and_their_sizes() {
 		size: 4 * KIBIBYTE as u64,
 		packed: statistics.packed,
 		blocks: 1,
+		largest_block: 4 * KIBIBYTE as u32,
 		unstored: 0,
 		duplicates: 0,
 		duplicate_size: 0,
 		archive_size: fs::metadata(fixture.archive()).unwrap().len(),
 		codecs: statistics.codecs.clone(),
+		modified: statistics.modified.clone(),
+		has_unknown_sections: false,
 	};
 	assert_eq!(statistics, expected);
+}
+
+#[test]
+fn statistics_tell_when_the_files_were_modified_from_the_earliest_to_the_latest() {
+	let fixture = Fixture::new();
+	for (name, seconds) in [
+		("a.bin", 1_600_000_000),
+		("b.bin", 1_500_000_000),
+		("c.bin", 1_700_000_000),
+	] {
+		let path = fixture.write(&format!("source\\{name}"), &data(KIBIBYTE, 1));
+		let file = File::options().write(true).open(path).unwrap();
+		file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+			.unwrap();
+	}
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	let filetime = |seconds: u64| (seconds + FILETIME_EPOCH_OFFSET) * FILETIME_UNITS_PER_SECOND;
+	assert_eq!(
+		archive.statistics().modified,
+		Some(filetime(1_500_000_000)..=filetime(1_700_000_000))
+	);
 }
 
 /// The whole contents of a file, read the way a stream is read.
