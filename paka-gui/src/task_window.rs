@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use paka::{Priority, Task};
@@ -26,7 +26,6 @@ use crate::operation_report::Ending;
 use crate::priority_request::LowPriorityRequest;
 use crate::progress_view::ProgressView;
 use crate::strings::Text;
-use crate::table::Row;
 use crate::theme::Theme;
 use crate::top_window::{self, Blueprint, Handler};
 
@@ -53,8 +52,8 @@ pub trait Form {
 	fn action(&self) -> Text;
 	/// Handles a command from one of the form's own controls.
 	fn run_command(&self, id: u16, notification: u32) -> Handled;
-	/// What the window will work on, shown until it starts.
-	fn plan(&self) -> Vec<Row>;
+	/// The files and folders the window works on, shown in its list of files.
+	fn plan(&self) -> Vec<PathBuf>;
 	/// What the form describes; an error tells the user what to correct.
 	fn tasks(&self) -> Result<Tasks, Box<dyn Error>>;
 	/// Keeps what the user picked for the next time the window opens; nothing by
@@ -78,19 +77,6 @@ fn priority_box(window: HWND) -> CheckBoxField {
 		CheckBoxField::new(window, Text::LowPriority, Text::LowPriorityTip, ID_PRIORITY);
 	low_priority.set_checked(Priority::default() == Priority::Low);
 	low_priority
-}
-
-/// Rows naming the files or folders a window works on, and where they are.
-pub fn path_rows(paths: &[PathBuf]) -> Vec<Row> {
-	let row = |path: &PathBuf| {
-		let name = path.file_name().unwrap_or(path.as_os_str());
-		let folder = path.parent().unwrap_or(Path::new(""));
-		(
-			name.to_string_lossy().into_owned(),
-			folder.to_string_lossy().into_owned(),
-		)
-	};
-	paths.iter().map(row).collect()
 }
 
 /// Presses OK in the window once the messages are being dispatched; returns the

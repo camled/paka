@@ -6,6 +6,7 @@
 //! their rows, the files the rest, but no less than a few rows.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use paka::report::Snapshot;
@@ -23,7 +24,7 @@ use crate::messages;
 use crate::operation_report::{self, Ending, Totals};
 use crate::speed_chart::SpeedChart;
 use crate::strings::Text;
-use crate::table::{Figure, Row, Table};
+use crate::table::{Figure, Table};
 use crate::taskbar::TaskbarProgress;
 use crate::theme::{BLOCK_MAP_HEIGHT, SPEED_CHART_HEIGHT, Theme};
 
@@ -45,7 +46,10 @@ pub struct ProgressView {
 	/// What the chart shows.
 	speed_chart: RefCell<SpeedChart>,
 	figures: Table,
-	files: FileList,
+	/// The files and folders the window works on.
+	plan: FileList,
+	/// The files skipped and why, shown in place of the plan when there are any.
+	skipped: FileList,
 	/// Where the pictures, the figures and the files go, in pixels.
 	area: Cell<Rectangle>,
 	scale: Scale,
@@ -60,6 +64,8 @@ pub struct ProgressView {
 impl ProgressView {
 	pub fn new(window: HWND) -> Self {
 		let scale = Scale::of(window);
+		let skipped = FileList::new(window, &[Text::SkippedColumn, Text::ReasonColumn]);
+		skipped.set_visible(false);
 		ProgressView {
 			window,
 			chart: Control::owner_drawn(window),
@@ -67,7 +73,8 @@ impl ProgressView {
 			ribbon: RefCell::default(),
 			speed_chart: RefCell::default(),
 			figures: Table::new(window, operation_report::LABELS),
-			files: FileList::new(window),
+			plan: FileList::new(window, &[Text::PathColumn]),
+			skipped,
 			area: Cell::default(),
 			scale,
 			least_files_height: scale.pixels(LEAST_FILES_HEIGHT),
@@ -81,7 +88,8 @@ impl ProgressView {
 	pub fn set_fonts(&self, fonts: &Fonts) {
 		self.chart.set_font(fonts.small);
 		self.figures.set_font(fonts.text);
-		self.files.set_font(fonts.text);
+		self.plan.set_font(fonts.text);
+		self.skipped.set_font(fonts.text);
 	}
 
 	/// Places the pictures, the figures and the files in `area`.
@@ -90,11 +98,9 @@ impl ProgressView {
 		self.arrange();
 	}
 
-	/// Shows the files and folders the window is about to work on, each with the
-	/// folder it is in.
-	pub fn show_plan(&self, rows: &[Row]) {
-		let titles = [Text::NameColumn, Text::FolderColumn];
-		self.files.show(titles, rows);
+	/// Shows the files and folders the window works on, by their paths.
+	pub fn show_plan(&self, paths: &[PathBuf]) {
+		self.plan.show_paths(paths);
 	}
 
 	/// Runs the task; the window gets `WM_JOB_DONE` when it ends and should pass
@@ -199,9 +205,9 @@ impl ProgressView {
 		let figures = operation_report::summary(&self.totals.borrow(), ending, failures.len());
 		self.show_figures(&figures);
 		if !failures.is_empty() {
-			let titles = [Text::SkippedColumn, Text::ReasonColumn];
-			self.files
-				.show(titles, &operation_report::skipped(&failures));
+			self.skipped.show(&operation_report::skipped(&failures));
+			self.plan.set_visible(false);
+			self.skipped.set_visible(true);
 		}
 		self.taskbar.clear();
 	}
@@ -269,10 +275,12 @@ impl ProgressView {
 			0 => area.y,
 			height => area.y + height + gap,
 		};
-		self.files.place(Rectangle {
+		let files_area = Rectangle {
 			y: files_top,
 			height: area.y + area.height - files_top,
 			..area
-		});
+		};
+		self.plan.place(files_area);
+		self.skipped.place(files_area);
 	}
 }

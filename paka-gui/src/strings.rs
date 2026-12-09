@@ -83,8 +83,6 @@ pub enum Text {
 	/// packed size, `%5` its percent of their size.
 	StatusLine = 68,
 	LowPriority = 69,
-	NameColumn = 71,
-	FolderColumn = 72,
 	SkippedColumn = 73,
 	ReasonColumn = 74,
 	PathTooLongToDrag = 75,

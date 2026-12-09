@@ -2,9 +2,9 @@
 //! the main window, into a folder the user chooses.
 
 use std::error::Error;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::{iter, slice};
 
 use paka::{Archive, ExistingFiles, ExtractMemory, ExtractOptions, ExtractTask, Selection, Task};
 use windows::Win32::Foundation::HWND;
@@ -21,8 +21,7 @@ use crate::naming;
 use crate::placement::Memory;
 use crate::registry;
 use crate::strings::Text;
-use crate::table::Row;
-use crate::task_window::{self, Form, Tasks, path_rows};
+use crate::task_window::{self, Form, Tasks};
 use crate::top_window::{self, Blueprint};
 
 const ID_BROWSE: u16 = 100;
@@ -111,8 +110,8 @@ fn open_for(
 
 /// What a window extracts.
 trait Extraction {
-	/// What the window will extract, shown until it starts.
-	fn plan(&self) -> Vec<Row>;
+	/// The archives the window extracts from, shown in its list of files.
+	fn plan(&self) -> Vec<PathBuf>;
 	/// The tasks that extract it as the options say, into their destination.
 	fn tasks(&self, options: ExtractOptions) -> Tasks;
 	/// The memory extracting it on `threads` takes at most, if it can be told.
@@ -157,8 +156,8 @@ fn whole_memory(path: &Path) -> Option<ExtractMemory> {
 }
 
 impl Extraction for WholeArchives {
-	fn plan(&self) -> Vec<Row> {
-		path_rows(&self.archives)
+	fn plan(&self) -> Vec<PathBuf> {
+		self.archives.clone()
 	}
 
 	fn tasks(&self, options: ExtractOptions) -> Tasks {
@@ -193,8 +192,8 @@ struct ArchivePart {
 }
 
 impl Extraction for ArchivePart {
-	fn plan(&self) -> Vec<Row> {
-		path_rows(slice::from_ref(&self.path))
+	fn plan(&self) -> Vec<PathBuf> {
+		vec![self.path.clone()]
 	}
 
 	fn tasks(&self, options: ExtractOptions) -> Tasks {
@@ -305,7 +304,7 @@ impl<E: Extraction> Form for ExtractForm<E> {
 		Ok(())
 	}
 
-	fn plan(&self) -> Vec<Row> {
+	fn plan(&self) -> Vec<PathBuf> {
 		self.extraction.plan()
 	}
 

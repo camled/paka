@@ -207,6 +207,14 @@ pub fn fill(list: Control, rows: &[Row]) {
 	}
 }
 
+/// Shows the texts in the first column of a list view in place of the rows shown.
+pub fn fill_column(list: Control, texts: impl ExactSizeIterator<Item = impl AsRef<str>>) {
+	resize(list, texts.len());
+	for (position, text) in texts.enumerate() {
+		set_cell(list, position, LABEL_COLUMN, text.as_ref());
+	}
+}
+
 /// Gives a list view `count` empty rows, unless it has as many.
 fn resize(list: Control, count: usize) {
 	if row_count(list) == count {

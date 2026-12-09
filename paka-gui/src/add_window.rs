@@ -26,8 +26,7 @@ use crate::naming;
 use crate::placement::Memory;
 use crate::preset::{self, CUSTOM, Preset};
 use crate::strings::Text;
-use crate::table::Row;
-use crate::task_window::{self, Form, Tasks, path_rows};
+use crate::task_window::{self, Form, Tasks};
 use crate::top_window::{self, Blueprint};
 
 const ID_BROWSE: u16 = 100;
@@ -314,8 +313,8 @@ impl Form for AddForm {
 		Ok(())
 	}
 
-	fn plan(&self) -> Vec<Row> {
-		path_rows(&self.sources.borrow())
+	fn plan(&self) -> Vec<PathBuf> {
+		self.sources.borrow().clone()
 	}
 
 	fn remember_choices(&self) {
