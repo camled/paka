@@ -5,7 +5,7 @@
 use std::iter;
 use std::time::Duration;
 
-use paka::report::Snapshot;
+use paka::report::{Mark, Snapshot, average_speed, busy_processors, is_noticeable};
 use paka::{Counters, Failure, SettingUse, Stage, Tuning};
 
 use crate::figures::{NumberFormat, UNKNOWN, clock};
@@ -13,7 +13,7 @@ use crate::job::Job;
 use crate::messages;
 use crate::preset;
 use crate::strings::Text;
-use crate::table::Row;
+use crate::table::{Figure, Row};
 
 /// How an operation ended.
 pub enum Ending {
@@ -124,13 +124,12 @@ impl Findings {
 		self.moves += other.moves;
 	}
 
-	/// The row of the duplicates, if packing found any.
-	fn duplicates_row(&self) -> Option<Row> {
-		(self.duplicate_files > 0).then(|| {
-			(
-				Text::DuplicatesLabel.load(),
-				duplicates(self.duplicate_files, self.duplicate_bytes),
-			)
+	/// The figure of the duplicates, if packing found any.
+	fn duplicates_figure(&self) -> Option<Figure> {
+		(self.duplicate_files > 0).then(|| Figure {
+			label: Text::DuplicatesLabel.load(),
+			value: duplicates(self.duplicate_files, self.duplicate_bytes),
+			mark: Some(Mark::Duplicates),
 		})
 	}
 
@@ -184,20 +183,17 @@ impl WorkerTimes {
 	}
 
 	/// The share of each, the codec's named by `codec_share`.
-	fn row(&self, codec_share: Text) -> Row {
+	fn shares(&self, codec_share: Text) -> String {
 		let format = NumberFormat::user();
 		let total = (self.read + self.codec + self.write).as_nanos() as u64;
 		let share = |text: Text, time: Duration| {
 			text.format(&[&format.percent(time.as_nanos() as u64, total)])
 		};
-		(
-			Text::TimeSharesLabel.load(),
-			format!(
-				"{}, {}, {}",
-				share(Text::ReadingShare, self.read),
-				share(codec_share, self.codec),
-				share(Text::WritingShare, self.write)
-			),
+		format!(
+			"{}, {}, {}",
+			share(Text::ReadingShare, self.read),
+			share(codec_share, self.codec),
+			share(Text::WritingShare, self.write)
 		)
 	}
 }
@@ -216,14 +212,13 @@ pub const LABELS: &[Text] = &[
 	Text::TrialsLabel,
 	Text::DiskLabel,
 	Text::ProcessorsLabel,
-	Text::TimeSharesLabel,
 	Text::CurrentLabel,
 	Text::ResultLabel,
 	Text::SizeColumn,
 ];
 
 /// The live statistics of a running job, which compressed with `settings` so far.
-pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Row> {
+pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Figure> {
 	let format = NumberFormat::user();
 	let counters = &snapshot.counters;
 	let progress = job.progress();
@@ -233,7 +228,7 @@ pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Row>
 	};
 	let findings = Findings::of(counters);
 	let work = counters.stage_work();
-	let mut rows = vec![
+	let rows = [
 		(
 			Text::StageLabel.load(),
 			format!(
@@ -258,6 +253,10 @@ pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Row>
 			),
 		),
 		(
+			String::new(),
+			WorkerTimes::of(counters).shares(codec_share(counters.stage == Stage::Extracting)),
+		),
+		(
 			Text::SpeedLabel.load(),
 			format!(
 				"{}, {}",
@@ -277,39 +276,39 @@ pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Row>
 			),
 		),
 	];
-	rows.extend(findings.duplicates_row());
-	rows.push((
+	let mut figures: Vec<Figure> = rows.into_iter().map(Figure::from).collect();
+	figures.extend(findings.duplicates_figure());
+	figures.push(Figure::from((
 		Text::CompressedLabel.load(),
 		Text::CompressedValue.format(&[
 			&format.bytes(counters.packed_bytes),
 			&format.percent(counters.packed_bytes, counters.bytes_done),
 		]),
-	));
-	rows.extend(setting_shares(settings));
-	rows.extend(findings.compression_rows());
-	rows.push(processors_row(job.cpu_time(), snapshot.elapsed));
-	rows.push(WorkerTimes::of(counters).row(codec_share(counters.stage == Stage::Extracting)));
-	rows.extend(progress.tuning().map(tuning_rows).into_iter().flatten());
-	rows.push((
+	)));
+	figures.extend(setting_shares(settings));
+	let rest = findings
+		.compression_rows()
+		.into_iter()
+		.chain([processors_row(job.cpu_time(), job.elapsed())]);
+	figures.extend(rest.map(Figure::from));
+	let tuning = progress.tuning().map(tuning_rows).into_iter().flatten();
+	figures.extend(tuning.map(Figure::from));
+	figures.push(Figure::from((
 		Text::CurrentLabel.load(),
 		job.current_path(snapshot).to_owned(),
-	));
-	rows
+	)));
+	figures
 }
 
 /// The summary of the finished operations, which skipped `skipped` files and
 /// folders; the codecs, one a row, when they packed anything.
-pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Row> {
+pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Figure> {
 	let format = NumberFormat::user();
 	let (source, target) = match totals.is_extraction {
 		true => (totals.packed, totals.unpacked()),
 		false => (totals.unpacked(), totals.packed),
 	};
-	let average_speed = match totals.time.as_secs_f64() {
-		0.0 => 0.0,
-		seconds => totals.bytes as f64 / seconds,
-	};
-	let mut rows = vec![
+	let rows = [
 		(Text::ResultLabel.load(), result(ending, skipped)),
 		(
 			Text::SizeColumn.load(),
@@ -320,15 +319,27 @@ pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Row> {
 			]),
 		),
 		(Text::TimeLabel.load(), clock(totals.time)),
-		(Text::SpeedLabel.load(), format.speed(average_speed)),
+		(
+			String::new(),
+			totals.times.shares(codec_share(totals.is_extraction)),
+		),
+		(
+			Text::SpeedLabel.load(),
+			format.speed(average_speed(totals.bytes, totals.time)),
+		),
 	];
-	rows.extend(totals.findings.duplicates_row());
-	rows.extend(setting_shares(&totals.settings));
-	rows.extend(totals.findings.compression_rows());
-	rows.push(processors_row(totals.cpu_time, totals.time));
-	rows.push(totals.times.row(codec_share(totals.is_extraction)));
-	rows.extend(totals.tuning.map(tuning_rows).into_iter().flatten());
-	rows
+	let mut figures: Vec<Figure> = rows.into_iter().map(Figure::from).collect();
+	figures.extend(totals.findings.duplicates_figure());
+	figures.extend(setting_shares(&totals.settings));
+	let rest = totals
+		.findings
+		.compression_rows()
+		.into_iter()
+		.chain([processors_row(totals.cpu_time, totals.time)]);
+	figures.extend(rest.map(Figure::from));
+	let tuning = totals.tuning.map(tuning_rows).into_iter().flatten();
+	figures.extend(tuning.map(Figure::from));
+	figures
 }
 
 /// How fast the disks gave the blocks of every thread reading at once and one
@@ -350,31 +361,34 @@ fn tuning_rows(tuning: Tuning) -> Vec<Row> {
 /// `cpu_time` in `time`.
 fn processors_row(cpu_time: Duration, time: Duration) -> Row {
 	let format = NumberFormat::user();
-	let busy = match time.as_secs_f64() {
-		0.0 => 0.0,
-		seconds => cpu_time.as_secs_f64() / seconds,
-	};
 	(
 		Text::ProcessorsLabel.load(),
 		Text::ProcessorsValue.format(&[
-			&format.tenths(busy),
+			&format.tenths(busy_processors(cpu_time, time)),
 			&format.count(paka::default_threads() as u64),
 		]),
 	)
 }
 
-/// A row for every setting the blocks were compressed with, with the bytes it
-/// packed and what to; the label of the codecs on the first.
-fn setting_shares(settings: &[SettingUse]) -> Vec<Row> {
-	let shares: Vec<CodecShare> = settings
+/// A figure for every setting the blocks were compressed with, marked with its
+/// colour, with the bytes it packed and what to, but for those that packed only a
+/// trace of the bytes; the label of the codecs on the first.
+fn setting_shares(settings: &[SettingUse]) -> Vec<Figure> {
+	let total = settings.iter().map(|used| used.bytes).sum();
+	let shown = settings
 		.iter()
-		.map(|used| CodecShare {
+		.filter(|used| is_noticeable(used.bytes, total));
+	let labels = iter::once(Text::CodecsLabel.load()).chain(iter::repeat(String::new()));
+	let figure = |(label, used): (String, &SettingUse)| Figure {
+		label,
+		value: share_value(&CodecShare {
 			name: preset::setting_name(used.setting),
 			bytes: used.bytes,
 			packed_bytes: used.packed_bytes,
-		})
-		.collect();
-	codec_shares(&shares)
+		}),
+		mark: Some(Mark::Setting(used.setting)),
+	};
+	labels.zip(shown).map(figure).collect()
 }
 
 /// The data a codec, or a setting of one, packed.
@@ -386,30 +400,26 @@ pub struct CodecShare {
 	pub packed_bytes: u64,
 }
 
-/// Whether a codec that packed `bytes` of `total` packed more than a trace of them:
-/// more than half a percent.
-pub fn is_noticeable(bytes: u64, total: u64) -> bool {
-	bytes > total / 200
-}
-
 /// A row for every codec of `shares` with the bytes it packed and what to, but for
 /// those that packed only a trace of the bytes; the label of the codecs on the
 /// first.
 pub fn codec_shares(shares: &[CodecShare]) -> Vec<Row> {
-	let format = NumberFormat::user();
 	let total: u64 = shares.iter().map(|share| share.bytes).sum();
-	let value = |share: &CodecShare| {
-		let change = Text::SizeChange.format(&[
-			&format.bytes(share.bytes),
-			&format.bytes(share.packed_bytes),
-			&format.percent(share.packed_bytes, share.bytes),
-		]);
-		format!("{}: {change}", share.name)
-	};
 	let shown = shares
 		.iter()
 		.filter(|share| is_noticeable(share.bytes, total));
-	lines(Text::CodecsLabel, shown.map(value))
+	lines(Text::CodecsLabel, shown.map(share_value))
+}
+
+/// The name of the codec of the share, the bytes it packed and what to.
+fn share_value(share: &CodecShare) -> String {
+	let format = NumberFormat::user();
+	let change = Text::SizeChange.format(&[
+		&format.bytes(share.bytes),
+		&format.bytes(share.packed_bytes),
+		&format.percent(share.packed_bytes, share.bytes),
+	]);
+	format!("{}: {change}", share.name)
 }
 
 /// How many duplicates there are and how many bytes they take.

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paka::{Priority, Task};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NMCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{
 	BM_SETSTYLE, BN_CLICKED, BS_DEFPUSHBUTTON, DestroyWindow, IDCANCEL, IDOK, PostMessageW,
 	WM_CLOSE, WM_COMMAND, WM_SIZE, WM_TIMER,
@@ -142,6 +142,10 @@ impl<F: Form> Handler for TaskWindow<F> {
 
 	fn draw(&self, item: &DRAWITEMSTRUCT, theme: &Theme) -> bool {
 		self.progress.draw(item, theme)
+	}
+
+	fn draw_custom(&self, draw: &NMCUSTOMDRAW, theme: &Theme) -> Option<LRESULT> {
+		self.progress.draw_custom(draw, theme)
 	}
 }
 

@@ -198,16 +198,10 @@ impl fmt::Display for Compression {
 /// The outcome of a completed [`Scan::pack`].
 #[derive(Debug)]
 pub struct PackSummary {
-	/// Files stored in the archive.
-	pub files: u64,
 	/// Total size of the stored files.
 	pub source_bytes: u64,
 	/// Size of the archive.
 	pub archive_bytes: u64,
-	/// Number of compressed blocks.
-	pub blocks: u32,
-	/// Time spent writing the index.
-	pub index_time: Duration,
 	/// Files that could not be read and were left out.
 	pub failures: Vec<Failure>,
 	/// The settings the blocks were compressed with, in the order of their first
@@ -231,13 +225,12 @@ impl Scan {
 		writer.append(&encode_header(0))?;
 		let blocks = BlockSizes::equal(self.block_size(options));
 		let written = self.write_blocks(&mut writer, options, blocks, progress)?;
-		let index_started = Instant::now();
 		write_index(&mut writer, &written.index)?;
 		writer.seal()?;
 		// Packing succeeds only once the archive is on the disk.
 		writer.flush_to_disk()?;
 		writer.keep()?;
-		Ok(written.summary(writer.position, index_started.elapsed()))
+		Ok(written.summary(writer.position))
 	}
 
 	/// Appends the scanned files to an existing archive. A file with the path of one
@@ -296,7 +289,6 @@ impl Scan {
 		progress: &Progress,
 	) -> Result<PackSummary, Error> {
 		let written = self.write_blocks(writer, options, block_sizes_of(existing), progress)?;
-		let index_started = Instant::now();
 		write_index(writer, &existing.with_added(&written.index)?)?;
 		// The header takes the new length only once the data it covers is on the
 		// disk, so that an interruption leaves the archive as it was.
@@ -304,7 +296,7 @@ impl Scan {
 		writer.seal()?;
 		// Adding succeeds only once the new length is on the disk.
 		writer.flush_to_disk()?;
-		Ok(written.summary(writer.position, index_started.elapsed()))
+		Ok(written.summary(writer.position))
 	}
 
 	/// The size of the blocks of a new archive.
@@ -390,13 +382,10 @@ struct Written {
 }
 
 impl Written {
-	fn summary(self, archive_bytes: u64, index_time: Duration) -> PackSummary {
+	fn summary(self, archive_bytes: u64) -> PackSummary {
 		PackSummary {
-			files: u64::from(self.index.file_count()) - self.failures.len() as u64,
 			source_bytes: self.index.stored_bytes(),
 			archive_bytes,
-			blocks: self.index.block_count(),
-			index_time,
 			failures: self.failures,
 			settings: self.settings,
 		}

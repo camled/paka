@@ -3,7 +3,6 @@
 #![windows_subsystem = "windows"]
 
 mod add_window;
-mod codec_ribbon;
 mod compression_choice;
 mod controls;
 mod debug_log;

@@ -372,7 +372,6 @@ impl<'a> Walker<'a> {
 		if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 			self.fail(place.archive_path, SkipReason::ReparsePoint);
 		} else if metadata.is_dir() {
-			self.progress.directory_found();
 			self.subdirectories.push(PendingDirectory {
 				place,
 				path: path(),

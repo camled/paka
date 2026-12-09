@@ -27,6 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 	GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
 	BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetProcessTimes, NORMAL_PRIORITY_CLASS,
@@ -34,6 +35,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::core::BOOL;
+use windows_sys::w;
 
 use crate::Priority;
 
@@ -145,6 +147,26 @@ pub fn process_cpu_time() -> Duration {
 	let hundreds_of_nanos =
 		|time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
 	Duration::from_nanos(100 * (hundreds_of_nanos(kernel) + hundreds_of_nanos(user)))
+}
+
+/// Whether the system sets apps dark; light when it says nothing.
+pub fn apps_use_dark_theme() -> bool {
+	let mut is_light = 1u32;
+	let mut size = size_of::<u32>() as u32;
+	// SAFETY: the key and the value are NUL-terminated, and the buffer is a live
+	// DWORD of the size the function is told.
+	let read = unsafe {
+		RegGetValueW(
+			HKEY_CURRENT_USER,
+			w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+			w!("AppsUseLightTheme"),
+			RRF_RT_REG_DWORD,
+			ptr::null_mut(),
+			(&raw mut is_light).cast(),
+			&raw mut size,
+		)
+	};
+	read == 0 && is_light == 0
 }
 
 /// A FILETIME value as local time, `YYYY-MM-DD hh:mm:ss`.

@@ -11,13 +11,13 @@ use windows::Win32::Graphics::Gdi::{
 	RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{
 	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
 	GetWindowLongPtrW, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO, PostQuitMessage,
 	RegisterClassExW, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-	ShowWindow, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
-	WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+	ShowWindow, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY, WM_SETTINGCHANGE,
+	WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
@@ -63,6 +63,12 @@ pub trait Handler {
 	/// of `theme`; false when the window has no such control.
 	fn draw(&self, _item: &DRAWITEMSTRUCT, _theme: &Theme) -> bool {
 		false
+	}
+
+	/// Answers a custom draw notification of a control of the window that the
+	/// window helps draw, in the colours of `theme`; `None` for the others.
+	fn draw_custom(&self, _draw: &NMCUSTOMDRAW, _theme: &Theme) -> Option<LRESULT> {
+		None
 	}
 }
 
@@ -176,6 +182,16 @@ impl<H: Handler> Window<H> {
 			let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
 			let is_drawn = self.handler.draw(item, &self.theme.borrow());
 			return is_drawn.then_some(LRESULT(1));
+		}
+		if message == WM_NOTIFY {
+			// SAFETY: the parameter of WM_NOTIFY points to a notification header, and a
+			// custom draw notification begins an NMCUSTOMDRAW.
+			let draw = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
+			if draw.hdr.code == NM_CUSTOMDRAW
+				&& let Some(answer) = self.handler.draw_custom(draw, &self.theme.borrow())
+			{
+				return Some(answer);
+			}
 		}
 		let painted = self.theme.borrow().answer(window, message, wparam, lparam);
 		painted.or_else(|| {

@@ -36,8 +36,6 @@ pub struct Counters {
 	pub stage: Stage,
 	/// Number of worker threads.
 	pub threads: u32,
-	/// Directories found while scanning.
-	pub directories: u64,
 	/// Files to process.
 	pub files_total: u64,
 	/// Files processed; when extracting, files written.
@@ -112,7 +110,6 @@ pub struct Progress {
 	cancelled: AtomicBool,
 	stage: AtomicU8,
 	threads: AtomicU32,
-	directories: AtomicU64,
 	files_total: AtomicU64,
 	files_done: AtomicU64,
 	bytes_total: AtomicU64,
@@ -192,7 +189,6 @@ impl Progress {
 		Counters {
 			stage: STAGES[usize::from(self.stage.load(Relaxed))],
 			threads: self.threads.load(Relaxed),
-			directories: self.directories.load(Relaxed),
 			files_total: self.files_total.load(Relaxed),
 			files_done: self.files_done.load(Relaxed),
 			bytes_total: self.bytes_total.load(Relaxed),
@@ -232,10 +228,6 @@ impl Progress {
 
 	pub(crate) fn set_threads(&self, threads: usize) {
 		self.threads.store(threads as u32, Relaxed);
-	}
-
-	pub(crate) fn directory_found(&self) {
-		self.directories.fetch_add(1, Relaxed);
 	}
 
 	pub(crate) fn file_found(&self, len: u64) {

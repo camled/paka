@@ -124,11 +124,11 @@ fn files_around_a_block_size_other_than_the_default_are_restored_byte_for_byte()
 	}
 	let options = fixed(DEFAULT_CODEC, 32 * KIBIBYTE as u32);
 
-	let summary = fixture.pack_with(&options);
+	fixture.pack_with(&options);
 	fixture.extract_all();
 
 	// One shared block of the two short files, then 1 + 2 + 4 blocks of the others.
-	assert_eq!(summary.blocks, 8);
+	assert_eq!(fixture.open().statistics().blocks, 8);
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }
 
@@ -163,11 +163,11 @@ fn files_with_the_same_contents_are_restored_byte_for_byte() {
 	fixture.write("source\\copies\\large copy.dat", &large);
 	fixture.write("source\\copies\\another large copy.bin", &large);
 
-	let summary = fixture.pack();
+	fixture.pack();
 	let failures = fixture.extract_all();
 
 	assert!(failures.is_empty());
-	assert_eq!(summary.files, 6);
+	assert_eq!(fixture.open().statistics().files, 6);
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }
 
@@ -376,14 +376,13 @@ fn each_source_is_stored_under_its_own_name() {
 }
 
 #[test]
-fn the_summary_counts_the_files_and_their_bytes() {
+fn the_summary_counts_the_bytes_of_the_files_and_of_the_archive() {
 	let fixture = Fixture::new();
 	fixture.write("source\\a.txt", &data(1000, 1));
 	fixture.write("source\\b.txt", &data(2000, 2));
 
 	let summary = fixture.pack();
 
-	assert_eq!(summary.files, 2);
 	assert_eq!(summary.source_bytes, 3000);
 	assert_eq!(
 		summary.archive_bytes,

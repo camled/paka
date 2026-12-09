@@ -43,7 +43,6 @@ fn a_file_that_cannot_be_read_is_left_out_and_reported() {
 	drop(lock);
 
 	assert_eq!(failed_paths(&summary.failures), ["source\\locked.txt"]);
-	assert_eq!(summary.files, 1);
 	let archive = fixture.open();
 	assert!(!archive.entry(0).is_stored);
 	assert!(archive.entry(1).is_stored);
@@ -93,7 +92,7 @@ fn a_large_file_that_cannot_be_read_is_left_out_and_reported() {
 	drop(lock);
 
 	assert_eq!(failed_paths(&summary.failures), ["source\\locked.bin"]);
-	assert_eq!(summary.files, 0);
+	assert!(!fixture.open().entry(0).is_stored);
 }
 
 #[test]

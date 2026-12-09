@@ -1,20 +1,18 @@
-//! What the block map and the legend of a task window show: the work of the
-//! current stage, each stretch of it marked with the setting that compressed it.
-//! The counters tell only how much each setting packed in all, so the ribbon
-//! follows what they add from one reading to the next.
+//! What a map of the blocks shows, in the window and on the command line: the
+//! work of the current stage, each stretch of it marked with the setting
+//! that compressed it, and the duplicates after it. The counters tell only how much
+//! each setting packed in all, so the ribbon follows what they add from one reading
+//! to the next.
 
-use paka::{CodecSetting, SettingUse, Work};
-
-use crate::figures::NumberFormat;
-use crate::operation_report;
-use crate::preset;
+use crate::codec::CodecSetting;
+use crate::progress::{Counters, SettingUse, Stage, Work};
 
 /// Above this many stretches, neighbours merge in pairs; a block map never has
 /// more than a few hundred cells.
 const MOST_STRETCHES: usize = 1024;
 
 /// A stretch of the work of a stage and the setting that compressed it; none when
-/// nothing compressed it, as while comparing files or extracting.
+/// nothing compressed it, as while extracting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stretch {
 	/// Where it ends, in bytes of the work of the stage.
@@ -36,11 +34,14 @@ pub struct MapCell {
 	pub ratio: Option<f64>,
 }
 
-/// The stretches of the work of the current stage, and the settings as last read.
+/// The stretches of the work of the current stage, the settings as last read, and
+/// the duplicates the block map shows after the work.
 pub struct CodecRibbon {
 	stretches: Vec<Stretch>,
 	work: Work,
 	settings: Vec<SettingUse>,
+	/// The bytes of the duplicates, which the stage does not read.
+	duplicate_bytes: u64,
 }
 
 impl Default for CodecRibbon {
@@ -49,15 +50,26 @@ impl Default for CodecRibbon {
 			stretches: Vec::new(),
 			work: Work { done: 0, total: 0 },
 			settings: Vec::new(),
+			duplicate_bytes: 0,
 		}
 	}
 }
 
 impl CodecRibbon {
+	/// Follows the counters and the settings as just read: the work of the stage
+	/// and, while packing, the duplicates, which packing leaves out of its work.
+	pub fn follow(&mut self, counters: &Counters, settings: Vec<SettingUse>) {
+		self.record(counters.stage_work(), settings);
+		self.duplicate_bytes = match counters.stage {
+			Stage::Packing | Stage::Indexing => counters.duplicate_bytes,
+			_ => 0,
+		};
+	}
+
 	/// Follows the work of the stage and the settings as just read. The bytes done
 	/// since the last reading go to the setting that packed the most since, or to
 	/// that of the stretch before when none packed anything.
-	pub fn record(&mut self, work: Work, settings: Vec<SettingUse>) {
+	fn record(&mut self, work: Work, settings: Vec<SettingUse>) {
 		if work.done < self.work.done {
 			// A new stage counts its work anew.
 			self.stretches.clear();
@@ -69,9 +81,14 @@ impl CodecRibbon {
 		self.settings = settings;
 	}
 
-	/// The bytes of the work of the stage.
-	pub fn total_work(&self) -> u64 {
-		self.work.total
+	/// How many of `count` cells the work of the stage takes; the duplicates take
+	/// the rest.
+	pub fn work_cells(&self, count: usize) -> usize {
+		let whole = self.work.total + self.duplicate_bytes;
+		match whole {
+			0 => count,
+			_ => (count as f64 * self.work.total as f64 / whole as f64).round() as usize,
+		}
 	}
 
 	/// The setting of the latest stretch; none before the first, or when nothing
@@ -110,30 +127,6 @@ impl CodecRibbon {
 				ratio: widest.and_then(|index| self.ratio_of(index)),
 			}
 		})
-	}
-
-	/// The settings that packed more than a trace of the bytes, each with its name
-	/// and share of them, in the order of their first use.
-	pub fn legend(&self) -> impl Iterator<Item = (CodecSetting, String)> + '_ {
-		let format = NumberFormat::user();
-		let total = self.total_bytes();
-		self.noticeable_settings().map(move |used| {
-			let name = preset::setting_name(used.setting);
-			let share = format.percent(used.bytes, total);
-			(used.setting, format!("{name} {share}"))
-		})
-	}
-
-	fn noticeable_settings(&self) -> impl Iterator<Item = &SettingUse> {
-		let total = self.total_bytes();
-		self.settings
-			.iter()
-			.filter(move |used| operation_report::is_noticeable(used.bytes, total))
-	}
-
-	/// The bytes of the data the settings compressed, before compression.
-	fn total_bytes(&self) -> u64 {
-		self.settings.iter().map(|used| used.bytes).sum()
 	}
 
 	/// Where the stretch at `index` begins.
@@ -229,9 +222,8 @@ fn most_grown(before: &[SettingUse], now: &[SettingUse]) -> Option<CodecSetting>
 
 #[cfg(test)]
 mod tests {
-	use paka::Lzma2Level;
-
 	use super::*;
+	use crate::codec::Lzma2Level;
 
 	const ZSTD: CodecSetting = CodecSetting::Zstd {
 		level: 3,
@@ -377,12 +369,13 @@ mod tests {
 	}
 
 	#[test]
-	fn the_legend_names_each_setting_with_its_share_of_the_bytes() {
+	fn the_duplicates_take_the_cells_of_their_share_of_the_bytes() {
 		let mut ribbon = CodecRibbon::default();
-		ribbon.record(work(100), vec![used(ZSTD, 25), used(LZMA2, 75)]);
+		ribbon.record(work(30), vec![used(ZSTD, 30)]);
+		ribbon.duplicate_bytes = 300;
 
-		let settings: Vec<CodecSetting> = ribbon.legend().map(|(setting, _)| setting).collect();
+		let work_cells = ribbon.work_cells(4);
 
-		assert_eq!(settings, [ZSTD, LZMA2]);
+		assert_eq!(work_cells, 1);
 	}
 }

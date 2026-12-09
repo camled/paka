@@ -1,19 +1,20 @@
 //! The pictures of the progress, the figures and the file list of a task window,
 //! and the task they show. The block map shows the work of the current stage,
-//! coloured by the settings that compressed it, the legend names the settings,
-//! and the chart shows how fast the work went. The figures take the height of
+//! coloured by the settings that compressed it, and the duplicates; the figures of
+//! the settings and the duplicates are marked with their colours on the map. The
+//! chart shows how fast the work went. The figures take the height of
 //! their rows, the files the rest, but no less than a few rows.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use paka::report::Snapshot;
-use paka::{Counters, Failure, Outcome, SettingUse, Stage, Task, Work};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
+use paka::ribbon::CodecRibbon;
+use paka::{Counters, Failure, Outcome, SettingUse, Task};
+use windows::Win32::Foundation::{HWND, LRESULT};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NMCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use crate::codec_ribbon::CodecRibbon;
 use crate::controls::{Control, Fonts, Rectangle, Scale};
 use crate::file_list::FileList;
 use crate::job::Job;
@@ -22,9 +23,9 @@ use crate::messages;
 use crate::operation_report::{self, Ending, Totals};
 use crate::speed_chart::SpeedChart;
 use crate::strings::Text;
-use crate::table::{Row, Table};
+use crate::table::{Figure, Row, Table};
 use crate::taskbar::TaskbarProgress;
-use crate::theme::{self, BLOCK_MAP_HEIGHT, SPEED_CHART_HEIGHT, Theme};
+use crate::theme::{BLOCK_MAP_HEIGHT, SPEED_CHART_HEIGHT, Theme};
 
 /// The timer that ticks in the window while a task runs.
 const REFRESH_TIMER: usize = 1;
@@ -37,17 +38,12 @@ const LEAST_FILES_HEIGHT: i32 = 110;
 /// while they show it.
 pub struct ProgressView {
 	window: HWND,
-	legend: Control,
 	chart: Control,
 	map: Control,
-	/// What the legend and the block map show.
+	/// What the block map shows.
 	ribbon: RefCell<CodecRibbon>,
-	/// The rows the legend took when the window was last arranged.
-	legend_rows: Cell<usize>,
 	/// What the chart shows.
 	speed_chart: RefCell<SpeedChart>,
-	/// The bytes of the duplicates the block map shows after the work.
-	duplicate_bytes: Cell<u64>,
 	figures: Table,
 	files: FileList,
 	/// Where the pictures, the figures and the files go, in pixels.
@@ -66,13 +62,10 @@ impl ProgressView {
 		let scale = Scale::of(window);
 		ProgressView {
 			window,
-			legend: Control::owner_drawn(window),
 			chart: Control::owner_drawn(window),
 			map: Control::owner_drawn(window),
 			ribbon: RefCell::default(),
-			legend_rows: Cell::default(),
 			speed_chart: RefCell::default(),
-			duplicate_bytes: Cell::default(),
 			figures: Table::new(window, operation_report::LABELS),
 			files: FileList::new(window),
 			area: Cell::default(),
@@ -86,7 +79,6 @@ impl ProgressView {
 	}
 
 	pub fn set_fonts(&self, fonts: &Fonts) {
-		self.legend.set_font(fonts.small);
 		self.chart.set_font(fonts.small);
 		self.figures.set_font(fonts.text);
 		self.files.set_font(fonts.text);
@@ -110,7 +102,6 @@ impl ProgressView {
 	pub fn start(&self, task: Arc<dyn Task>) {
 		self.change_ribbon(|ribbon| *ribbon = CodecRibbon::default());
 		self.speed_chart.replace(SpeedChart::default());
-		self.duplicate_bytes.set(0);
 		self.chart.redraw();
 		self.job.replace(Some(Job::start(task, self.window)));
 		// SAFETY: the window is live; the timer is killed when the job ends.
@@ -146,8 +137,7 @@ impl ProgressView {
 			(snapshot, settings, disk_speed, rows)
 		});
 		if let Some((snapshot, settings, disk_speed, rows)) = shown {
-			self.follow_duplicates(&snapshot.counters);
-			self.follow_work(snapshot.counters.stage_work(), settings);
+			self.follow(&snapshot.counters, settings);
 			self.follow_speed(&snapshot, disk_speed);
 			self.taskbar.show(snapshot.fraction());
 			self.show_figures(&rows);
@@ -159,22 +149,25 @@ impl ProgressView {
 		let control = Control::from(item.hwndItem);
 		let ribbon = self.ribbon.borrow();
 		match control {
-			_ if control == self.legend => theme.draw_legend(item, &ribbon),
 			_ if control == self.chart => theme.draw_speed_chart(item, &self.speed_chart.borrow()),
-			_ if control == self.map => {
-				theme.draw_block_map(item, &ribbon, self.duplicate_bytes.get())
-			}
+			_ if control == self.map => theme.draw_block_map(item, &ribbon),
 			_ => return false,
 		}
 		true
 	}
 
+	/// Answers a custom draw notification of the figures, which draws their values
+	/// with their marks; `None` for the other controls.
+	pub fn draw_custom(&self, draw: &NMCUSTOMDRAW, theme: &Theme) -> Option<LRESULT> {
+		self.figures.draw_custom(draw, theme)
+	}
+
 	/// Adds the figures of the task that ended to the totals; returns how it ended.
 	pub fn finish(&self, result: Result<Outcome, paka::Error>) -> Ending {
 		if let Some(job) = self.job.take() {
-			// The legend and the map show the work the last tick of the timer missed.
+			// The map shows the work the last tick of the timer missed.
 			let progress = job.progress();
-			self.follow_work(progress.counters().stage_work(), progress.settings());
+			self.follow(&progress.counters(), progress.settings());
 			self.totals.borrow_mut().add(&job);
 		}
 		// SAFETY: the window is live; a timer that is no longer set is no harm.
@@ -213,20 +206,9 @@ impl ProgressView {
 		self.taskbar.clear();
 	}
 
-	/// Has the legend and the map show the work of the stage and the settings as just
-	/// read.
-	fn follow_work(&self, work: Work, settings: Vec<SettingUse>) {
-		self.change_ribbon(|ribbon| ribbon.record(work, settings));
-	}
-
-	/// Has the map show the duplicates after the work while packing, which leaves
-	/// them out of its work.
-	fn follow_duplicates(&self, counters: &Counters) {
-		let bytes = match counters.stage {
-			Stage::Packing | Stage::Indexing => counters.duplicate_bytes,
-			_ => 0,
-		};
-		self.duplicate_bytes.set(bytes);
+	/// Has the map show the counters and the settings as just read.
+	fn follow(&self, counters: &Counters, settings: Vec<SettingUse>) {
+		self.change_ribbon(|ribbon| ribbon.follow(counters, settings));
 	}
 
 	/// Has the chart show the speed as just read, in the colour of the setting
@@ -239,54 +221,37 @@ impl ProgressView {
 		self.chart.redraw();
 	}
 
-	/// Changes what the legend and the map show; the figures and the files make
-	/// room when the legend takes another number of rows.
+	/// Changes what the map shows.
 	fn change_ribbon(&self, change: impl FnOnce(&mut CodecRibbon)) {
 		change(&mut self.ribbon.borrow_mut());
 		self.map.redraw();
-		match self.legend_rows() == self.legend_rows.get() {
-			true => self.legend.redraw(),
-			false => self.arrange(),
-		}
-	}
-
-	fn legend_rows(&self) -> usize {
-		let ribbon = self.ribbon.borrow();
-		let width = self.area.get().width;
-		theme::legend_rows(self.legend, &ribbon, width, self.scale)
 	}
 
 	/// Shows the figures; the files make room when their number of rows changes.
-	fn show_figures(&self, rows: &[Row]) {
-		let is_resized = rows.len() != self.figures.row_count();
-		self.figures.show(rows);
+	fn show_figures(&self, figures: &[Figure]) {
+		let is_resized = figures.len() != self.figures.row_count();
+		self.figures.show(figures);
 		if is_resized {
 			self.arrange();
 		}
 	}
 
-	/// The chart at the top, the map and the legend under it take their heights,
-	/// the legend none while it has no rows; under them, the figures take the
-	/// height of their rows and the files the rest.
+	/// The chart at the top and the map under it take their heights; under them,
+	/// the figures take the height of their rows and the files the rest.
 	fn arrange(&self) {
 		let whole = self.area.get();
 		let mut top = whole.y;
-		self.legend_rows.set(self.legend_rows());
-		let pictures = [
+		for (picture, height) in [
 			(self.chart, SPEED_CHART_HEIGHT),
 			(self.map, BLOCK_MAP_HEIGHT),
-			(self.legend, theme::legend_height(self.legend_rows.get())),
-		];
-		for (picture, height) in pictures {
+		] {
 			let height = self.scale.pixels(height);
 			picture.place(Rectangle {
 				y: top,
 				height,
 				..whole
 			});
-			if height > 0 {
-				top += height + self.scale.pixels(GAP);
-			}
+			top += height + self.scale.pixels(GAP);
 		}
 		let area = Rectangle {
 			y: top,

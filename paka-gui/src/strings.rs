@@ -41,7 +41,6 @@ pub enum Text {
 	SpeedLabel = 35,
 	TimeLabel = 36,
 	CompressedLabel = 37,
-	TimeSharesLabel = 38,
 	CurrentLabel = 39,
 	StageScanning = 40,
 	StagePacking = 42,

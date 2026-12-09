@@ -110,7 +110,7 @@ pub struct Fonts {
 	pub text: HFONT,
 	/// For headings.
 	pub strong: HFONT,
-	/// For the notes of pictures, such as their legends.
+	/// For the notes of pictures, such as the speeds of the chart.
 	pub small: HFONT,
 }
 
@@ -366,18 +366,27 @@ impl Control {
 	/// A list view that asks its parent for the text of each row it draws.
 	pub fn virtual_list(parent: HWND, id: u16, columns: &[Column]) -> Self {
 		let style = LVS_OWNERDATA | LVS_SHOWSELALWAYS;
-		Self::list_view(parent, id, style, columns)
+		Self::list_view(parent, id, style, columns).with_label_tip()
 	}
 
 	/// A list view of rows given in advance, under column titles.
 	pub fn titled_table(parent: HWND, columns: &[Column]) -> Self {
-		Self::list_view(parent, ID_NONE, LVS_SINGLESEL, columns)
+		Self::list_view(parent, ID_NONE, LVS_SINGLESEL, columns).with_label_tip()
 	}
 
 	/// A list view of rows given in advance, without column titles.
 	pub fn table(parent: HWND, columns: &[Column]) -> Self {
 		let style = LVS_NOCOLUMNHEADER | LVS_SINGLESEL;
 		Self::list_view(parent, ID_NONE, style, columns)
+	}
+
+	/// The list view, showing the whole of a text it cuts short when the mouse
+	/// rests on it. A list that draws its texts itself cannot have the tip: the list
+	/// view measures them, and draws the tip, as if it drew them.
+	fn with_label_tip(self) -> Self {
+		let tip = LVS_EX_LABELTIP as usize;
+		self.send(LVM_SETEXTENDEDLISTVIEWSTYLE, tip, tip as isize);
+		self
 	}
 
 	fn list_view(parent: HWND, id: u16, style: u32, columns: &[Column]) -> Self {
@@ -387,8 +396,7 @@ impl Control {
 			..Recipe::new(WC_LISTVIEWW, "")
 		};
 		let list = Self::create(parent, &recipe);
-		// The label tip shows the whole of a text cut short.
-		let row_style = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP) as isize;
+		let row_style = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
 		list.send(LVM_SETEXTENDEDLISTVIEWSTYLE, 0, row_style);
 		let scale = Scale::of(parent);
 		for (position, column) in columns.iter().enumerate() {
@@ -492,11 +500,6 @@ impl Control {
 		let copied = self.send(CB_GETLBTEXT, position, buffer.as_mut_ptr() as isize);
 		buffer.truncate(copied.max(0) as usize);
 		buffer
-	}
-
-	/// Width of `text` in the font of the control, in pixels.
-	pub fn width_of(self, text: &str) -> i32 {
-		self.wide_width_of(&text.encode_utf16().collect::<Vec<u16>>())
 	}
 
 	fn wide_width_of(self, text: &[u16]) -> i32 {

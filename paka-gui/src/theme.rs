@@ -2,12 +2,15 @@
 //! switched while the windows are open. Besides choosing the system's dark
 //! variants of the controls, the windows draw their buttons themselves, which the
 //! system offers in light colours only, and the pictures of the progress of a
-//! task: its legend, its speed chart and its block map, coloured by the settings
-//! that compressed the data.
+//! task: its speed chart, its block map and the marks of its figures, coloured by
+//! the settings that compressed the data.
 
 use std::ffi::c_void;
 
-use paka::{CodecSetting, Lzma2Level};
+use paka::CodecSetting;
+use paka::colors::{self, MapColors, Rgb};
+use paka::report::Mark;
+use paka::ribbon::{CodecRibbon, MapCell};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -18,7 +21,6 @@ use windows::Win32::Graphics::Gdi::{
 	PS_DOT, PS_SOLID, Polyline, RoundRect, SRCCOPY, SelectClipRgn, SelectObject, SetBkColor,
 	SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
 };
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Controls::{
 	CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
 	CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, LVM_SETBKCOLOR,
@@ -33,16 +35,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::codec_ribbon::{CodecRibbon, MapCell};
 use crate::controls::{
 	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, MUTED_LABEL_ID, Scale, TIP_MARK_GAP, TIP_MARK_SIZE,
 };
 use crate::figures::NumberFormat;
 use crate::speed_chart::SpeedChart;
 
-/// Where the system keeps whether apps should be light.
-const PERSONALIZE_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-const APPS_USE_LIGHT_THEME: PCWSTR = w!("AppsUseLightTheme");
 /// What WM_SETTINGCHANGE carries when the user switches between light and dark.
 const COLOR_SET_CHANGE: &str = "ImmersiveColorSet";
 const LONGEST_CLASS_NAME: usize = 256;
@@ -50,12 +48,10 @@ const LONGEST_CLASS_NAME: usize = 256;
 const HEADER_TEXT_SUBCLASS: usize = 1;
 // Sizes at the design resolution.
 const CORNER_DIAMETER: i32 = 8;
-/// Between the square of a setting and its name.
-const SWATCH_GAP: i32 = 4;
-/// Height of a row of the legend of a task window, in its small font.
-const LEGEND_ROW_HEIGHT: i32 = 14;
-/// Between the settings of a row of the legend of a task window.
-const LEGEND_ITEM_GAP: i32 = 12;
+/// Between the mark of a value of a table and its text.
+const MARK_GAP: i32 = 4;
+/// Between the edges of a cell of a table and its value.
+const VALUE_MARGIN: i32 = 6;
 /// Height of the speed chart of a task window.
 pub const SPEED_CHART_HEIGHT: i32 = 56;
 /// Between the edge of the speed chart and what it draws.
@@ -70,20 +66,11 @@ const CHART_HEADROOM: f64 = 1.1;
 const READ_SPEED_TINT: f64 = 0.35;
 /// The block map of a task window has this many rows of square cells.
 const BLOCK_MAP_ROWS: i32 = 4;
-/// The side of a cell of the block map, and of the square that shows the colour
-/// of a setting in the legend.
+/// The side of a cell of the block map, and of the mark of a figure.
 const CELL_SIZE: i32 = 6;
 const CELL_GAP: i32 = 1;
 /// Height of the block map of a task window.
 pub const BLOCK_MAP_HEIGHT: i32 = BLOCK_MAP_ROWS * (CELL_SIZE + CELL_GAP) - CELL_GAP;
-/// How much a cell of data that did not compress at all fades towards the
-/// background; the better its data compressed, the less it fades.
-const UNCOMPRESSED_FADE: f64 = 0.6;
-/// The highest levels of Zstandard counted as fast, normal and strong; above them,
-/// the strongest.
-const FAST_ZSTD_LEVEL: i32 = 3;
-const NORMAL_ZSTD_LEVEL: i32 = 6;
-const STRONG_ZSTD_LEVEL: i32 = 12;
 const CHECK_MARK_THICKNESS: i32 = 2;
 /// The letter in the mark of a control that has a tip.
 const TIP_LETTER: &str = "i";
@@ -105,21 +92,7 @@ pub struct Palette {
 	accent: COLORREF,
 	accent_hot: COLORREF,
 	accent_text: COLORREF,
-	settings: SettingColors,
-}
-
-/// The colours of the settings of the codecs: cool for Zstandard, warm for LZMA2,
-/// the darker the stronger.
-#[derive(Clone, Copy)]
-struct SettingColors {
-	fast_zstd: COLORREF,
-	zstd: COLORREF,
-	strong_zstd: COLORREF,
-	strongest_zstd: COLORREF,
-	fast_lzma2: COLORREF,
-	normal_lzma2: COLORREF,
-	strong_lzma2: COLORREF,
-	maximum_lzma2: COLORREF,
+	map: MapColors,
 }
 
 const LIGHT: Palette = Palette {
@@ -135,16 +108,7 @@ const LIGHT: Palette = Palette {
 	accent: rgb(0x00, 0x5F, 0xB8),
 	accent_hot: rgb(0x19, 0x6E, 0xBF),
 	accent_text: rgb(0xFF, 0xFF, 0xFF),
-	settings: SettingColors {
-		fast_zstd: rgb(0x2A, 0xA1, 0x98),
-		zstd: rgb(0x1F, 0x7F, 0xC4),
-		strong_zstd: rgb(0x3B, 0x4F, 0xC4),
-		strongest_zstd: rgb(0x6A, 0x3F, 0xC1),
-		fast_lzma2: rgb(0xE0, 0xA0, 0x20),
-		normal_lzma2: rgb(0xD9, 0x70, 0x1F),
-		strong_lzma2: rgb(0xC0, 0x40, 0x2A),
-		maximum_lzma2: rgb(0xA8, 0x32, 0x6E),
-	},
+	map: MapColors::LIGHT,
 };
 
 const DARK: Palette = Palette {
@@ -160,17 +124,12 @@ const DARK: Palette = Palette {
 	accent: rgb(0x4C, 0xC2, 0xFF),
 	accent_hot: rgb(0x48, 0xB1, 0xE8),
 	accent_text: rgb(0x00, 0x00, 0x00),
-	settings: SettingColors {
-		fast_zstd: rgb(0x3C, 0xC9, 0xBD),
-		zstd: rgb(0x4C, 0xA8, 0xEC),
-		strong_zstd: rgb(0x74, 0x84, 0xF0),
-		strongest_zstd: rgb(0x9D, 0x7B, 0xF0),
-		fast_lzma2: rgb(0xF2, 0xBE, 0x4A),
-		normal_lzma2: rgb(0xF0, 0x90, 0x4A),
-		strong_lzma2: rgb(0xEE, 0x6A, 0x52),
-		maximum_lzma2: rgb(0xE0, 0x60, 0x9E),
-	},
+	map: MapColors::DARK,
 };
+
+fn colorref(Rgb { red, green, blue }: Rgb) -> COLORREF {
+	rgb(red, green, blue)
+}
 
 const fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
 	COLORREF(red as u32 | (green as u32) << 8 | (blue as u32) << 16)
@@ -188,96 +147,24 @@ fn mix(color: COLORREF, other: COLORREF, share: f64) -> COLORREF {
 	COLORREF(channel(0) | channel(8) | channel(16))
 }
 
-/// A setting of the legend of a task window, with its name and share, and where
-/// it goes: one after another, on the next row when the row has no room left.
-struct LegendItem {
-	setting: CodecSetting,
-	label: String,
-	/// From the left of the legend, in pixels.
-	left: i32,
-	row: usize,
-}
-
-/// How many rows the legend of `ribbon` takes when `legend` shows it in `width`
-/// pixels.
-pub fn legend_rows(legend: Control, ribbon: &CodecRibbon, width: i32, scale: Scale) -> usize {
-	legend_items(legend, ribbon, width, scale)
-		.last()
-		.map_or(0, |item| item.row + 1)
-}
-
-/// The settings of the legend of `ribbon`, which `legend` shows in `width`
-/// pixels, each where it goes.
-fn legend_items(
-	legend: Control,
-	ribbon: &CodecRibbon,
-	width: i32,
-	scale: Scale,
-) -> impl Iterator<Item = LegendItem> + '_ {
-	let swatch = scale.pixels(CELL_SIZE + SWATCH_GAP);
-	let gap = scale.pixels(LEGEND_ITEM_GAP);
-	let (mut left, mut row) = (0, 0);
-	ribbon.legend().map(move |(setting, label)| {
-		let item_width = swatch + legend.width_of(&label);
-		if left > 0 && left + item_width > width {
-			(left, row) = (0, row + 1);
-		}
-		let item = LegendItem {
-			setting,
-			label,
-			left,
-			row,
-		};
-		left += item_width + gap;
-		item
-	})
-}
-
-/// Height of a legend of `rows` rows, at the design resolution.
-pub fn legend_height(rows: usize) -> i32 {
-	rows as i32 * LEGEND_ROW_HEIGHT
-}
-
 impl Palette {
 	/// The colour of the data compressed with `setting`; the accent colour where
 	/// nothing compressed it.
 	fn setting_color(&self, setting: Option<CodecSetting>) -> COLORREF {
-		let colors = &self.settings;
-		match setting {
-			None => self.accent,
-			Some(CodecSetting::Zstd { level, .. }) if level <= FAST_ZSTD_LEVEL => colors.fast_zstd,
-			Some(CodecSetting::Zstd { level, .. }) if level <= NORMAL_ZSTD_LEVEL => colors.zstd,
-			Some(CodecSetting::Zstd { level, .. }) if level <= STRONG_ZSTD_LEVEL => {
-				colors.strong_zstd
-			}
-			Some(CodecSetting::Zstd { .. }) => colors.strongest_zstd,
-			Some(CodecSetting::Lzma2(level)) => match level {
-				Lzma2Level::Fast => colors.fast_lzma2,
-				Lzma2Level::Normal => colors.normal_lzma2,
-				Lzma2Level::Strong => colors.strong_lzma2,
-				Lzma2Level::Maximum => colors.maximum_lzma2,
-			},
-		}
+		setting.map_or(self.accent, |setting| colorref(self.map.of(setting)))
+	}
+
+	/// The colour of the done part of a cell of the block map: that of its
+	/// setting, the paler the less its bytes compressed.
+	fn cell_color(&self, cell: MapCell) -> COLORREF {
+		cell.setting.map_or(self.accent, |setting| {
+			colorref(self.map.of_compressed(setting, cell.ratio))
+		})
 	}
 
 	/// The variant the system sets for apps; light when it says nothing.
 	pub fn of_system() -> Self {
-		let mut is_light = 1u32;
-		let mut size = size_of::<u32>() as u32;
-		// SAFETY: the value is a DWORD, and the buffer is a live DWORD of the size
-		// the function is told.
-		let read = unsafe {
-			RegGetValueW(
-				HKEY_CURRENT_USER,
-				PERSONALIZE_KEY,
-				APPS_USE_LIGHT_THEME,
-				RRF_RT_REG_DWORD,
-				None,
-				Some((&raw mut is_light).cast::<c_void>()),
-				Some(&raw mut size),
-			)
-		};
-		match read.is_ok() && is_light == 0 {
+		match colors::apps_use_dark_theme() {
 			true => DARK,
 			false => LIGHT,
 		}
@@ -293,6 +180,16 @@ pub fn is_color_set_change(lparam: LPARAM) -> bool {
 	// SAFETY: a non-null parameter of WM_SETTINGCHANGE is a NUL-terminated string.
 	let area = unsafe { PCWSTR(lparam.0 as *const u16).to_string() };
 	area.is_ok_and(|area| area == COLOR_SET_CHANGE)
+}
+
+/// A value of a table to draw, and where and how.
+pub struct ValueCell<'a> {
+	pub hdc: HDC,
+	pub area: RECT,
+	pub text: &'a str,
+	pub mark: Option<Mark>,
+	pub font: HGDIOBJ,
+	pub color: COLORREF,
 }
 
 /// A palette with the brushes a window paints with.
@@ -364,13 +261,31 @@ impl Theme {
 		}
 	}
 
-	/// Draws the legend of the settings of a task window where [`legend_items`]
-	/// puts them: for each, a square of its colour, then its name and share.
-	pub fn draw_legend(&self, item: &DRAWITEMSTRUCT, ribbon: &CodecRibbon) {
-		let legend = Control::from(item.hwndItem);
-		self.draw_buffered(item, |painter, area| {
-			self.paint_legend(painter, area, ribbon, legend);
-		});
+	/// Draws a value of a table: its mark, if it has one, then its text, ending
+	/// with an ellipsis when it is longer than the cell. The mark is a square of
+	/// the colour of its setting, or hatched for the duplicates, as on the block map.
+	pub fn draw_value(&self, cell: &ValueCell) {
+		let painter = self.painter(cell.hdc);
+		let margin = self.scale.pixels(VALUE_MARGIN);
+		let mut text_left = cell.area.left + margin;
+		if let Some(mark) = cell.mark {
+			let square = square_at(text_left, &cell.area, self.scale.pixels(CELL_SIZE));
+			match mark {
+				Mark::Setting(setting) => {
+					painter.fill_color(&square, self.palette.setting_color(Some(setting)));
+				}
+				Mark::Duplicates => {
+					self.paint_duplicates(&painter, &square, &self.duplicates_hatch());
+				}
+			}
+			text_left = square.right + self.scale.pixels(MARK_GAP);
+		}
+		let text = RECT {
+			left: text_left,
+			right: cell.area.right - margin,
+			..cell.area
+		};
+		painter.text_at_left(&text, cell.text, cell.font, cell.color);
 	}
 
 	/// Draws the speed chart of a task window: a column for each sample, from the
@@ -389,14 +304,9 @@ impl Theme {
 	/// that compressed most of it, the fainter the worse its data compressed, and
 	/// filled from the bottom as far as it is done; then the cells of the duplicates,
 	/// hatched, which the stage does not read.
-	pub fn draw_block_map(
-		&self,
-		item: &DRAWITEMSTRUCT,
-		ribbon: &CodecRibbon,
-		duplicate_bytes: u64,
-	) {
+	pub fn draw_block_map(&self, item: &DRAWITEMSTRUCT, ribbon: &CodecRibbon) {
 		self.draw_buffered(item, |painter, area| {
-			self.paint_block_map(painter, area, ribbon, duplicate_bytes);
+			self.paint_block_map(painter, area, ribbon);
 		});
 	}
 
@@ -486,25 +396,13 @@ impl Theme {
 		painter.text_at_top_left(&plot, &label, font, palette.muted_text);
 	}
 
-	fn paint_block_map(
-		&self,
-		painter: &Painter,
-		area: RECT,
-		ribbon: &CodecRibbon,
-		duplicate_bytes: u64,
-	) {
-		let palette = &self.palette;
+	fn paint_block_map(&self, painter: &Painter, area: RECT, ribbon: &CodecRibbon) {
 		painter.fill(&area, &self.window_brush);
 		let cell_size = self.scale.pixels(CELL_SIZE);
 		let pitch = cell_size + self.scale.pixels(CELL_GAP);
 		let columns = (area.right - area.left + pitch - cell_size) / pitch;
 		let count = (columns * BLOCK_MAP_ROWS).max(0) as usize;
-		let work = ribbon.total_work();
-		let whole = work + duplicate_bytes;
-		let work_cells = match whole {
-			0 => count,
-			_ => (count as f64 * work as f64 / whole as f64).round() as usize,
-		};
+		let work_cells = ribbon.work_cells(count);
 		let cell_at = |index: usize| {
 			let (column, row) = (index as i32 / BLOCK_MAP_ROWS, index as i32 % BLOCK_MAP_ROWS);
 			let (left, top) = (area.left + column * pitch, area.top + row * pitch);
@@ -518,58 +416,33 @@ impl Theme {
 		for (index, cell) in ribbon.cells(work_cells).enumerate() {
 			self.draw_map_cell(painter, &cell_at(index), cell);
 		}
-		let duplicates = Brush::hatched(palette.muted_text);
+		let hatch = self.duplicates_hatch();
 		for index in work_cells..count {
-			let cell = cell_at(index);
-			painter.fill_color(&cell, palette.border);
-			painter.fill_transparent(&cell, &duplicates);
+			self.paint_duplicates(painter, &cell_at(index), &hatch);
 		}
+	}
+
+	/// What the cells of the duplicates are hatched with.
+	fn duplicates_hatch(&self) -> Brush {
+		Brush::hatched(colorref(self.palette.map.duplicates()))
+	}
+
+	/// Paints a square of the duplicates, hatched with `hatch`.
+	fn paint_duplicates(&self, painter: &Painter, square: &RECT, hatch: &Brush) {
+		painter.fill_color(square, colorref(self.palette.map.undone()));
+		painter.fill_transparent(square, hatch);
 	}
 
 	fn draw_map_cell(&self, painter: &Painter, area: &RECT, cell: MapCell) {
 		let palette = &self.palette;
-		painter.fill_color(area, palette.border);
+		painter.fill_color(area, colorref(palette.map.undone()));
 		let height = f64::from(area.bottom - area.top);
 		let done = RECT {
 			top: area.bottom - (height * cell.filled).round() as i32,
 			..*area
 		};
 		if done.top < done.bottom {
-			let fade = cell
-				.ratio
-				.map_or(0.0, |ratio| ratio.min(1.0) * UNCOMPRESSED_FADE);
-			let color = mix(palette.setting_color(cell.setting), palette.field, fade);
-			painter.fill_color(&done, color);
-		}
-	}
-
-	fn paint_legend(&self, painter: &Painter, area: RECT, ribbon: &CodecRibbon, legend: Control) {
-		painter.fill(&area, &self.window_brush);
-		let pixels = |size| self.scale.pixels(size);
-		let font = legend.font();
-		let width = area.right - area.left;
-		for LegendItem {
-			setting,
-			label,
-			left,
-			row,
-		} in legend_items(legend, ribbon, width, self.scale)
-		{
-			let top = area.top + row as i32 * pixels(LEGEND_ROW_HEIGHT);
-			let cell = RECT {
-				left: area.left + left,
-				top,
-				right: area.right,
-				bottom: top + pixels(LEGEND_ROW_HEIGHT),
-			};
-			let color = self.palette.setting_color(Some(setting));
-			let swatch = square_at(cell.left, &cell, pixels(CELL_SIZE));
-			painter.fill_color(&swatch, color);
-			let text = RECT {
-				left: swatch.right + pixels(SWATCH_GAP),
-				..cell
-			};
-			painter.text_at_left(&text, &label, font, self.palette.muted_text);
+			painter.fill_color(&done, palette.cell_color(cell));
 		}
 	}
 
@@ -967,6 +840,11 @@ impl Painter {
 		(font, color): (HGDIOBJ, COLORREF),
 		alignment: DRAW_TEXT_FORMAT,
 	) {
+		// An empty slice reaches DrawTextW as a dangling pointer, which it reads
+		// with an end ellipsis and fails on.
+		if text.is_empty() {
+			return;
+		}
 		let mut text: Vec<u16> = text.encode_utf16().collect();
 		let mut area = *area;
 		// SAFETY: the device context belongs to the control being drawn; the font

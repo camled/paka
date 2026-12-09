@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use paka::Selection;
 use paka_naming::is_archive;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::{
 	LVIF_TEXT, LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW,
-	LVNI_SELECTED, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
+	LVNI_SELECTED, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -31,7 +31,8 @@ use crate::extract_window;
 use crate::layout::{Frame, GAP, LABEL_HEIGHT, ROW_HEIGHT, SECTION_GAP};
 use crate::listing::{self, Listing, Sorting, columns};
 use crate::strings::Text;
-use crate::table::Table;
+use crate::table::{Figure, Table};
+use crate::theme::Theme;
 use crate::top_window::{self, Blueprint, Handler};
 
 /// The part of the WM_ACTIVATE parameter that says whether the window is active.
@@ -129,6 +130,10 @@ impl Handler for MainWindow {
 			_ => return false,
 		}
 		true
+	}
+
+	fn draw_custom(&self, draw: &NMCUSTOMDRAW, theme: &Theme) -> Option<LRESULT> {
+		self.statistics.draw_custom(draw, theme)
 	}
 }
 
@@ -238,7 +243,8 @@ impl MainWindow {
 			.as_ref()
 			.map_or_else(Sorting::default, Listing::sorting);
 		let listing = Listing::open(path, sorting)?;
-		self.statistics.show(&listing.statistics());
+		let statistics: Vec<Figure> = listing.statistics().into_iter().map(Figure::from).collect();
+		self.statistics.show(&statistics);
 		self.listing.replace(Some(listing));
 		self.files
 			.mark_sorted_column(sorting.column, sorting.is_descending);

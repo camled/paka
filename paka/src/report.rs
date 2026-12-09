@@ -4,13 +4,53 @@
 use std::iter;
 use std::time::{Duration, Instant};
 
+use crate::codec::CodecSetting;
 use crate::pack::{PackOptions, PackSummary};
 use crate::progress::{Counters, SettingUse, Stage};
 use crate::regulator::Tuning;
 use crate::win32;
 
 /// A labelled line of a report.
-pub type Row = (&'static str, String);
+pub struct Row {
+	pub label: &'static str,
+	pub value: String,
+	/// What the value is marked with, in the colours of the block map.
+	pub mark: Option<Mark>,
+}
+
+/// What a line of figures is about, which its mark shows in the colours of the
+/// block map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+	/// The data compressed with the setting.
+	Setting(CodecSetting),
+	/// The files stored with others of the same contents.
+	Duplicates,
+}
+
+impl Row {
+	fn new(label: &'static str, value: String) -> Self {
+		Row {
+			label,
+			value,
+			mark: None,
+		}
+	}
+}
+
+/// What the live statistics show besides the counters.
+pub struct LiveFacts<'a> {
+	/// The file being processed.
+	pub current_path: &'a str,
+	/// The settings the blocks were compressed with so far.
+	pub settings: &'a [SettingUse],
+	/// What the automatic choice prices the codec's time by, once packing measured
+	/// the disks.
+	pub tuning: Option<Tuning>,
+	/// How many logical processors the process kept busy on average since the task
+	/// started.
+	pub busy_processors: f64,
+}
 
 const LABEL_WIDTH: usize = 17;
 const UNKNOWN: &str = "—";
@@ -102,12 +142,13 @@ impl Snapshot {
 		}
 	}
 
-	/// The live statistics; always the same rows in the same order.
-	pub fn rows(&self, current_path: &str) -> Vec<Row> {
+	/// The live statistics, with `facts` besides the counters; a row only for what
+	/// the operation found or tried, as in the summary.
+	pub fn rows(&self, facts: &LiveFacts) -> Vec<Row> {
 		let counters = &self.counters;
 		let work = counters.stage_work();
 		let mut rows = vec![
-			(
+			Row::new(
 				"Stage",
 				format!(
 					"{}, threads: {}",
@@ -115,7 +156,7 @@ impl Snapshot {
 					counters.threads
 				),
 			),
-			(
+			Row::new(
 				"Progress",
 				format!(
 					"{} of {} ({})",
@@ -124,11 +165,16 @@ impl Snapshot {
 					percent(work.done, work.total)
 				),
 			),
-			(
-				"Time",
+		];
+		rows.extend(lines(
+			"Time",
+			[
 				format!("{}, left: {}", clock(self.elapsed), self.time_left()),
-			),
-			(
+				time_shares(counters),
+			],
+		));
+		rows.extend([
+			Row::new(
 				"Speed",
 				format!(
 					"{}, average: {}",
@@ -136,27 +182,30 @@ impl Snapshot {
 					speed(self.average_speed)
 				),
 			),
-			(
+			Row::new(
 				"Files",
 				format!(
-					"{} of {}, directories: {}, skipped: {}",
+					"{} of {}, skipped: {}",
 					count(counters.files_done),
 					count(counters.files_total),
-					count(counters.directories),
 					count(counters.skipped)
 				),
 			),
-			(
-				"Compressed",
-				format!(
-					"{} ({} of the original)",
-					bytes(counters.packed_bytes),
-					percent(counters.packed_bytes, counters.bytes_done)
-				),
+		]);
+		rows.extend(duplicates(counters));
+		rows.push(Row::new(
+			"Compressed",
+			format!(
+				"{} ({} of the data)",
+				bytes(counters.packed_bytes),
+				percent(counters.packed_bytes, counters.bytes_done)
 			),
-		];
-		rows.push(time_spent(counters));
-		rows.push(("Current", current_path.to_owned()));
+		));
+		rows.extend(setting_shares(facts.settings));
+		rows.extend(choices(counters));
+		rows.push(processors(facts.busy_processors));
+		rows.extend(facts.tuning.map(tuning_lines).into_iter().flatten());
+		rows.push(Row::new("Current file", facts.current_path.to_owned()));
 		rows
 	}
 
@@ -177,10 +226,10 @@ pub(crate) struct PackReport<'a> {
 	pub counters: Counters,
 	/// The options packing ran with.
 	pub options: PackOptions,
-	/// Duration of scanning.
-	pub scan_time: Duration,
-	/// Duration of packing, index included.
-	pub pack_time: Duration,
+	/// How many files and folders packing skipped.
+	pub skipped: usize,
+	/// Duration of scanning and packing, index included.
+	pub time: Duration,
 	/// What the automatic choice priced the codec's time by in the end, if packing
 	/// measured the disks.
 	pub tuning: Option<Tuning>,
@@ -189,105 +238,102 @@ pub(crate) struct PackReport<'a> {
 }
 
 impl PackReport<'_> {
-	/// The summary of the packing.
+	/// The summary of the packing, row for row as the task window shows it, after
+	/// the settings, which the window shows in its fields.
 	pub(crate) fn rows(&self) -> Vec<Row> {
 		let summary = self.summary;
-		let mut rows = vec![(
-			"Files",
-			format!(
-				"{}, directories: {}",
-				count(summary.files),
-				count(self.counters.directories)
-			),
-		)];
-		rows.extend(self.duplicates());
-		rows.extend([
-			("Skipped", count(self.counters.skipped)),
-			(
-				"Size",
+		let mut rows = vec![
+			Row::new(
+				"Settings",
 				format!(
-					"{} packed to {} ({})",
-					bytes(summary.source_bytes),
-					bytes(summary.archive_bytes),
-					percent(summary.archive_bytes, summary.source_bytes)
+					"{}, threads: {}",
+					self.options.compression, self.options.threads
 				),
 			),
-			("Blocks", count(u64::from(summary.blocks))),
-		]);
+			Row::new("Result", result(self.skipped)),
+			Row::new(
+				"Size",
+				size_change(summary.source_bytes, summary.archive_bytes),
+			),
+		];
 		rows.extend(lines(
 			"Time",
-			[
-				seconds(self.scan_time + self.pack_time),
-				format!("scanning: {}", seconds(self.scan_time)),
-				format!("packing: {}", seconds(self.pack_time)),
-				format!("index: {}", seconds(summary.index_time)),
-			],
+			[clock(self.time), time_shares(&self.counters)],
 		));
-		rows.push((
+		rows.push(Row::new(
 			"Speed",
-			speed(average_speed(summary.source_bytes, self.pack_time)),
+			speed(average_speed(summary.source_bytes, self.time)),
 		));
-		rows.push((
-			"Settings",
-			format!(
-				"{}, threads: {}",
-				self.options.compression, self.options.threads
-			),
-		));
+		rows.extend(duplicates(&self.counters));
 		rows.extend(setting_shares(&summary.settings));
-		rows.extend(self.choices());
-		rows.push(("Processors", self.busy_processors()));
-		rows.push(time_spent(&self.counters));
+		rows.extend(choices(&self.counters));
+		rows.push(processors(busy_processors(self.cpu_time, self.time)));
 		rows.extend(self.tuning.map(tuning_lines).into_iter().flatten());
 		rows
 	}
+}
 
-	/// How many logical processors the process kept busy on average.
-	fn busy_processors(&self) -> String {
-		let seconds = (self.scan_time + self.pack_time).as_secs_f64();
-		let busy = match seconds {
-			0.0 => 0.0,
-			seconds => self.cpu_time.as_secs_f64() / seconds,
-		};
-		format!("{busy:.1} of {} busy on average", crate::default_threads())
+/// How many logical processors a process kept busy on average while it took
+/// `cpu_time` in `time`.
+pub fn busy_processors(cpu_time: Duration, time: Duration) -> f64 {
+	match time.as_secs_f64() {
+		0.0 => 0.0,
+		seconds => cpu_time.as_secs_f64() / seconds,
 	}
+}
 
-	/// The duplicates, if packing found any.
-	fn duplicates(&self) -> Option<Row> {
-		let counters = &self.counters;
-		(counters.duplicate_files > 0).then(|| {
-			(
-				"Duplicate files",
-				format!(
-					"{} ({})",
-					count(counters.duplicate_files),
-					bytes(counters.duplicate_bytes)
-				),
-			)
-		})
+/// That the task is done, and how many files and folders it skipped, if any.
+fn result(skipped: usize) -> String {
+	match skipped {
+		0 => "Done".to_owned(),
+		_ => format!("Done, {} skipped", count(skipped as u64)),
 	}
+}
 
-	/// What packing found and tried besides the codecs, where it found or tried
-	/// anything.
-	fn choices(&self) -> Vec<Row> {
-		let counters = &self.counters;
-		let mut rows = Vec::new();
-		if counters.incompressible_bytes > 0 {
-			rows.push(("Incompressible", bytes(counters.incompressible_bytes)));
-		}
-		if counters.trials > 0 || counters.moves > 0 {
-			rows.push((
-				"Trials",
-				format!(
-					"{}, better: {}, method changes: {}",
-					count(counters.trials),
-					count(counters.won_trials),
-					count(counters.moves)
-				),
-			));
-		}
-		rows
+fn processors(busy: f64) -> Row {
+	Row::new(
+		"Processors",
+		format!("{busy:.1} of {} busy on average", crate::default_threads()),
+	)
+}
+
+/// The duplicates, if packing found any.
+fn duplicates(counters: &Counters) -> Option<Row> {
+	(counters.duplicate_files > 0).then(|| Row {
+		mark: Some(Mark::Duplicates),
+		..Row::new(
+			"Duplicate files",
+			format!(
+				"{} ({})",
+				count(counters.duplicate_files),
+				bytes(counters.duplicate_bytes)
+			),
+		)
+	})
+}
+
+/// What packing found and tried besides the codecs, where it found or tried
+/// anything.
+fn choices(counters: &Counters) -> Vec<Row> {
+	let mut rows = Vec::new();
+	if counters.incompressible_bytes > 0 {
+		rows.push(Row::new(
+			"Incompressible",
+			bytes(counters.incompressible_bytes),
+		));
 	}
+	if counters.trials > 0 || counters.moves > 0 {
+		rows.push(Row::new(
+			"Trials",
+			format!(
+				"{}, better: {}, method changes: {}",
+				count(counters.trials),
+				count(counters.won_trials),
+				count(counters.moves)
+			),
+		));
+	}
+	rows
 }
 
 /// How fast the disks gave the blocks of every thread reading at once and one
@@ -307,58 +353,78 @@ fn tuning_lines(tuning: Tuning) -> Vec<Row> {
 	)
 }
 
-/// A row for every setting the blocks were compressed with: the bytes it packed
-/// and what to.
+/// A row for every setting the blocks were compressed with, but for those that
+/// packed only a trace of the bytes: the bytes it packed and what to.
 fn setting_shares(settings: &[SettingUse]) -> Vec<Row> {
-	let share = |used: &SettingUse| {
-		format!(
-			"{}: {} packed to {} ({})",
-			used.setting,
-			bytes(used.bytes),
-			bytes(used.packed_bytes),
-			percent(used.packed_bytes, used.bytes)
+	let total = settings.iter().map(|used| used.bytes).sum();
+	let share = |used: &SettingUse| Row {
+		mark: Some(Mark::Setting(used.setting)),
+		..Row::new(
+			"",
+			format!(
+				"{}: {}",
+				used.setting,
+				size_change(used.bytes, used.packed_bytes)
+			),
 		)
 	};
-	lines("Compression", settings.iter().map(share))
+	let shown = settings
+		.iter()
+		.filter(|used| is_noticeable(used.bytes, total));
+	labelled("Compression", shown.map(share))
 }
 
 /// The figures of a finished extraction.
 pub(crate) struct ExtractReport {
 	/// The counters read after extracting.
 	pub counters: Counters,
+	/// How many files and folders extracting skipped.
+	pub skipped: usize,
 	/// Duration of the extraction.
 	pub time: Duration,
+	/// The processor time the process took in extracting.
+	pub cpu_time: Duration,
 }
 
 impl ExtractReport {
-	/// The summary of the extraction.
+	/// The summary of the extraction, row for row as the task window shows it, after
+	/// the settings.
 	pub(crate) fn rows(&self) -> Vec<Row> {
 		let counters = &self.counters;
-		vec![
-			("Files", count(counters.files_done)),
-			("Skipped", count(counters.skipped)),
-			(
+		let mut rows = vec![
+			Row::new("Settings", format!("threads: {}", counters.threads)),
+			Row::new("Result", result(self.skipped)),
+			Row::new(
 				"Size",
 				format!(
-					"{} unpacked from {}",
+					"{} → {} ({})",
+					bytes(counters.packed_bytes),
 					bytes(counters.extracted_bytes),
-					bytes(counters.packed_bytes)
+					percent(counters.packed_bytes, counters.extracted_bytes)
 				),
 			),
-			("Time", seconds(self.time)),
-			(
+		];
+		rows.extend(lines("Time", [clock(self.time), time_shares(counters)]));
+		rows.extend([
+			Row::new(
 				"Speed",
 				speed(average_speed(counters.bytes_done, self.time)),
 			),
-			("Settings", format!("threads: {}", counters.threads)),
-			time_spent(counters),
-		]
+			processors(busy_processors(self.cpu_time, self.time)),
+		]);
+		rows
 	}
 }
 
 /// A row as one line of text; the values of consecutive rows line up.
 pub fn line(row: &Row) -> String {
-	format!("{:<LABEL_WIDTH$}{}", row.0, row.1)
+	format!("{:<LABEL_WIDTH$}{}", row.label, row.value)
+}
+
+/// Whether `bytes` of `total` are more than a trace worth showing: more than half
+/// a percent.
+pub fn is_noticeable(bytes: u64, total: u64) -> bool {
+	bytes > total / 200
 }
 
 /// A size with a binary unit, such as `12.4 GB`.
@@ -404,10 +470,22 @@ fn clock(duration: Duration) -> String {
 	format!("{}:{:02}", total / 60, total % 60)
 }
 
+/// What `original` bytes were packed to, and how much of them that is, such as
+/// `2.6 GB → 590.3 MB (22%)`.
+fn size_change(original: u64, packed: u64) -> String {
+	format!(
+		"{} → {} ({})",
+		bytes(original),
+		bytes(packed),
+		percent(packed, original)
+	)
+}
+
+/// `part` of `whole` in whole percents, such as `98%`.
 fn percent(part: u64, whole: u64) -> String {
 	match whole {
 		0 => UNKNOWN.to_owned(),
-		_ => format!("{:.1}%", part as f64 * 100.0 / whole as f64),
+		_ => format!("{:.0}%", part as f64 * 100.0 / whole as f64),
 	}
 }
 
@@ -416,7 +494,8 @@ fn speed(bytes_per_second: f64) -> String {
 	format!("{}/s", bytes(bytes_per_second.round() as u64))
 }
 
-fn average_speed(bytes: u64, time: Duration) -> f64 {
+/// How many bytes a second went through on average when `bytes` took `time`.
+pub fn average_speed(bytes: u64, time: Duration) -> f64 {
 	match time.as_secs_f64() {
 		0.0 => 0.0,
 		seconds => bytes as f64 / seconds,
@@ -425,7 +504,7 @@ fn average_speed(bytes: u64, time: Duration) -> f64 {
 
 fn stage_name(stage: Stage) -> &'static str {
 	match stage {
-		Stage::Scanning => "Scanning",
+		Stage::Scanning => "Looking for files",
 		Stage::Packing => "Packing",
 		Stage::Indexing => "Writing the index",
 		Stage::Extracting => "Extracting",
@@ -433,29 +512,32 @@ fn stage_name(stage: Stage) -> &'static str {
 }
 
 /// Where the worker threads spent their time.
-fn time_spent(counters: &Counters) -> Row {
+fn time_shares(counters: &Counters) -> String {
 	let codec = match counters.stage {
 		Stage::Extracting => "decompressing",
 		_ => "compressing",
 	};
 	let total = (counters.read_time + counters.codec_time + counters.write_time).as_nanos() as u64;
 	let share = |time: Duration| percent(time.as_nanos() as u64, total);
-	(
-		"Time spent",
-		format!(
-			"reading: {}, {codec}: {}, writing: {}",
-			share(counters.read_time),
-			share(counters.codec_time),
-			share(counters.write_time)
-		),
+	format!(
+		"reading: {}, {codec}: {}, writing: {}",
+		share(counters.read_time),
+		share(counters.codec_time),
+		share(counters.write_time)
 	)
 }
 
 /// The values under one label, one a row.
 fn lines(label: &'static str, values: impl IntoIterator<Item = String>) -> Vec<Row> {
-	iter::once(label)
-		.chain(iter::repeat(""))
-		.zip(values)
+	labelled(label, values.into_iter().map(|value| Row::new("", value)))
+}
+
+/// The rows with `label` on the first.
+fn labelled(label: &'static str, rows: impl IntoIterator<Item = Row>) -> Vec<Row> {
+	let labels = iter::once(label).chain(iter::repeat(""));
+	labels
+		.zip(rows)
+		.map(|(label, row)| Row { label, ..row })
 		.collect()
 }
 

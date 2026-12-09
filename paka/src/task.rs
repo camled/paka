@@ -87,27 +87,24 @@ impl Task for PackTask {
 	}
 
 	fn run(&self) -> Result<Outcome, Error> {
-		let scan_started = Instant::now();
+		let started = Instant::now();
 		let cpu_started = process_cpu_time();
 		let scanned = scan(&self.sources, self.options.threads, &self.progress)?;
 		let scan = self.scan.get_or_init(|| scanned);
-		let scan_time = scan_started.elapsed();
-		let pack_started = Instant::now();
-		let summary = (self.packing)(scan, &self.archive, &self.options, &self.progress)?;
+		let mut summary = (self.packing)(scan, &self.archive, &self.options, &self.progress)?;
+		let mut failures = scan.failures().to_vec();
+		failures.append(&mut summary.failures);
 		let report = PackReport {
 			summary: &summary,
 			counters: self.progress.counters(),
 			options: self.options,
-			scan_time,
-			pack_time: pack_started.elapsed(),
+			skipped: failures.len(),
+			time: started.elapsed(),
 			tuning: self.progress.tuning(),
 			cpu_time: process_cpu_time() - cpu_started,
 		};
-		let rows = report.rows();
-		let mut failures = scan.failures().to_vec();
-		failures.extend(summary.failures);
 		Ok(Outcome {
-			summary: rows,
+			summary: report.rows(),
 			failures,
 		})
 	}
@@ -147,12 +144,15 @@ impl Task for ExtractTask {
 
 	fn run(&self) -> Result<Outcome, Error> {
 		let started = Instant::now();
+		let cpu_started = process_cpu_time();
 		let failures = self
 			.archive
 			.extract(&self.selection, &self.options, &self.progress)?;
 		let report = ExtractReport {
 			counters: self.progress.counters(),
+			skipped: failures.len(),
 			time: started.elapsed(),
+			cpu_time: process_cpu_time() - cpu_started,
 		};
 		Ok(Outcome {
 			summary: report.rows(),

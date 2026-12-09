@@ -12,7 +12,7 @@ use paka::{
 };
 
 use crate::arguments::DEFAULT_FIXED_BLOCK_SIZE;
-use crate::panel::watch;
+use crate::panel::{print_summary, watch};
 
 /// Whether a command that ran to its end did all of its work.
 pub enum Completion {
@@ -170,9 +170,7 @@ impl Command for Extract {
 /// Runs a task under the live statistics, then prints its summary and what it skipped.
 fn run_watched(task: &dyn Task) -> Result<Completion, Error> {
 	let outcome = watch(task)?;
-	for row in &outcome.summary {
-		eprintln!("{}", report::line(row));
-	}
+	print_summary(&outcome.summary);
 	for failure in &outcome.failures {
 		eprintln!("{failure}");
 	}

@@ -116,14 +116,7 @@ fn packing_prints_a_summary_to_the_error_stream_only() {
 
 	assert!(stdout(&packed).is_empty());
 	let summary = stderr(&packed);
-	for label in [
-		"Files",
-		"Size",
-		"Speed",
-		"Time spent",
-		"Settings",
-		"Skipped",
-	] {
+	for label in ["Settings", "Result", "Size", "Time", "Speed"] {
 		assert!(
 			summary.lines().any(|line| line.starts_with(label)),
 			"{label} is missing in:\n{summary}"
