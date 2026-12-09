@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use paka::{Archive, Error, PackedSize, Statistics, report};
+use paka::{Archive, Error, Statistics, report};
 use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
 use crate::controls::{Column, Control, Scale};
@@ -164,7 +164,7 @@ impl Listing {
 	fn order_rows(&mut self) {
 		let key: fn(&Archive, u32) -> u64 = match self.sorting.column {
 			SIZE_COLUMN => |archive, file| archive.entry(file).size,
-			PACKED_COLUMN => |archive, file| bytes(own_packed_size(archive, file)),
+			PACKED_COLUMN => own_packed_size,
 			MODIFIED_COLUMN => |archive, file| archive.entry(file).modified,
 			// Files are numbered in path order.
 			_ => |_, _| 0,
@@ -198,7 +198,7 @@ impl Listing {
 			SIZE_COLUMN => format.bytes(entry.size),
 			PACKED_COLUMN if !entry.is_stored => UNKNOWN.to_owned(),
 			PACKED_COLUMN if self.archive.original(file).is_some() => Text::DuplicateMark.load(),
-			PACKED_COLUMN => format.bytes(bytes(self.archive.packed_size(file))),
+			PACKED_COLUMN => format.bytes(self.archive.packed_size(file)),
 			_ => report::timestamp(entry.modified),
 		}
 	}
@@ -209,7 +209,7 @@ impl Listing {
 		let (mut size, mut packed) = (0, 0);
 		for &file in &self.rows {
 			size += self.archive.entry(file).size;
-			packed += bytes(own_packed_size(&self.archive, file));
+			packed += own_packed_size(&self.archive, file);
 		}
 		Text::StatusLine.format(&[
 			&format.count(self.rows.len() as u64),
@@ -274,16 +274,10 @@ impl Listing {
 
 /// How many bytes of the archive hold the data of a file and of no file before it:
 /// none for a duplicate, whose data its original holds.
-fn own_packed_size(archive: &Archive, file: u32) -> PackedSize {
+fn own_packed_size(archive: &Archive, file: u32) -> u64 {
 	match archive.original(file) {
-		Some(_) => PackedSize::Exact(0),
+		Some(_) => 0,
 		None => archive.packed_size(file),
-	}
-}
-
-fn bytes(size: PackedSize) -> u64 {
-	match size {
-		PackedSize::Exact(bytes) | PackedSize::Estimated(bytes) => bytes,
 	}
 }
 

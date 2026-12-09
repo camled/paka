@@ -44,7 +44,7 @@ mod workers;
 
 use std::thread;
 
-pub use archive::{Archive, Entry, PackedSize, Selection};
+pub use archive::{Archive, Entry, Selection};
 pub use choice::Preference;
 pub use codec::{CodecSetting, Lzma2Level, ZSTD_LEVELS};
 pub use contents::ContentReader;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, fixed};
-use paka::{Archive, ContentReader, PackedSize, Statistics};
+use paka::{Archive, ContentReader, Statistics};
 
 /// Seconds between 1601-01-01, where FILETIME starts, and the Unix epoch.
 const FILETIME_EPOCH_OFFSET: u64 = 11_644_473_600;
@@ -261,7 +261,7 @@ fn selecting_a_path_that_is_not_archived_is_an_error() {
 }
 
 #[test]
-fn a_file_with_blocks_of_its_own_has_an_exact_packed_size() {
+fn a_file_with_blocks_of_its_own_has_the_packed_size_of_its_blocks() {
 	let fixture = Fixture::new();
 	fixture.write("source\\large.bin", &data(5 * MEBIBYTE, 1));
 	fixture.pack();
@@ -269,11 +269,11 @@ fn a_file_with_blocks_of_its_own_has_an_exact_packed_size() {
 	let archive = fixture.open();
 
 	let packed = archive.statistics().packed;
-	assert_eq!(archive.packed_size(0), PackedSize::Exact(packed));
+	assert_eq!(archive.packed_size(0), packed);
 }
 
 #[test]
-fn files_sharing_a_block_have_packed_sizes_estimated_in_proportion_to_their_sizes() {
+fn files_sharing_a_block_have_packed_sizes_in_proportion_to_their_sizes() {
 	let fixture = Fixture::new();
 	fixture.write("source\\a.bin", &data(30 * KIBIBYTE, 1));
 	fixture.write("source\\b.bin", &data(10 * KIBIBYTE, 2));
@@ -282,22 +282,19 @@ fn files_sharing_a_block_have_packed_sizes_estimated_in_proportion_to_their_size
 	let archive = fixture.open();
 
 	let packed = archive.statistics().packed;
-	assert_eq!(
-		archive.packed_size(0),
-		PackedSize::Estimated(packed * 3 / 4)
-	);
-	assert_eq!(archive.packed_size(1), PackedSize::Estimated(packed / 4));
+	assert_eq!(archive.packed_size(0), packed * 3 / 4);
+	assert_eq!(archive.packed_size(1), packed / 4);
 }
 
 #[test]
-fn an_empty_file_alone_in_a_block_has_an_exact_packed_size_of_zero() {
+fn an_empty_file_alone_in_a_block_has_a_packed_size_of_zero() {
 	let fixture = Fixture::new();
 	fixture.write("source\\empty.txt", b"");
 	fixture.pack();
 
 	let archive = fixture.open();
 
-	assert_eq!(archive.packed_size(0), PackedSize::Exact(0));
+	assert_eq!(archive.packed_size(0), 0);
 }
 
 #[test]

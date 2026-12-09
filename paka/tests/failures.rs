@@ -7,7 +7,7 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::time::{Duration, SystemTime};
 
 use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, failed_paths, fixed, fixed_codec};
-use paka::{Archive, CodecSetting, Error, PackOptions, PackedSize, Progress, default_threads};
+use paka::{Archive, CodecSetting, Error, PackOptions, Progress, default_threads};
 
 const SHARE_WITH_NO_ONE: u32 = 0;
 /// A position inside the first block: just past the archive header.
@@ -58,7 +58,7 @@ fn a_file_left_out_takes_nothing_and_is_counted_as_unstored() {
 
 	let archive = fixture.open();
 
-	assert_eq!(archive.packed_size(0), PackedSize::Exact(0));
+	assert_eq!(archive.packed_size(0), 0);
 	assert_eq!(archive.statistics().unstored, 1);
 }
 

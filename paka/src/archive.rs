@@ -47,16 +47,6 @@ pub struct Entry<'a> {
 	pub is_stored: bool,
 }
 
-/// How many bytes of an archive hold the data of a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PackedSize {
-	/// The file has blocks of its own, or no data in the archive: what they take.
-	Exact(u64),
-	/// The file shares a block with other files: its share of the block in
-	/// proportion to its size.
-	Estimated(u64),
-}
-
 /// The part of an archive to extract.
 #[derive(Clone)]
 pub struct Selection {
@@ -102,27 +92,29 @@ impl Archive {
 		}
 	}
 
-	/// How many bytes of the archive hold the data of a file.
+	/// How many bytes of the archive hold the data of a file: what its own blocks
+	/// take, or its share of a block it shares with other files, in proportion to
+	/// its size.
 	///
 	/// # Panics
 	///
 	/// If `file` is not below [`Archive::file_count`].
-	pub fn packed_size(&self, file: u32) -> PackedSize {
+	pub fn packed_size(&self, file: u32) -> u64 {
 		let index = &self.index;
 		let block = index.file_block[file as usize];
 		// An empty file may share a block that holds no bytes at all.
 		if block == NO_BLOCK || index.lengths[file as usize] == 0 {
-			return PackedSize::Exact(0);
+			return 0;
 		}
 		if index.is_chunked(file) {
 			let blocks = block as usize..(block + index.chunk_count(file)) as usize;
 			let packed = index.block_packed[blocks].iter().copied().map(u64::from);
-			return PackedSize::Exact(packed.sum());
+			return packed.sum();
 		}
 		let share = u128::from(index.block_packed[block as usize])
 			* u128::from(index.lengths[file as usize])
 			/ u128::from(index.block_raw[block as usize]);
-		PackedSize::Estimated(share as u64)
+		share as u64
 	}
 
 	/// The file before this one in path order whose data this file shares, having
