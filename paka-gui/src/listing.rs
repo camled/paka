@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::ops::RangeInclusive;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
-use paka::{Archive, Error, Statistics, report};
+use paka::{Archive, Error, Statistics, default_threads, report};
 use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
 use crate::controls::{Column, Control, Scale};
@@ -85,10 +86,14 @@ pub fn stretch_path_column(list: Control, scale: Scale) {
 pub const STATISTICS_LABELS: &[Text] = &[
 	Text::FilesLabel,
 	Text::DirectoriesLabel,
+	Text::FileDatesLabel,
 	Text::DuplicatesLabel,
 	Text::CodecsLabel,
 	Text::BlocksLabel,
+	Text::MemoryLabel,
 	Text::ArchiveFileLabel,
+	Text::ModifiedColumn,
+	Text::FormatLabel,
 	Text::UnstoredLabel,
 ];
 
@@ -219,8 +224,49 @@ impl Listing {
 		])
 	}
 
-	/// The figures about the whole archive, with a row for every codec.
+	/// The figures about the whole archive: what it holds, how it is compressed and
+	/// the archive file.
 	pub fn statistics(&self) -> Vec<Row> {
+		let mut rows = self.contents_figures();
+		rows.extend(self.compression_figures());
+		rows.extend(self.archive_file_figures());
+		rows
+	}
+
+	/// The files and folders, when the files were modified, their copies and the
+	/// files left out.
+	fn contents_figures(&self) -> Vec<Row> {
+		let format = NumberFormat::user();
+		let statistics = &self.statistics;
+		let duplicates = match statistics.duplicates {
+			0 => format.count(0),
+			count => operation_report::duplicates(count, statistics.duplicate_size),
+		};
+		let dates = statistics
+			.modified
+			.as_ref()
+			.map(|modified| (Text::FileDatesLabel.load(), date_range(modified)));
+		let mut rows = vec![
+			(Text::FilesLabel.load(), format.count(statistics.files)),
+			(
+				Text::DirectoriesLabel.load(),
+				format.count(statistics.directories),
+			),
+		];
+		rows.extend(dates);
+		rows.extend([
+			(Text::DuplicatesLabel.load(), duplicates),
+			(
+				Text::UnstoredLabel.load(),
+				format.count(statistics.unstored),
+			),
+		]);
+		rows
+	}
+
+	/// What the data was packed to, with a row for every codec, the blocks and
+	/// the memory extracting them takes.
+	fn compression_figures(&self) -> Vec<Row> {
 		let format = NumberFormat::user();
 		let statistics = &self.statistics;
 		let codecs: Vec<CodecShare> = statistics
@@ -232,38 +278,59 @@ impl Listing {
 				packed_bytes: used.packed_bytes,
 			})
 			.collect();
-		let duplicates = match statistics.duplicates {
-			0 => format.count(0),
-			count => operation_report::duplicates(count, statistics.duplicate_size),
-		};
-		let mut rows = vec![
-			(Text::FilesLabel.load(), format.count(statistics.files)),
-			(
-				Text::DirectoriesLabel.load(),
-				format.count(statistics.directories),
-			),
-			(Text::DuplicatesLabel.load(), duplicates),
-			(
-				Text::UnstoredLabel.load(),
-				format.count(statistics.unstored),
-			),
-			(
-				Text::CodecsLabel.load(),
-				operation_report::size_change(statistics.size, statistics.packed),
-			),
-		];
+		let memory = self
+			.archive
+			.extract_memory(&self.archive.select_all())
+			.bytes(default_threads());
+		let mut rows = vec![(
+			Text::CodecsLabel.load(),
+			operation_report::size_change(statistics.size, statistics.packed),
+		)];
 		rows.extend(operation_report::codec_shares(&codecs));
 		rows.extend([
 			(
 				Text::BlocksLabel.load(),
-				format.count(u64::from(statistics.blocks)),
+				Text::BlocksValue.format(&[
+					&format.count(u64::from(statistics.blocks)),
+					&format.bytes(u64::from(statistics.largest_block)),
+				]),
 			),
 			(
-				Text::ArchiveFileLabel.load(),
-				format.bytes(statistics.archive_size),
+				Text::MemoryLabel.load(),
+				Text::UpTo.format(&[&format.bytes(memory)]),
 			),
 		]);
 		rows
+	}
+
+	/// The size of the archive file with that of its index, when it was last
+	/// written, and whether a later version of Paka wrote it.
+	fn archive_file_figures(&self) -> Vec<Row> {
+		let format = NumberFormat::user();
+		let statistics = &self.statistics;
+		let index = statistics.archive_size.saturating_sub(statistics.packed);
+		let mut rows = vec![(
+			Text::ArchiveFileLabel.load(),
+			Text::ArchiveFileValue
+				.format(&[&format.bytes(statistics.archive_size), &format.bytes(index)]),
+		)];
+		rows.extend(
+			self.stamp
+				.map(|(_, written)| (Text::ModifiedColumn.load(), report::timestamp(written))),
+		);
+		if statistics.has_unknown_sections {
+			rows.push((Text::FormatLabel.load(), Text::NewerFormat.load()));
+		}
+		rows
+	}
+}
+
+/// The dates of the earliest and the latest time; one date when they fall on it.
+fn date_range(times: &RangeInclusive<u64>) -> String {
+	let (earliest, latest) = (report::date(*times.start()), report::date(*times.end()));
+	match earliest == latest {
+		true => earliest,
+		false => Text::DateRange.format(&[&earliest, &latest]),
 	}
 }
 
@@ -276,14 +343,14 @@ fn own_packed_size(archive: &Archive, file: u32) -> u64 {
 	}
 }
 
-/// The size of a file and when it was last written: a coarse clock may miss a
-/// write that the size shows.
-type FileStamp = (u64, SystemTime);
+/// The size of a file and when it was last written, in FILETIME units: a coarse
+/// clock may miss a write that the size shows.
+type FileStamp = (u64, u64);
 
 /// The stamp of a file; `None` when it cannot be told.
 fn file_stamp(path: &Path) -> Option<FileStamp> {
 	let metadata = fs::metadata(path).ok()?;
-	Some((metadata.len(), metadata.modified().ok()?))
+	Some((metadata.len(), metadata.last_write_time()))
 }
 
 #[cfg(test)]

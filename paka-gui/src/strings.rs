@@ -189,6 +189,19 @@ pub enum Text {
 	Stop = 149,
 	/// In place of a setting Paka chooses for the user.
 	Automatic = 150,
+	FileDatesLabel = 151,
+	/// `%1` is the earliest date, `%2` the latest.
+	DateRange = 152,
+	MemoryLabel = 153,
+	/// `%1` is the most something takes.
+	UpTo = 154,
+	/// `%1` is the number of blocks, `%2` the size of the largest.
+	BlocksValue = 155,
+	/// `%1` is the size of the archive file, `%2` that of its index.
+	ArchiveFileValue = 156,
+	FormatLabel = 157,
+	/// The archive has parts a later version of Paka wrote.
+	NewerFormat = 158,
 }
 
 impl Text {

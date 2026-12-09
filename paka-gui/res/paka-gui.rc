@@ -141,6 +141,14 @@ BEGIN
 	148, "Replace"
 	149, "Stop"
 	150, "Auto"
+	151, "File dates"
+	152, "%1 – %2"
+	153, "Memory"
+	154, "up to %1"
+	155, "%1 (up to %2)"
+	156, "%1 (index %2)"
+	157, "Format"
+	158, "newer than this version"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -276,4 +284,12 @@ BEGIN
 	148, "Zastąp"
 	149, "Przerwij"
 	150, "Auto"
+	151, "Daty plików"
+	152, "%1 – %2"
+	153, "Pamięć"
+	154, "do %1"
+	155, "%1 (do %2)"
+	156, "%1 (indeks %2)"
+	157, "Format"
+	158, "nowszy niż ta wersja"
 END
