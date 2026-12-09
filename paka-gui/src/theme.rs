@@ -58,7 +58,7 @@ pub const SPEED_CHART_HEIGHT: i32 = 56;
 /// Between the edge of the speed chart and what it draws.
 const CHART_PADDING: i32 = 2;
 /// Between the edges of a status bar and its text.
-const STATUS_INDENT: i32 = 10;
+const STATUS_INDENT: i32 = 8;
 /// The speed chart is never divided into fewer columns, so that its first samples
 /// do not stretch across it.
 const LEAST_CHART_COLUMNS: usize = 60;

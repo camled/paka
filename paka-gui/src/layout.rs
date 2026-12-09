@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use crate::controls::{Control, Rectangle, Scale};
 
 // Sizes at the design resolution.
-pub const MARGIN: i32 = 10;
+pub const MARGIN: i32 = 8;
 /// Between controls that belong together.
 pub const GAP: i32 = 6;
 /// Between groups of controls.
