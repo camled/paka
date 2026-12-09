@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{iter, slice};
 
-use paka::{Archive, ExtractMemory, ExtractOptions, ExtractTask, Selection, Task};
+use paka::{Archive, ExistingFiles, ExtractMemory, ExtractOptions, ExtractTask, Selection, Task};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{BN_CLICKED, CBN_SELCHANGE};
 use windows::core::w;
@@ -18,6 +18,7 @@ use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
 use crate::figures::NumberFormat;
 use crate::layout::{FIELD_HEIGHT, Frame, SECTION_GAP};
 use crate::naming;
+use crate::registry;
 use crate::strings::Text;
 use crate::table::Row;
 use crate::task_window::{self, Form, Tasks, path_rows};
@@ -25,6 +26,9 @@ use crate::top_window::{self, Blueprint};
 
 const ID_BROWSE: u16 = 100;
 const ID_THREADS: u16 = 101;
+const ID_EXISTING: u16 = 102;
+/// The registry value that keeps what becomes of existing files.
+const EXISTING_VALUE: &str = "ExistingFiles";
 // Height at the design resolution.
 const HEIGHT: i32 = 475;
 const MINIMUM_HEIGHT: i32 = 375;
@@ -89,6 +93,12 @@ fn open_for(
 			window,
 			destination: PathField::new(window, Text::DestinationLabel, destination, ID_BROWSE),
 			threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
+			existing: ChoiceField::new(
+				window,
+				Text::ExistingFilesLabel,
+				existing_choices(),
+				ID_EXISTING,
+			),
 			memory: Control::muted_label(window, ""),
 			extraction,
 		};
@@ -101,8 +111,8 @@ fn open_for(
 trait Extraction {
 	/// What the window will extract, shown until it starts.
 	fn plan(&self) -> Vec<Row>;
-	/// The tasks that extract it into `destination`.
-	fn tasks(&self, destination: &Path, threads: usize) -> Tasks;
+	/// The tasks that extract it as the options say, into their destination.
+	fn tasks(&self, options: ExtractOptions) -> Tasks;
 	/// The memory extracting it on `threads` takes at most, if it can be told.
 	fn memory(&self, threads: usize) -> Option<u64>;
 }
@@ -149,12 +159,17 @@ impl Extraction for WholeArchives {
 		path_rows(&self.archives)
 	}
 
-	fn tasks(&self, destination: &Path, threads: usize) -> Tasks {
-		let targets = (self.placement)(destination, &self.archives);
+	fn tasks(&self, options: ExtractOptions) -> Tasks {
+		let targets = (self.placement)(&options.destination, &self.archives);
 		let tasks = targets.into_iter().map(move |(archive, destination)| {
 			let archive = Arc::new(Archive::open(&archive)?);
 			let selection = archive.select_all();
-			Ok(extract_task(archive, selection, destination, threads))
+			let options = ExtractOptions {
+				destination,
+				..options.clone()
+			};
+			let task: Arc<dyn Task> = Arc::new(ExtractTask::new(archive, selection, options));
+			Ok(task)
 		});
 		Box::new(tasks)
 	}
@@ -180,13 +195,12 @@ impl Extraction for ArchivePart {
 		path_rows(slice::from_ref(&self.path))
 	}
 
-	fn tasks(&self, destination: &Path, threads: usize) -> Tasks {
-		let task = extract_task(
+	fn tasks(&self, options: ExtractOptions) -> Tasks {
+		let task: Arc<dyn Task> = Arc::new(ExtractTask::new(
 			Arc::clone(&self.archive),
 			self.selection.clone(),
-			destination.to_owned(),
-			threads,
-		);
+			options,
+		));
 		Box::new(iter::once(Ok(task)))
 	}
 
@@ -195,23 +209,37 @@ impl Extraction for ArchivePart {
 	}
 }
 
-fn extract_task(
-	archive: Arc<Archive>,
-	selection: Selection,
-	destination: PathBuf,
-	threads: usize,
-) -> Arc<dyn Task> {
-	let options = ExtractOptions {
-		destination,
-		threads,
-	};
-	Arc::new(ExtractTask::new(archive, selection, options))
+/// Skipping and replacing existing files, with the one picked last picked.
+fn existing_choices() -> Choices<ExistingFiles> {
+	Choices {
+		values: vec![ExistingFiles::Skip, ExistingFiles::Replace],
+		name: |existing| match existing {
+			ExistingFiles::Skip => Text::SkipExisting.load(),
+			ExistingFiles::Replace => Text::ReplaceExisting.load(),
+		},
+		picked: remembered_existing(),
+	}
+}
+
+/// What the user picked last to become of existing files; skipping them before
+/// anything was picked.
+fn remembered_existing() -> ExistingFiles {
+	let remembered = registry::text(EXISTING_VALUE).unwrap_or_else(|error| {
+		debug_log::write(&format!(
+			"cannot read the choice for existing files: {error}"
+		));
+		None
+	});
+	remembered
+		.and_then(|text| text.parse().ok())
+		.unwrap_or_default()
 }
 
 struct ExtractForm<E> {
 	window: HWND,
 	destination: PathField,
 	threads: ChoiceField<usize>,
+	existing: ChoiceField<ExistingFiles>,
 	/// The memory extracting on the threads picked takes.
 	memory: Control,
 	extraction: E,
@@ -232,12 +260,14 @@ impl<E: Extraction> Form for ExtractForm<E> {
 	fn set_fonts(&self, fonts: &Fonts) {
 		self.destination.set_fonts(fonts);
 		self.threads.set_fonts(fonts);
+		self.existing.set_fonts(fonts);
 		self.memory.set_font(fonts.text);
 	}
 
 	fn set_enabled(&self, is_enabled: bool) {
 		self.destination.set_enabled(is_enabled);
 		self.threads.set_enabled(is_enabled);
+		self.existing.set_enabled(is_enabled);
 	}
 
 	/// From the top: where to extract, then how, with the memory that takes above.
@@ -246,6 +276,7 @@ impl<E: Extraction> Form for ExtractForm<E> {
 		self.destination.place(frame, frame.top);
 		let options_top = frame.top + field + section_gap;
 		let x = self.threads.place(frame, frame.left, options_top);
+		let x = self.existing.place(frame, x, options_top);
 		self.memory
 			.place(frame.label(x, options_top, frame.right - x));
 		priority.place(frame, x, frame.below_label(options_top));
@@ -275,7 +306,19 @@ impl<E: Extraction> Form for ExtractForm<E> {
 	}
 
 	fn tasks(&self) -> Result<Tasks, Box<dyn Error>> {
-		let threads = self.threads.value();
-		Ok(self.extraction.tasks(&self.destination.path(), threads))
+		Ok(self.extraction.tasks(ExtractOptions {
+			destination: self.destination.path(),
+			threads: self.threads.value(),
+			existing: self.existing.value(),
+		}))
+	}
+
+	fn remember_choices(&self) {
+		let existing = self.existing.value().to_string();
+		if let Err(error) = registry::set_text(EXISTING_VALUE, &existing) {
+			debug_log::write(&format!(
+				"cannot keep the choice for existing files: {error}"
+			));
+		}
 	}
 }

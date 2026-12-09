@@ -142,6 +142,9 @@ BEGIN
 	143, "without %1"
 	144, "Pack"
 	145, "Extract"
+	146, "Existing files"
+	147, "Skip"
+	148, "Replace"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -278,4 +281,7 @@ BEGIN
 	143, "bez %1"
 	144, "Spakuj"
 	145, "Wypakuj"
+	146, "Istniejące pliki"
+	147, "Pomiń"
+	148, "Zastąp"
 END

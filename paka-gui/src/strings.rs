@@ -189,6 +189,9 @@ pub enum Text {
 	Pack = 144,
 	/// The button that starts extracting.
 	Extract = 145,
+	ExistingFilesLabel = 146,
+	SkipExisting = 147,
+	ReplaceExisting = 148,
 }
 
 impl Text {
