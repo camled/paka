@@ -212,8 +212,8 @@ impl Archive {
 
 	/// Writes the selected files below the destination directory.
 	///
-	/// Existing files are never overwritten. Returns the files that could not be
-	/// written, and why; everything else has been extracted.
+	/// The options say what becomes of the files already there. Returns the files
+	/// that could not be written, and why; everything else has been extracted.
 	pub fn extract(
 		&self,
 		selection: &Selection,

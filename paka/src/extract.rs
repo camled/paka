@@ -1,7 +1,10 @@
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -27,6 +30,43 @@ pub struct ExtractOptions {
 	pub destination: PathBuf,
 	/// Number of worker threads, at least one.
 	pub threads: usize,
+	/// What becomes of the files already where extracted files go.
+	pub existing: ExistingFiles,
+}
+
+/// What extracting does where a file of the archive goes and a file already is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExistingFiles {
+	/// Leaves the file there as it is and reports the file of the archive as skipped.
+	#[default]
+	Skip,
+	/// Puts the file of the archive in its place, once that is written whole.
+	Replace,
+}
+
+impl FromStr for ExistingFiles {
+	type Err = Error;
+
+	/// Reads `skip` or `replace`.
+	fn from_str(text: &str) -> Result<Self, Error> {
+		match text {
+			"skip" => Ok(ExistingFiles::Skip),
+			"replace" => Ok(ExistingFiles::Replace),
+			_ => Err(Error::argument(format!(
+				"Unknown choice for existing files: {text}; expected skip or replace"
+			))),
+		}
+	}
+}
+
+impl fmt::Display for ExistingFiles {
+	/// As [`ExistingFiles::from_str`] reads it.
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		formatter.write_str(match self {
+			ExistingFiles::Skip => "skip",
+			ExistingFiles::Replace => "replace",
+		})
+	}
 }
 
 pub(crate) fn extract(
@@ -49,6 +89,7 @@ pub(crate) fn extract(
 	let extractor = Extractor {
 		archive,
 		destination: &destination,
+		existing: options.existing,
 		progress,
 		lanes: Lanes::new(&plan.lane_starts(workers), plan.jobs.len()),
 		plan,
@@ -116,7 +157,15 @@ struct Sink {
 struct SinkState {
 	next_chunk: u32,
 	/// The open file of every file of the sink; `None` once it could not be written.
-	outputs: Vec<Option<File>>,
+	outputs: Vec<Option<Output>>,
+}
+
+/// A file being written, which the system deletes unless it is committed.
+struct Output {
+	file: File,
+	/// Whether it was created under a temporary name and takes the place of the
+	/// existing file when committed.
+	replaces_existing: bool,
 }
 
 /// The jobs that extract a selection.
@@ -207,6 +256,7 @@ fn data_place(index: &Index, file: u32) -> (u32, bool) {
 struct Extractor<'a> {
 	archive: &'a Archive,
 	destination: &'a Path,
+	existing: ExistingFiles,
 	progress: &'a Progress,
 	plan: Plan,
 	lanes: Lanes,
@@ -277,29 +327,66 @@ impl Extractor<'_> {
 		self.archive.index.paths.get(file as usize)
 	}
 
+	/// The directory of the file in the archive, empty for the top, and its name.
+	fn parent_and_name(&self, file: u32) -> (&str, &str) {
+		let path = self.path(file);
+		path.rsplit_once('\\').unwrap_or(("", path))
+	}
+
 	fn target_path(&self, file: u32) -> PathBuf {
 		self.destination.join(self.path(file))
 	}
 
 	fn write_file(&self, directory: &mut LastDirectory, file: u32, data: &[u8]) -> io::Result<()> {
-		let path = self.path(file);
-		let (parent, name) = path.rsplit_once('\\').unwrap_or(("", path));
+		let (parent, name) = self.parent_and_name(file);
 		let directory = directory.at(self.destination, parent)?;
-		let mut output = win32::create_pending_in(directory, name, data.len() as u64)?;
-		output.write_all(data)?;
+		let len = data.len() as u64;
+		let mut output = self.create(file, name, |name| {
+			win32::create_pending_in(directory, name, len)
+		})?;
+		output.file.write_all(data)?;
 		self.commit(&output, file)
 	}
 
-	/// Gives a written file its time and attributes and makes it permanent; a file
-	/// that cannot be given them is not kept.
-	fn commit(&self, output: &File, file: u32) -> io::Result<()> {
+	/// Creates the file that `file` of the archive is written to with `create`,
+	/// given the name: its own, or a temporary one if a file that is to be replaced
+	/// has its name.
+	fn create(
+		&self,
+		file: u32,
+		name: &str,
+		create: impl Fn(&str) -> io::Result<File>,
+	) -> io::Result<Output> {
+		match create(name) {
+			Err(error)
+				if error.kind() == io::ErrorKind::AlreadyExists
+					&& self.existing == ExistingFiles::Replace =>
+			{
+				Ok(Output {
+					file: create(&temporary_name(file))?,
+					replaces_existing: true,
+				})
+			}
+			created => created.map(|file| Output {
+				file,
+				replaces_existing: false,
+			}),
+		}
+	}
+
+	/// Gives a written file its time and attributes and makes it permanent under
+	/// its name; a file that cannot be given them is not kept.
+	fn commit(&self, output: &Output, file: u32) -> io::Result<()> {
 		let index = &self.archive.index;
 		win32::stamp(
-			output,
+			&output.file,
 			index.modified[file as usize],
 			index.attributes[file as usize],
 		)?;
-		win32::keep(output)
+		match output.replaces_existing {
+			true => win32::keep_in_place_of(&output.file, &self.target_path(file)),
+			false => win32::keep(&output.file),
+		}
 	}
 
 	/// Blocks until it is the chunk's turn to be written; `None` if the work was
@@ -316,7 +403,7 @@ impl Extractor<'_> {
 	}
 
 	/// Creates the file of every file of a sink.
-	fn create_outputs(&self, files: &[u32]) -> Vec<Option<File>> {
+	fn create_outputs(&self, files: &[u32]) -> Vec<Option<Output>> {
 		let create = |&file: &u32| {
 			let created = self.create_chunked(file);
 			created
@@ -326,11 +413,16 @@ impl Extractor<'_> {
 		files.iter().map(create).collect()
 	}
 
-	fn create_chunked(&self, file: u32) -> io::Result<File> {
+	fn create_chunked(&self, file: u32) -> io::Result<Output> {
 		let path = self.target_path(file);
 		let parent = path.parent().expect("a file path has a parent");
-		let created = open_in(parent, || win32::create_pending(&path))?;
-		created.set_len(self.archive.index.lengths[file as usize])?;
+		let name = self.parent_and_name(file).1;
+		let created = open_in(parent, || {
+			self.create(file, name, |name| win32::create_pending(&parent.join(name)))
+		})?;
+		created
+			.file
+			.set_len(self.archive.index.lengths[file as usize])?;
 		Ok(created)
 	}
 
@@ -338,9 +430,9 @@ impl Extractor<'_> {
 	/// fails is reported and no longer written.
 	fn for_each_output(
 		&self,
-		outputs: &mut [Option<File>],
+		outputs: &mut [Option<Output>],
 		files: &[u32],
-		action: impl Fn(&File, u32) -> io::Result<()>,
+		action: impl Fn(&Output, u32) -> io::Result<()>,
 	) {
 		for (output, &file) in outputs.iter_mut().zip(files) {
 			let result = output.as_ref().map_or(Ok(()), |open| action(open, file));
@@ -352,15 +444,21 @@ impl Extractor<'_> {
 	}
 
 	/// Makes the written files of a sink permanent and returns how many there are.
-	fn commit_outputs(&self, outputs: &mut Vec<Option<File>>, files: &[u32]) -> u64 {
+	fn commit_outputs(&self, outputs: &mut Vec<Option<Output>>, files: &[u32]) -> u64 {
 		self.for_each_output(outputs, files, |output, file| self.commit(output, file));
 		outputs.drain(..).flatten().count() as u64
 	}
 }
 
+/// A name in the directory of `file` of the archive, which no other file being
+/// extracted takes, for writing it before it replaces the file there.
+fn temporary_name(file: u32) -> String {
+	format!("~paka-{}-{file}.tmp", process::id())
+}
+
 /// Opens something that needs a directory to exist, creating the directory if it
 /// turns out to be missing. Trying first costs nothing extra in the common case.
-fn open_in(directory: &Path, open: impl Fn() -> io::Result<File>) -> io::Result<File> {
+fn open_in<T>(directory: &Path, open: impl Fn() -> io::Result<T>) -> io::Result<T> {
 	match open() {
 		Err(error) if error.kind() == io::ErrorKind::NotFound => {
 			fs::create_dir_all(directory)?;
@@ -478,8 +576,8 @@ impl<'a> BlockExtractor<'a> {
 		if chunk == 0 {
 			state.outputs = extractor.create_outputs(files);
 		}
-		extractor.for_each_output(&mut state.outputs, files, |mut output, _| {
-			output.write_all(data)
+		extractor.for_each_output(&mut state.outputs, files, |output, _| {
+			(&output.file).write_all(data)
 		});
 		state.next_chunk += 1;
 		if state.next_chunk == index.chunk_count(files[0]) {

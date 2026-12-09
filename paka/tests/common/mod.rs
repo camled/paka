@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paka::{
-	Archive, CodecSetting, Compression, ExtractOptions, Failure, FixedCompression, PackOptions,
-	PackSummary, Progress,
+	Archive, CodecSetting, Compression, ExistingFiles, ExtractOptions, Failure, FixedCompression,
+	PackOptions, PackSummary, Progress,
 };
 use tempfile::TempDir;
 
@@ -125,6 +125,7 @@ impl Fixture {
 		ExtractOptions {
 			destination: self.path("extracted"),
 			threads: paka::default_threads(),
+			existing: ExistingFiles::Skip,
 		}
 	}
 
@@ -137,6 +138,17 @@ impl Fixture {
 	pub fn extract_all_with(&self, progress: &Progress) -> Vec<Failure> {
 		let archive = self.open();
 		let extracted = archive.extract(&archive.select_all(), &self.extract_options(), progress);
+		extracted.expect("extracting succeeds")
+	}
+
+	/// Extracts the whole archive to `extracted`, in place of the files already there.
+	pub fn extract_all_replacing(&self) -> Vec<Failure> {
+		let archive = self.open();
+		let options = ExtractOptions {
+			existing: ExistingFiles::Replace,
+			..self.extract_options()
+		};
+		let extracted = archive.extract(&archive.select_all(), &options, &Progress::new());
 		extracted.expect("extracting succeeds")
 	}
 

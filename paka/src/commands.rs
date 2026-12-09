@@ -39,13 +39,18 @@ Usage:
   paka pack    <archive> <source>... [options]
   paka list    <archive> [directory]
   paka find    <archive> <fragment>
-  paka extract <archive> <destination> [path]... [--threads N] [--priority P]
+  paka extract <archive> <destination> [path]... [options]
 
 Options:
   -t, --threads N          worker threads; default: one per logical processor
   -p, --priority P         low lets other programs have the processor first, normal
                            competes with them; default low
   -h, --help               show this text
+
+Options of extract:
+      --existing E         what becomes of the files already at the destination:
+                           skip leaves them and reports them as skipped, replace
+                           puts the extracted files in their place; default skip
 
 Options of pack:
       --prefer P           how the codec of each block is chosen from its data:

@@ -7,8 +7,8 @@ use std::vec;
 use lexopt::prelude::*;
 use lexopt::{Error, Parser};
 use paka::{
-	AutoCompression, CodecSetting, Compression, ExtractOptions, FixedCompression, Lzma2Level,
-	PackOptions, PackTask, Preference, Priority, default_threads,
+	AutoCompression, CodecSetting, Compression, ExistingFiles, ExtractOptions, FixedCompression,
+	Lzma2Level, PackOptions, PackTask, Preference, Priority, default_threads,
 };
 
 use crate::commands::{Command, Extract, Find, Help, List, Pack, Prioritized};
@@ -96,11 +96,13 @@ fn find(parser: Parser) -> Parsed {
 fn extract(mut parser: Parser) -> Parsed {
 	let mut threads = default_threads();
 	let mut priority = Priority::default();
+	let mut existing = ExistingFiles::default();
 	let mut values = Vec::new();
 	while let Some(argument) = parser.next()? {
 		match argument {
 			Short('t') | Long("threads") => threads = parser.value()?.parse()?,
 			Short('p') | Long("priority") => priority = parser.value()?.parse()?,
+			Long("existing") => existing = parser.value()?.parse()?,
 			Value(value) => values.push(value),
 			option => return Err(option.unexpected()),
 		}
@@ -113,6 +115,7 @@ fn extract(mut parser: Parser) -> Parsed {
 		options: ExtractOptions {
 			destination,
 			threads,
+			existing,
 		},
 		paths: values.map(ValueExt::string).collect::<Result<_, _>>()?,
 	};

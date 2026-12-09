@@ -49,7 +49,7 @@ pub use choice::Preference;
 pub use codec::{CodecSetting, Lzma2Level, ZSTD_LEVELS};
 pub use contents::ContentReader;
 pub use error::{Error, Failure, InvalidInput, IoAction, SkipReason};
-pub use extract::{ExtractMemory, ExtractOptions};
+pub use extract::{ExistingFiles, ExtractMemory, ExtractOptions};
 pub use format::Codec;
 pub use pack::{
 	AutoCompression, BLOCK_SIZES, Compression, FixedCompression, PackMemory, PackOptions,

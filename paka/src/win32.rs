@@ -3,7 +3,8 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::windows::ffi::OsStringExt;
+use std::mem;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{self, Component, Path, PathBuf, Prefix};
@@ -12,7 +13,9 @@ use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-	FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+	FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_RENAME_IGNORE_READONLY_ATTRIBUTE,
+	FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT,
+	NtCreateFile,
 };
 use windows_sys::Win32::Foundation::{
 	FILETIME, GENERIC_WRITE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, SYSTEMTIME,
@@ -22,9 +25,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 	DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
 	FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
 	FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-	FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE,
-	FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileBasicInfo, FileDispositionInfo,
-	GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle,
+	FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_RENAME_INFO,
+	FILE_RENAME_INFO_0, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+	FileBasicInfo, FileDispositionInfo, FileRenameInfoEx, GetFinalPathNameByHandleW, SYNCHRONIZE,
+	SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -94,6 +98,58 @@ pub(crate) fn literal_path(path: &Path) -> io::Result<PathBuf> {
 /// Commits a file created with [`create_pending`]: it stays on disk.
 pub(crate) fn keep(file: &File) -> io::Result<()> {
 	set_information(file, FileDispositionInfo, &KEEP_ON_CLOSE)
+}
+
+/// Commits a file created with [`create_pending`] in place of the file at `path`,
+/// even a read-only one; the file there stays as it was until then. A file that
+/// cannot take its place is not kept.
+pub(crate) fn keep_in_place_of(file: &File, path: &Path) -> io::Result<()> {
+	keep(file)?;
+	let Err(error) = rename_over(file, path) else {
+		return Ok(());
+	};
+	match set_information(file, FileDispositionInfo, &DELETE_ON_CLOSE) {
+		Ok(()) => Err(error),
+		Err(removal) => Err(not_removed_either(&error, &removal)),
+	}
+}
+
+/// Moves the file to `path`, replacing the file there.
+fn rename_over(file: &File, path: &Path) -> io::Result<()> {
+	// The system takes the length of the name, but reads it up to its terminator.
+	let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+	let terminated_bytes = mem::size_of_val(name.as_slice());
+	let name_bytes = terminated_bytes - size_of::<u16>();
+	let name_offset = mem::offset_of!(FILE_RENAME_INFO, FileName);
+	let len = (name_offset + terminated_bytes).max(size_of::<FILE_RENAME_INFO>());
+	// Whole 64-bit units align the structure as its handle needs.
+	let mut buffer = vec![0u64; len.div_ceil(size_of::<u64>())];
+	let information = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+	// SAFETY: the buffer is aligned for the structure and holds it with the name
+	// and its terminator after its fixed part; the function is told the length of
+	// both, and the handle is valid for the lifetime of `file`.
+	unsafe {
+		information.write(FILE_RENAME_INFO {
+			Anonymous: FILE_RENAME_INFO_0 {
+				Flags: FILE_RENAME_REPLACE_IF_EXISTS
+					| FILE_RENAME_POSIX_SEMANTICS
+					| FILE_RENAME_IGNORE_READONLY_ATTRIBUTE,
+			},
+			// With no directory, the name is a path, taken from the current
+			// directory unless it is absolute.
+			RootDirectory: ptr::null_mut(),
+			FileNameLength: name_bytes as u32,
+			FileName: [0],
+		});
+		let name_start = (&raw mut (*information).FileName).cast::<u16>();
+		ptr::copy_nonoverlapping(name.as_ptr(), name_start, name.len());
+		last_error_unless(SetFileInformationByHandle(
+			file.as_raw_handle(),
+			FileRenameInfoEx,
+			information.cast(),
+			len as u32,
+		))
+	}
 }
 
 /// Gives the file its modification time (in FILETIME units) and attributes in one call.
@@ -224,11 +280,16 @@ fn mark_pending(file: File) -> io::Result<File> {
 	};
 	match remove(file) {
 		Ok(()) => Err(error),
-		Err(removal) => Err(io::Error::new(
-			error.kind(),
-			format!("{error}; the new file cannot be removed either: {removal}"),
-		)),
+		Err(removal) => Err(not_removed_either(&error, &removal)),
 	}
+}
+
+/// The error of a new file that failed and could not be removed after it.
+fn not_removed_either(error: &io::Error, removal: &io::Error) -> io::Error {
+	io::Error::new(
+		error.kind(),
+		format!("{error}; the new file cannot be removed either: {removal}"),
+	)
 }
 
 /// Closes the file and deletes it.

@@ -429,6 +429,32 @@ fn skipped_files_give_exit_code_one_and_are_named() {
 }
 
 #[test]
+fn extracting_with_existing_replace_puts_the_files_in_place_of_those_there() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", b"archived");
+	pack(&fixture);
+	fixture.write("extracted\\source\\file.txt", b"already here");
+
+	let extracted = paka([
+		"extract".as_ref(),
+		fixture.archive().as_os_str(),
+		fixture.path("extracted").as_os_str(),
+		"--existing".as_ref(),
+		"replace".as_ref(),
+	]);
+
+	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn an_unknown_choice_for_existing_files_gives_exit_code_two() {
+	let output = paka(["extract", "archive.paka", "extracted", "--existing", "ask"]);
+
+	assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
 fn an_archive_that_cannot_be_opened_gives_exit_code_two() {
 	let fixture = Fixture::new();
 

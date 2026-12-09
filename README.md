@@ -70,7 +70,7 @@ The programs are not signed yet, so Windows SmartScreen may warn on the first st
 paka pack    <archive> <source>... [options]
 paka list    <archive> [directory]
 paka find    <archive> <fragment>
-paka extract <archive> <destination> [path]... [--threads N] [--priority P]
+paka extract <archive> <destination> [path]... [options]
 ```
 
 | Option             | Meaning                                                                       |
@@ -83,6 +83,7 @@ paka extract <archive> <destination> [path]... [--threads N] [--priority P]
 | `-l, --level L`    | zstd: from -7 (fastest) to 22 (strongest), default 5; lzma: `fast`, `normal`, `strong` or `max`, default `normal` |
 | `-b, --block SIZE` | files shorter than SIZE share blocks of up to SIZE, longer ones are cut into blocks of SIZE; smaller blocks make one file faster to extract, larger ones compress better; from 4K to 1G, default 4M |
 | `--short`          | zstd only: find repeats only near each other, not across the whole block: faster, but large blocks compress far worse |
+| `--existing E`     | extract only: what becomes of the files already at the destination: `skip` leaves them and reports them as skipped, `replace` puts the extracted files in their place once they are written whole; default `skip` |
 
 SIZE is a number of bytes, or of the unit that follows it: `256K`, `4M`, `1G`.
 
