@@ -385,6 +385,8 @@ struct Lab {
 	thread_read_speed: f64,
 	/// How many of the blocks read first come from the system's cache, past the disk.
 	cached: usize,
+	/// The bytes a second the archive takes, one block at a time.
+	write_speed: f64,
 	/// Which of the [`PROBES`] the choice sees.
 	probe: usize,
 }
@@ -401,6 +403,7 @@ impl Lab {
 			disk_speed: setting("PAKA_LAB_DISK", DISK_SPEED),
 			thread_read_speed: setting("PAKA_LAB_THREAD_READ", THREAD_READ_SPEED),
 			cached: setting("PAKA_LAB_CACHED", 0.0) as usize,
+			write_speed: setting("PAKA_LAB_WRITE", f64::INFINITY),
 			probe: setting("PAKA_LAB_PROBE", 1.0) as usize,
 		}
 	}
@@ -531,15 +534,33 @@ impl Outcome {
 	}
 }
 
+/// Books the archive for a write of `seconds` from `ready` on, in the first gap
+/// of `writes` it fits in: the archive takes one block at a time. Tells when the
+/// write ends.
+fn book_write(writes: &mut Vec<(f64, f64)>, ready: f64, seconds: f64) -> f64 {
+	let mut start = ready;
+	let mut index = writes.partition_point(|&(_, end)| end <= ready);
+	while let Some(&(busy_start, busy_end)) = writes.get(index) {
+		if start + seconds <= busy_start {
+			break;
+		}
+		start = start.max(busy_end);
+		index += 1;
+	}
+	writes.insert(index, (start, start + seconds));
+	start + seconds
+}
+
 impl Lab {
 	/// Packs the table as Paka does: every thread reads its next block from the one
-	/// disk, has the rung picked and compresses it; the picker learns of every block
-	/// once it is done.
+	/// disk, has the rung picked, compresses it and writes it to the archive, one
+	/// block at a time; the picker learns of every block once it is done.
 	fn run(&self, picker: &mut dyn Picker) -> Outcome {
 		let mut lanes = vec![0.0_f64; self.threads];
 		let starts: Vec<usize> = even_starts(self.threads, self.rows.len()).collect();
 		let order = Lanes::new(&starts, self.rows.len());
 		let mut disk = 0.0_f64;
+		let mut writes = Vec::new();
 		let mut claimed = 0;
 		let mut pending: Vec<(f64, Advice, Trial)> = Vec::new();
 		let mut outcome = Outcome::default();
@@ -609,7 +630,9 @@ impl Lab {
 			};
 			let codec_time =
 				own.codec_time + trial.map_or(Duration::ZERO, |trial| trial.codec_time);
-			let finish = ready + codec_time.as_secs_f64();
+			let compressed = ready + codec_time.as_secs_f64();
+			let own_write_time = kept.packed_bytes as f64 / self.write_speed;
+			let finish = book_write(&mut writes, compressed, own_write_time);
 			lanes[lane] = finish;
 			outcome.add(row, kept_rung, self.threads);
 			pending.push((
@@ -623,6 +646,8 @@ impl Lab {
 						packed_bytes: kept.packed_bytes,
 						read_time: Duration::from_secs_f64(ready - free),
 						codec_time,
+						write_time: Duration::from_secs_f64(finish - compressed),
+						own_write_time: Duration::from_secs_f64(own_write_time),
 						read_end: Duration::from_secs_f64(ready),
 						..BlockReport::default()
 					},
@@ -635,7 +660,8 @@ impl Lab {
 		outcome
 	}
 
-	/// The cost of a block packed with a rung, as the choice weighs it.
+	/// The cost of a block packed with a rung, as the choice weighs it, but for its
+	/// writing.
 	fn block_cost(&self, row: &Row, rung: usize, rate: f64) -> f64 {
 		let (size, seconds) = row.rungs[rung].unwrap();
 		let decode = row.len as f64 / LADDER[rung].decode_speed;
