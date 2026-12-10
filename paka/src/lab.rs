@@ -254,15 +254,7 @@ const PROBE_CLASSES: [f64; 9] = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7, 0.95]
 #[test]
 #[ignore = "replays a table measured by hand"]
 fn replay() {
-	let lab = Lab {
-		rows: with_strongest_everywhere(read_table()),
-		threads: crate::default_threads(),
-		disk_speed: std::env::var("PAKA_LAB_DISK")
-			.map_or(DISK_SPEED, |speed| speed.parse().unwrap()),
-		thread_read_speed: std::env::var("PAKA_LAB_THREAD_READ")
-			.map_or(THREAD_READ_SPEED, |speed| speed.parse().unwrap()),
-		probe: std::env::var("PAKA_LAB_PROBE").map_or(1, |probe| probe.parse().unwrap()),
-	};
+	let lab = Lab::from_environment();
 	let raw: usize = lab.rows.iter().map(|row| row.len).sum();
 	println!(
 		"{} blocks, {:.1} GB, {} threads, probe {:?}",
@@ -325,15 +317,7 @@ fn replay() {
 #[test]
 #[ignore = "sweeps the rates over a table measured by hand"]
 fn sweep() {
-	let lab = Lab {
-		rows: with_strongest_everywhere(read_table()),
-		threads: crate::default_threads(),
-		disk_speed: std::env::var("PAKA_LAB_DISK")
-			.map_or(DISK_SPEED, |speed| speed.parse().unwrap()),
-		thread_read_speed: std::env::var("PAKA_LAB_THREAD_READ")
-			.map_or(THREAD_READ_SPEED, |speed| speed.parse().unwrap()),
-		probe: std::env::var("PAKA_LAB_PROBE").map_or(1, |probe| probe.parse().unwrap()),
-	};
+	let lab = Lab::from_environment();
 	let raw: usize = lab.rows.iter().map(|row| row.len).sum();
 	let allowed = LADDER.len() - 1;
 	for megabytes in [
@@ -401,6 +385,22 @@ struct Lab {
 	thread_read_speed: f64,
 	/// Which of the [`PROBES`] the choice sees.
 	probe: usize,
+}
+
+impl Lab {
+	/// The table of `PAKA_LAB_TABLE`, packed as the other variables say.
+	fn from_environment() -> Self {
+		let setting = |name: &str, default: f64| {
+			std::env::var(name).map_or(default, |value| value.parse().unwrap())
+		};
+		Lab {
+			rows: with_strongest_everywhere(read_table()),
+			threads: crate::default_threads(),
+			disk_speed: setting("PAKA_LAB_DISK", DISK_SPEED),
+			thread_read_speed: setting("PAKA_LAB_THREAD_READ", THREAD_READ_SPEED),
+			probe: setting("PAKA_LAB_PROBE", 1.0) as usize,
+		}
+	}
 }
 
 /// Picks the rung of each block and learns from what came of it.
