@@ -14,9 +14,9 @@ use crate::regulator::{Compression, PriceRegulator, Tuning};
 /// is packed with [`INCOMPRESSIBLE_RUNG`], and teaches nothing: the codecs pass
 /// over such data far faster than over data that compresses.
 const INCOMPRESSIBLE: f64 = 0.95;
-/// Zstandard level 5 with long distance matching: no stronger rung shrinks the
-/// slices of an incompressible block, yet this one finds repeats far apart in it,
-/// such as the same files packed twice, as fast as the fastest rung passes over it.
+/// Zstandard level 5: no stronger rung shrinks the slices of an incompressible
+/// block, yet this one finds repeats far apart in it, such as the same files packed
+/// twice, as fast as the fastest rung passes over it.
 const INCOMPRESSIBLE_RUNG: usize = 1;
 /// Data that the strongest rung packs within this many seconds is packed with it:
 /// there is no time worth saving.
@@ -706,31 +706,30 @@ mod tests {
 	fn a_trial_above_too_slow_to_make_leaves_the_trials_below() {
 		// Long enough data to try the faster rung below, too short for the slower
 		// one above.
-		let mut tuner = tuner(Preference::Normal, 48 * BLOCK as u64);
+		let mut tuner = tuner(Preference::Strong, 48 * BLOCK as u64);
 
 		let advices = pack(&mut tuner, 16, &as_measured(0.2));
 
+		let trials: Vec<_> = advices
+			.iter()
+			.filter_map(|advice| advice.trial.map(|trial| (advice.rung, trial)))
+			.collect();
+		assert!(!trials.is_empty());
 		assert!(
-			advices
-				.iter()
-				.any(|advice| advice.trial.is_some_and(|trial| trial < advice.rung))
+			trials.iter().all(|(rung, trial)| trial < rung),
+			"{trials:?}"
 		);
 	}
 
 	#[test]
-	fn a_block_that_hardly_compresses_takes_the_fastest_rung_with_long_distance_matching() {
+	fn a_block_that_hardly_compresses_takes_zstandard_level_5() {
 		for preference in Preference::ALL {
 			let rung = first_rung(preference, 0.99);
 
-			let is_long = |rung: usize| {
-				matches!(
-					preference.rungs()[rung].setting,
-					CodecSetting::Zstd { long: true, .. }
-				)
-			};
-			assert!(
-				is_long(rung) && !(0..rung).any(is_long),
-				"{preference}: {rung}"
+			assert_eq!(
+				preference.rungs()[rung].setting,
+				CodecSetting::Zstd { level: 5 },
+				"{preference}"
 			);
 		}
 	}

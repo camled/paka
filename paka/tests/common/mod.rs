@@ -20,10 +20,7 @@ pub const MEBIBYTE: usize = 1024 * KIBIBYTE;
 const LETTERS: u64 = 16;
 
 /// A codec setting for tests that need any fixed one.
-pub const DEFAULT_CODEC: CodecSetting = CodecSetting::Zstd {
-	level: 5,
-	long: false,
-};
+pub const DEFAULT_CODEC: CodecSetting = CodecSetting::Zstd { level: 5 };
 
 /// Options that compress every block with `codec`, in blocks of `block_size` bytes.
 pub fn fixed(codec: CodecSetting, block_size: u32) -> PackOptions {

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, fixed, fixed_codec};
+use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, fixed, fixed_codec, noise};
 use paka::{CodecSetting, Lzma2Level, PackOptions};
 
 /// Files up to this size share blocks; larger ones get blocks of their own.
@@ -289,7 +289,7 @@ fn the_read_only_attribute_is_restored() {
 
 #[test]
 fn the_fastest_and_the_strongest_settings_restore_the_same_data() {
-	let zstd = |level| CodecSetting::Zstd { level, long: false };
+	let zstd = |level| CodecSetting::Zstd { level };
 	let settings = [
 		zstd(*paka::ZSTD_LEVELS.start()),
 		zstd(*paka::ZSTD_LEVELS.end()),
@@ -311,7 +311,7 @@ fn the_fastest_and_the_strongest_settings_restore_the_same_data() {
 fn a_stronger_level_makes_a_smaller_archive() {
 	let fixture = Fixture::new();
 	fixture.write("source\\text.txt", &text(2 * MEBIBYTE));
-	let with_level = |level| fixed_codec(CodecSetting::Zstd { level, long: false });
+	let with_level = |level| fixed_codec(CodecSetting::Zstd { level });
 
 	let fast = fixture.pack_with(&with_level(1)).archive_bytes;
 	fs::remove_file(fixture.archive()).unwrap();
@@ -321,17 +321,15 @@ fn a_stronger_level_makes_a_smaller_archive() {
 }
 
 #[test]
-fn long_distance_matching_finds_repeats_beyond_the_window_of_the_level() {
+fn a_repeat_beyond_the_window_of_the_level_is_found() {
 	let fixture = Fixture::new();
-	let half = data(2 * MEBIBYTE, 1);
+	let half = noise(2 * MEBIBYTE, 1);
 	fixture.write("source\\twice.bin", &[&half[..], &half[..]].concat());
-	let with_long_distance = |long| fixed_codec(CodecSetting::Zstd { level: 1, long });
+	let fastest = fixed_codec(CodecSetting::Zstd { level: 1 });
 
-	let near = fixture.pack_with(&with_long_distance(false)).archive_bytes;
-	fs::remove_file(fixture.archive()).unwrap();
-	let far = fixture.pack_with(&with_long_distance(true)).archive_bytes;
+	let packed = fixture.pack_with(&fastest).archive_bytes;
 
-	assert!(far < near * 3 / 4, "{far} is not well below {near}");
+	assert!(packed < 3 * MEBIBYTE as u64, "{packed}");
 }
 
 #[test]

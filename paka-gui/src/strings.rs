@@ -93,8 +93,6 @@ pub enum Text {
 	PresetStrong = 87,
 	PresetCustom = 88,
 	PresetMaximum = 89,
-	/// `%1` is the setting with long distance matching.
-	ShortRangeSetting = 91,
 	Lzma2Fast = 92,
 	Lzma2Normal = 93,
 	Lzma2Strong = 94,

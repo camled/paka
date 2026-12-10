@@ -38,21 +38,15 @@ pub(crate) struct Rung {
 /// packing up at that speed anyway.
 pub(crate) const LADDER: [Rung; 6] = [
 	Rung {
-		setting: CodecSetting::Zstd {
-			level: 3,
-			long: false,
-		},
-		size_exponent: 1.203,
-		size_curvature: -0.161,
-		encode_speed: 440.5 * MIB,
-		time_exponent: 0.96,
-		decode_speed: 915.0 * MIB,
+		setting: CodecSetting::Zstd { level: 3 },
+		size_exponent: 1.285,
+		size_curvature: -0.182,
+		encode_speed: 279.0 * MIB,
+		time_exponent: 0.57,
+		decode_speed: 865.0 * MIB,
 	},
 	Rung {
-		setting: CodecSetting::Zstd {
-			level: 5,
-			long: true,
-		},
+		setting: CodecSetting::Zstd { level: 5 },
 		size_exponent: 1.338,
 		size_curvature: -0.159,
 		encode_speed: 154.4 * MIB,
@@ -60,10 +54,7 @@ pub(crate) const LADDER: [Rung; 6] = [
 		decode_speed: 771.0 * MIB,
 	},
 	Rung {
-		setting: CodecSetting::Zstd {
-			level: 9,
-			long: true,
-		},
+		setting: CodecSetting::Zstd { level: 9 },
 		size_exponent: 1.483,
 		size_curvature: -0.11,
 		encode_speed: 54.8 * MIB,

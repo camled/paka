@@ -255,21 +255,6 @@ fn lzma2_at_a_level_given_on_the_command_line_is_used() {
 }
 
 #[test]
-fn a_short_range_with_lzma2_is_rejected() {
-	let run = paka([
-		"pack",
-		"archive.paka",
-		"source",
-		"--codec",
-		"lzma",
-		"--short",
-	]);
-
-	assert_eq!(run.status.code(), Some(2));
-	assert!(stderr(&run).contains("--short applies to zstd only"));
-}
-
-#[test]
 fn an_unknown_lzma2_level_is_rejected() {
 	let run = paka([
 		"pack",
@@ -283,30 +268,6 @@ fn an_unknown_lzma2_level_is_rejected() {
 
 	assert_eq!(run.status.code(), Some(2));
 	assert!(stderr(&run).contains("Unknown LZMA2 level: 9"));
-}
-
-#[test]
-fn a_short_range_given_on_the_command_line_is_used() {
-	let fixture = Fixture::new();
-	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
-	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
-
-	let packed = paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-		"--short".as_ref(),
-	]);
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-	]);
-
-	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
-	assert!(stderr(&packed).contains("ZSTD 5 short"));
-	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
-	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }
 
 #[test]

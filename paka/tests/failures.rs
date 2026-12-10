@@ -465,7 +465,6 @@ fn a_level_outside_the_range_is_rejected() {
 	fixture.write("source\\file.txt", b"x");
 	let options = fixed_codec(CodecSetting::Zstd {
 		level: paka::ZSTD_LEVELS.end() + 1,
-		long: false,
 	});
 
 	let packed = fixture.pack_sources(&["source"], &options);

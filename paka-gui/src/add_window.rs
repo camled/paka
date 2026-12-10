@@ -130,10 +130,9 @@ fn preset_choices() -> Choices<Preset> {
 	}
 }
 
-/// The settings of the codecs, from the fastest Zstandard to the strongest LZMA2;
-/// Zstandard with long distance matching.
+/// The settings of the codecs, from the fastest Zstandard to the strongest LZMA2.
 fn codec_choices() -> Choices<CodecSetting> {
-	let zstd = ZSTD_LEVELS.map(|level| CodecSetting::Zstd { level, long: true });
+	let zstd = ZSTD_LEVELS.map(|level| CodecSetting::Zstd { level });
 	let lzma2 = Lzma2Level::ALL.map(CodecSetting::Lzma2);
 	Choices {
 		values: [&zstd[..], &lzma2].concat(),

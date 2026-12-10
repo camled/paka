@@ -8,10 +8,7 @@ use crate::strings::Text;
 /// The fixed settings the custom preset starts from: smaller archives than
 /// Zstandard alone gives, for no more work.
 pub const CUSTOM: FixedCompression = FixedCompression {
-	codec: CodecSetting::Zstd {
-		level: 5,
-		long: true,
-	},
+	codec: CodecSetting::Zstd { level: 5 },
 	block_size: 64 << 20,
 };
 
@@ -68,18 +65,10 @@ pub fn codec_name(codec: Codec) -> &'static str {
 	}
 }
 
-/// The name of a setting of compression in the language of the user interface:
-/// Zstandard goes unmarked with long distance matching, which nearly every block
-/// uses.
+/// The name of a setting of compression in the language of the user interface.
 pub fn setting_name(setting: CodecSetting) -> String {
 	match setting {
-		CodecSetting::Zstd { level, long: true } => {
-			format!("{} {level}", codec_name(Codec::Zstd))
-		}
-		CodecSetting::Zstd { level, long: false } => {
-			let name = setting_name(CodecSetting::Zstd { level, long: true });
-			Text::ShortRangeSetting.format(&[&name])
-		}
+		CodecSetting::Zstd { level } => format!("{} {level}", codec_name(Codec::Zstd)),
 		CodecSetting::Lzma2(level) => match level {
 			Lzma2Level::Fast => Text::Lzma2Fast,
 			Lzma2Level::Normal => Text::Lzma2Normal,

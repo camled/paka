@@ -43,8 +43,8 @@ zstd level 3 to LZMA2 at its strongest:
 - **The disk's waiting is free**: Paka measures the disk on the first reads, and shows what it measured. While the
   threads would wait for a slow disk anyway, the codec takes that time for a smaller archive at next to no cost; on
   a fast disk, or on data the system has in its cache, it chooses faster settings.
-- **Data that does not compress**, such as photos, videos or archives, is packed with zstd with long distance
-  matching: as fast as the fastest setting, yet it finds the same files packed twice.
+- **Data that does not compress**, such as photos, videos or archives, is packed with zstd level 5: as fast as
+  the fastest setting, yet it finds the same files packed twice.
 - **Block size** follows the data and the threads: from 4 MB to 64 MB, so that every thread has a few blocks, and
   larger for Strong and Maximum, which compress better in large blocks.
 
@@ -79,10 +79,9 @@ paka extract <archive> <destination> [path]... [options]
 | `-p, --priority P` | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
 | `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `strong` or `max`, from the fastest packing to the smallest archive; default `normal`. Blocks are sized to the data and the threads, from 4M to 64M |
 | `--min-speed SIZE` | with the choice above: keep packing at SIZE a second at least, at the cost of the size of the archive |
-| `-c, --codec C`    | fixed compression, the same for every block, as with `-l`, `-b` and `--short`, which do not go with `--prefer` and `--min-speed`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
+| `-c, --codec C`    | fixed compression, the same for every block, as with `-l` and `-b`, which do not go with `--prefer` and `--min-speed`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
 | `-l, --level L`    | zstd: from -7 (fastest) to 22 (strongest), default 5; lzma: `fast`, `normal`, `strong` or `max`, default `normal` |
 | `-b, --block SIZE` | files shorter than SIZE share blocks of up to SIZE, longer ones are cut into blocks of SIZE; smaller blocks make one file faster to extract, larger ones compress better; from 4K to 1G, default 4M |
-| `--short`          | zstd only: find repeats only near each other, not across the whole block: faster, but large blocks compress far worse |
 | `--existing E`     | extract only: what becomes of the files already at the destination: `skip` leaves them and reports them as skipped, `replace` puts the extracted files in their place once they are written whole; default `skip` |
 
 SIZE is a number of bytes, or of the unit that follows it: `256K`, `4M`, `1G`.

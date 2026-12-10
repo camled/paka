@@ -28,10 +28,9 @@ const ZSTD_TABLES: u64 = 96 << 20;
 /// How blocks are compressed: a codec and its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodecSetting {
-	/// Zstandard at a level of [`ZSTD_LEVELS`]. With `long`, its window spans the
-	/// whole block and it finds repeats far apart in it: slower, but large blocks
-	/// then compress far better.
-	Zstd { level: i32, long: bool },
+	/// Zstandard at a level of [`ZSTD_LEVELS`]. Its window spans the whole block,
+	/// so that it finds repeats far apart in it.
+	Zstd { level: i32 },
 	/// LZMA2 in an .xz frame. On data such as database pages it makes archives
 	/// half the size Zstandard makes, several times slower; it decompresses at a
 	/// fifth of the speed of Zstandard.
@@ -67,8 +66,7 @@ impl CodecSetting {
 	pub(crate) fn memory(&self, block_len: usize) -> u64 {
 		let window = u64::from(window_len(block_len));
 		match self {
-			CodecSetting::Zstd { long: true, .. } => window + ZSTD_TABLES,
-			CodecSetting::Zstd { long: false, .. } => ZSTD_TABLES,
+			CodecSetting::Zstd { .. } => window + ZSTD_TABLES,
 			CodecSetting::Lzma2(level) => level.memory(block_len),
 		}
 	}
@@ -170,8 +168,7 @@ impl Lzma2Level {
 impl fmt::Display for CodecSetting {
 	fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
 		match self {
-			CodecSetting::Zstd { level, long: true } => write!(formatter, "ZSTD {level}"),
-			CodecSetting::Zstd { level, long: false } => write!(formatter, "ZSTD {level} short"),
+			CodecSetting::Zstd { level } => write!(formatter, "ZSTD {level}"),
 			CodecSetting::Lzma2(level) => write!(formatter, "LZMA2 {}", level.name()),
 		}
 	}
@@ -220,8 +217,6 @@ pub(crate) fn packed_bound(block_len: usize) -> usize {
 /// Compresses blocks on one thread, reusing what it can from block to block.
 pub(crate) struct Encoder<'a> {
 	zstd: Compressor<'static>,
-	/// The window of Zstandard with `long`: it spans the largest block.
-	long_window_log: u32,
 	/// The operation whose cancellation stops a block midway.
 	progress: &'a Progress,
 }
@@ -234,11 +229,13 @@ impl<'a> Encoder<'a> {
 		// The frames carry a checksum, verified on decompression.
 		zstd.set_parameter(CParameter::ChecksumFlag(true))
 			.map_err(cannot_start)?;
-		Ok(Encoder {
-			zstd,
-			long_window_log: window_len(largest_block).trailing_zeros(),
-			progress,
-		})
+		// The window spans the largest block, and repeats are looked for all over it.
+		let window_log = window_len(largest_block).trailing_zeros();
+		zstd.set_parameter(CParameter::WindowLog(window_log))
+			.map_err(cannot_start)?;
+		zstd.set_parameter(CParameter::EnableLongDistanceMatching(true))
+			.map_err(cannot_start)?;
+		Ok(Encoder { zstd, progress })
 	}
 
 	/// Compresses a block into `packed`, which holds [`packed_bound`] bytes of it;
@@ -250,27 +247,16 @@ impl<'a> Encoder<'a> {
 		packed: &mut [u8],
 	) -> Result<usize, Error> {
 		match setting {
-			CodecSetting::Zstd { level, long } => self
-				.encode_zstd(level, long, raw, packed)
+			CodecSetting::Zstd { level } => self
+				.encode_zstd(level, raw, packed)
 				.map_err(compression_failed),
 			CodecSetting::Lzma2(level) => self.encode_lzma2(level, raw, packed),
 		}
 	}
 
-	fn encode_zstd(
-		&mut self,
-		level: i32,
-		long: bool,
-		raw: &[u8],
-		packed: &mut [u8],
-	) -> io::Result<usize> {
-		// A window of 0 is that of the level.
-		let window_log = if long { self.long_window_log } else { 0 };
+	fn encode_zstd(&mut self, level: i32, raw: &[u8], packed: &mut [u8]) -> io::Result<usize> {
 		self.zstd
 			.set_parameter(CParameter::CompressionLevel(level))?;
-		self.zstd.set_parameter(CParameter::WindowLog(window_log))?;
-		self.zstd
-			.set_parameter(CParameter::EnableLongDistanceMatching(long))?;
 		self.zstd.compress_to_buffer(raw, packed)
 	}
 
@@ -419,14 +405,7 @@ mod tests {
 	#[test]
 	fn every_setting_gives_back_the_data_it_compressed() {
 		let settings = [
-			CodecSetting::Zstd {
-				level: 3,
-				long: false,
-			},
-			CodecSetting::Zstd {
-				level: 5,
-				long: true,
-			},
+			CodecSetting::Zstd { level: 5 },
 			CodecSetting::Lzma2(Lzma2Level::Fast),
 			CodecSetting::Lzma2(Lzma2Level::Normal),
 			CodecSetting::Lzma2(Lzma2Level::Strong),
@@ -443,20 +422,14 @@ mod tests {
 		let mut packed = vec![0; packed_bound(raw.len())];
 		let progress = Progress::new();
 		let mut encoder = Encoder::new(raw.len(), &progress).unwrap();
-		let long = CodecSetting::Zstd {
-			level: 9,
-			long: true,
-		};
-		let short = CodecSetting::Zstd {
-			level: 1,
-			long: false,
-		};
-		let first = encoder.encode(long, &raw, &mut packed).unwrap();
+		let strong = CodecSetting::Zstd { level: 9 };
+		let fast = CodecSetting::Zstd { level: 1 };
+		let first = encoder.encode(strong, &raw, &mut packed).unwrap();
 		encoder
 			.encode(CodecSetting::Lzma2(Lzma2Level::Fast), &raw, &mut packed)
 			.unwrap();
-		encoder.encode(short, &raw, &mut packed).unwrap();
-		assert_eq!(encoder.encode(long, &raw, &mut packed).unwrap(), first);
+		encoder.encode(fast, &raw, &mut packed).unwrap();
+		assert_eq!(encoder.encode(strong, &raw, &mut packed).unwrap(), first);
 	}
 
 	#[test]

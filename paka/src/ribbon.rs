@@ -225,10 +225,7 @@ mod tests {
 	use super::*;
 	use crate::codec::Lzma2Level;
 
-	const ZSTD: CodecSetting = CodecSetting::Zstd {
-		level: 3,
-		long: false,
-	};
+	const ZSTD: CodecSetting = CodecSetting::Zstd { level: 3 };
 	const LZMA2: CodecSetting = CodecSetting::Lzma2(Lzma2Level::Normal);
 
 	fn work(done: u64) -> Work {

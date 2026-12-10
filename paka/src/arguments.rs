@@ -57,7 +57,6 @@ fn pack(mut parser: Parser) -> Parsed {
 			Short('t') | Long("threads") => options.threads = parser.value()?.parse()?,
 			Short('p') | Long("priority") => priority = parser.value()?.parse()?,
 			Short('b') | Long("block") => fixed.block_size = Some(size(&mut parser)?),
-			Long("short") => fixed.short = true,
 			Value(value) => values.push(value),
 			option => return Err(option.unexpected()),
 		}
@@ -128,20 +127,19 @@ fn extract(mut parser: Parser) -> Parsed {
 struct FixedArguments {
 	codec: Option<String>,
 	level: Option<String>,
-	short: bool,
 	block_size: Option<u32>,
 }
 
 impl FixedArguments {
 	fn are_given(&self) -> bool {
-		self.codec.is_some() || self.level.is_some() || self.short || self.block_size.is_some()
+		self.codec.is_some() || self.level.is_some() || self.block_size.is_some()
 	}
 
 	/// The fixed compression they ask for; what they leave out has its default.
 	fn compression(&self) -> Result<FixedCompression, Error> {
 		let codec = self.codec.as_deref().unwrap_or("zstd");
 		Ok(FixedCompression {
-			codec: codec_setting(codec, self.level.as_deref(), self.short)?,
+			codec: codec_setting(codec, self.level.as_deref())?,
 			block_size: self.block_size.unwrap_or(DEFAULT_FIXED_BLOCK_SIZE),
 		})
 	}
@@ -172,23 +170,21 @@ impl AutoArguments {
 /// not both.
 fn compression(auto: AutoArguments, fixed: FixedArguments) -> Result<Compression, Error> {
 	match (auto.are_given(), fixed.are_given()) {
-		(true, true) => Err(
-			"--prefer and --min-speed do not go with --codec, --level, --block or --short".into(),
-		),
+		(true, true) => {
+			Err("--prefer and --min-speed do not go with --codec, --level or --block".into())
+		}
 		(false, true) => Ok(Compression::Fixed(fixed.compression()?)),
 		(_, false) => Ok(Compression::Auto(auto.compression())),
 	}
 }
 
 /// The setting of the codec named on the command line, at the level given, or its
-/// default; Zstandard with long distance matching unless it is to be `short`.
-fn codec_setting(codec: &str, level: Option<&str>, short: bool) -> Result<CodecSetting, Error> {
+/// default.
+fn codec_setting(codec: &str, level: Option<&str>) -> Result<CodecSetting, Error> {
 	match codec {
 		"zstd" => Ok(CodecSetting::Zstd {
 			level: parsed(level)?.unwrap_or(DEFAULT_ZSTD_LEVEL),
-			long: !short,
 		}),
-		"lzma" if short => Err("--short applies to zstd only".into()),
 		"lzma" => Ok(CodecSetting::Lzma2(
 			parsed(level)?.unwrap_or(Lzma2Level::Normal),
 		)),
