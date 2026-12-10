@@ -2,6 +2,8 @@
 //! takes: while the threads wait for the disks, the codec may take the time of the
 //! waiting at next to no cost.
 
+use std::time::Duration;
+
 use crate::disk_gauge::DiskSpeed;
 use crate::progress::BlockReport;
 
@@ -17,6 +19,10 @@ const BUSY_SHARE: f64 = 0.5;
 const SLOW_EPOCHS: u32 = 3;
 /// How the price rises while packing is slower than the minimum speed.
 const RAISING_STEP: f64 = 1.5;
+/// Recent reads slower than this share of what the disks gave show that the disks
+/// give less now: the first reads came from the system's cache, or from larger
+/// files than the rest.
+const FALLING_SHARE: f64 = 0.5;
 
 /// What the automatic choice prices the codec's time by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,8 +50,11 @@ pub(crate) struct PriceRegulator {
 	/// to the end of the last of their reads.
 	read_bytes: f64,
 	read_end: f64,
-	/// What the disks gave, once measured; the speed only grows with what packing
-	/// keeps up: a slower epoch may be the codec's doing.
+	/// The reads of the latest blocks, the older weighing less.
+	recent_reads: Recent,
+	/// What the disks gave, once measured; the speed grows with what packing keeps
+	/// up, but not with a slower epoch, which may be the codec's doing: it falls only
+	/// with the reads themselves.
 	disk: Option<DiskSpeed>,
 	/// The codec's seconds a byte that the waiting leaves room for.
 	budget: f64,
@@ -55,6 +64,14 @@ pub(crate) struct PriceRegulator {
 	/// What every price is multiplied by while packing is slower than the minimum
 	/// speed.
 	urgency: f64,
+}
+
+/// The bytes of the latest blocks and the seconds the threads took to read them;
+/// each block weighs less by a block's share of the threads.
+#[derive(Clone, Copy, Debug, Default)]
+struct Recent {
+	bytes: f64,
+	seconds: f64,
 }
 
 /// What the threads did in the epoch so far.
@@ -75,6 +92,7 @@ impl PriceRegulator {
 			epoch: Epoch::default(),
 			read_bytes: 0.0,
 			read_end: 0.0,
+			recent_reads: Recent::default(),
 			disk: None,
 			budget: 0.0,
 			slow_epochs: 0,
@@ -124,6 +142,11 @@ impl PriceRegulator {
 		self.epoch.io_seconds += (report.read_time + report.write_time).as_secs_f64();
 		self.read_bytes += report.bytes as f64;
 		self.read_end = self.read_end.max(report.read_end.as_secs_f64());
+		let kept = 1.0 - 1.0 / self.threads;
+		self.recent_reads = self
+			.recent_reads
+			.after(kept, report.bytes, report.read_time);
+		self.follow_slower_reads();
 		if self.epoch.blocks >= self.threads && self.epoch.bytes > 0.0 {
 			let epoch = std::mem::take(&mut self.epoch);
 			self.close(epoch);
@@ -140,8 +163,10 @@ impl PriceRegulator {
 			return;
 		};
 		// The bytes read in the time they took, not the speed of the epoch: while the
-		// threads start together, their reads take less than in turn.
-		let read_speed = self.read_bytes / self.read_end;
+		// threads start together, their reads take less than in turn. Not beyond what
+		// the recent reads keep up: the bytes read so far may have come faster.
+		let read_speed =
+			(self.read_bytes / self.read_end).min(self.recent_reads.speed(self.threads));
 		if read_speed > disk.concurrent_speed {
 			self.learn_disk(DiskSpeed {
 				concurrent_speed: read_speed,
@@ -157,10 +182,46 @@ impl PriceRegulator {
 		}
 	}
 
+	/// Takes the disks to give what the recent reads show, once that is far less
+	/// than what they gave: the codec may take the longer waiting. A codec that holds
+	/// the threads up leaves the disks fewer reads at once, which take less, so it
+	/// does not lower the speed of the disks.
+	fn follow_slower_reads(&mut self) {
+		let Some(disk) = self.disk else {
+			return;
+		};
+		let speed = self.recent_reads.speed(self.threads);
+		if speed < FALLING_SHARE * disk.concurrent_speed {
+			self.learn_disk(DiskSpeed {
+				concurrent_speed: speed,
+				..disk
+			});
+		}
+	}
+
 	/// The seconds of a thread a byte that waiting for the disks leaves the
 	/// processors idle.
 	fn waiting_seconds(&self, disk: DiskSpeed) -> f64 {
 		disk.idle_share * (self.threads / disk.concurrent_speed - disk.solo_seconds).max(0.0)
+	}
+}
+
+impl Recent {
+	/// What the recent blocks show once a block of `bytes` took `time`.
+	fn after(self, kept: f64, bytes: u64, time: Duration) -> Recent {
+		Recent {
+			bytes: kept * self.bytes + bytes as f64,
+			seconds: kept * self.seconds + time.as_secs_f64(),
+		}
+	}
+
+	/// The bytes a second of the recent blocks, as if `at_once` of them went at a
+	/// time all along.
+	fn speed(&self, at_once: f64) -> f64 {
+		match self.seconds {
+			0.0 => f64::INFINITY,
+			seconds => at_once * self.bytes / seconds,
+		}
 	}
 }
 
@@ -321,6 +382,57 @@ mod tests {
 		run(&mut regulator, 1, report(total / 2.0, total / 2.0));
 
 		assert!(regulator.budget() < budget);
+	}
+
+	/// Reports `blocks` blocks read at `speed` bytes a second with every thread
+	/// reading at once, from `start` seconds into packing; tells when the last read
+	/// ended.
+	fn read_at(regulator: &mut PriceRegulator, blocks: usize, speed: f64, start: f64) -> f64 {
+		let seconds = BLOCK as f64 / speed;
+		for index in 1..=blocks {
+			regulator.observe(&BlockReport {
+				bytes: BLOCK,
+				read_time: Duration::from_secs_f64(THREADS as f64 * seconds),
+				read_end: Duration::from_secs_f64(start + index as f64 * seconds),
+				..BlockReport::default()
+			});
+		}
+		start + blocks as f64 * seconds
+	}
+
+	fn concurrent_speed(regulator: &PriceRegulator) -> f64 {
+		regulator
+			.tuning()
+			.expect("the disks are measured")
+			.disk
+			.concurrent_speed
+	}
+
+	#[test]
+	fn reads_far_slower_than_the_disks_gave_widen_the_budget() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+		let budget = regulator.budget();
+
+		read_at(&mut regulator, THREADS, DISK / 10.0, 0.0);
+
+		assert!(concurrent_speed(&regulator) < DISK / 2.0);
+		assert!(regulator.budget() > budget);
+	}
+
+	#[test]
+	fn a_fast_start_raises_the_disks_no_faster_than_the_recent_reads() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(DiskSpeed {
+			solo_seconds: 1.0 / (100.0 * DISK),
+			concurrent_speed: 100.0 * DISK,
+			idle_share: 1.0,
+		});
+
+		let cached_end = read_at(&mut regulator, 10 * THREADS, 100.0 * DISK, 0.0);
+		read_at(&mut regulator, 3 * THREADS, DISK / 10.0, cached_end);
+
+		assert!(concurrent_speed(&regulator) < DISK / 5.0);
 	}
 
 	#[test]
