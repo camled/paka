@@ -8,7 +8,7 @@ use crate::codec::CodecSetting;
 use crate::disk_gauge::DiskSpeed;
 use crate::ladder::Rung;
 use crate::progress::BlockReport;
-use crate::regulator::{PriceRegulator, Tuning};
+use crate::regulator::{Compression, PriceRegulator, Tuning};
 
 /// A block whose slices the probe cannot shrink below this share of their size
 /// is packed with [`INCOMPRESSIBLE_RUNG`], and teaches nothing: the codecs pass
@@ -339,13 +339,15 @@ impl Tuner {
 		let class = class_of(compressibility);
 		let ladder = &self.rungs[rung];
 		let size = self.classes[class].sizes.ratio(rung, &self.all.sizes);
-		let encode = self.regulator.priced(
-			self.encode_seconds(class, rung, compressibility),
-			raw_len,
-			self.unread(raw_len),
-		);
-		Estimate {
+		let compression = Compression {
+			seconds: self.encode_seconds(class, rung, compressibility),
 			size: (ladder.size(compressibility) * size).min(1.0),
+		};
+		let encode = self
+			.regulator
+			.priced(compression, raw_len, self.unread(raw_len));
+		Estimate {
+			size: compression.size,
 			seconds: (encode + 1.0 / ladder.decode_speed) / self.threads,
 		}
 	}
@@ -532,11 +534,13 @@ mod tests {
 	const ENDLESS: u64 = 1 << 40;
 
 	/// Where the tuner packs blocks: each rung gives the size the ladder expects
-	/// times `size_truth` of it, `slowness` times slower than the ladder says.
+	/// times `size_truth` of it, `slowness` times slower than the ladder says, to an
+	/// archive taking `archive_speed` bytes a second.
 	struct World<F: Fn(usize) -> f64> {
 		compressibility: f64,
 		size_truth: F,
 		slowness: f64,
+		archive_speed: f64,
 	}
 
 	/// A world where the ladder is right about everything.
@@ -545,6 +549,7 @@ mod tests {
 			compressibility,
 			size_truth: |_| 1.0,
 			slowness: 1.0,
+			archive_speed: f64::INFINITY,
 		}
 	}
 
@@ -587,6 +592,9 @@ mod tests {
 					bytes: BLOCK as u64,
 					packed_bytes: own.packed_bytes,
 					codec_time: own.codec_time,
+					own_write_time: Duration::from_secs_f64(
+						own.packed_bytes as f64 / world.archive_speed,
+					),
 					..BlockReport::default()
 				};
 				tuner.record(advice, own, trial, &report);
@@ -623,6 +631,7 @@ mod tests {
 			// The stronger rungs make a quarter of the size the ladder expects.
 			size_truth: |rung| if rung > first { 0.25 } else { 1.0 },
 			slowness: 1.0,
+			archive_speed: f64::INFINITY,
 		};
 
 		let rungs = rungs(&pack(&mut tuner, 64, &world));
@@ -645,6 +654,20 @@ mod tests {
 	}
 
 	#[test]
+	fn a_slow_archive_takes_stronger_rungs() {
+		let mut tuner = tuner(Preference::Fast, ENDLESS);
+		let first = first_rung(Preference::Fast, 0.3);
+		let world = World {
+			archive_speed: 20e6,
+			..as_measured(0.3)
+		};
+
+		let rungs = rungs(&pack(&mut tuner, 64, &world));
+
+		assert!(*rungs.last().unwrap() > first, "{first} then {rungs:?}");
+	}
+
+	#[test]
 	fn what_a_class_learned_leaves_other_classes_alone() {
 		let mut tuner = tuner(Preference::Normal, ENDLESS);
 		let other = *rungs(&pack(&mut tuner, 16, &as_measured(0.6)))
@@ -654,6 +677,7 @@ mod tests {
 			compressibility: 0.2,
 			size_truth: |_| 0.5,
 			slowness: 1.0,
+			archive_speed: f64::INFINITY,
 		};
 		pack(&mut tuner, 64, &world);
 
@@ -715,9 +739,8 @@ mod tests {
 	fn blocks_that_hardly_compress_teach_nothing_of_data_that_compresses() {
 		let mut tuner = tuner(Preference::Normal, ENDLESS);
 		let world = World {
-			compressibility: 0.99,
-			size_truth: |_| 1.0,
 			slowness: 0.25,
+			..as_measured(0.99)
 		};
 		pack(&mut tuner, 64, &world);
 

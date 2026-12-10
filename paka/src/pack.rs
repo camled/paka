@@ -905,13 +905,15 @@ impl<'a> Packer<'a> {
 		}
 	}
 
+	/// Appends a packed block to the archive; tells how long the archive took to
+	/// take it, past the waiting for the other threads to append theirs.
 	fn append(
 		&self,
 		block: u32,
 		setting: CodecSetting,
 		raw_len: usize,
 		packed: &[u8],
-	) -> Result<(), Error> {
+	) -> Result<Duration, Error> {
 		let mut output = self.output.lock().expect(POISONED);
 		output.record(block as usize, packed.len() as u32, setting.codec());
 		self.progress.count_blocks(SettingUse {
@@ -920,7 +922,9 @@ impl<'a> Packer<'a> {
 			bytes: raw_len as u64,
 			packed_bytes: packed.len() as u64,
 		});
-		output.writer.append(packed)
+		let started = Instant::now();
+		output.writer.append(packed)?;
+		Ok(started.elapsed())
 	}
 
 	/// What the threads produced for the `blocks` blocks of the plan.
@@ -1012,7 +1016,8 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		};
 		let packed_len = kept.packed_bytes as usize;
 		let write_started = Instant::now();
-		packer.append(block.number, setting, raw_len, &self.packed[..packed_len])?;
+		let own_write_time =
+			packer.append(block.number, setting, raw_len, &self.packed[..packed_len])?;
 		let report = BlockReport {
 			files: block.files_ending,
 			bytes: raw_len as u64,
@@ -1020,6 +1025,7 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			read_time,
 			codec_time: write_started - compress_started,
 			write_time: write_started.elapsed(),
+			own_write_time,
 			read_end: compress_started - packer.started,
 			is_incompressible: choice.is_incompressible(),
 			is_trial: trial.is_some(),

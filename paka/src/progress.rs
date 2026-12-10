@@ -154,7 +154,11 @@ pub(crate) struct BlockReport {
 	pub packed_bytes: u64,
 	pub read_time: Duration,
 	pub codec_time: Duration,
+	/// The time from the end of compressing the block to its end in the archive.
 	pub write_time: Duration,
+	/// The part of `write_time` the archive took to take the block, past the waiting
+	/// for the other threads to write theirs.
+	pub own_write_time: Duration,
 	/// When the read of the block ended, since packing began.
 	pub read_end: Duration,
 	/// Whether the block hardly compresses.

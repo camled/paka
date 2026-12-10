@@ -339,19 +339,26 @@ fn choices(counters: &Counters) -> Vec<Row> {
 }
 
 /// How fast the disks gave the blocks of every thread reading at once and one
-/// block read alone, and how much of the threads' time is spent waiting for them.
+/// block read alone, how fast the archive took the blocks once it took one, and
+/// how much of the threads' time is spent waiting for them.
 fn tuning_lines(tuning: Tuning) -> Vec<Row> {
 	let disk = tuning.disk;
+	let archive = tuning
+		.archive_speed
+		.map(|archive_speed| format!("archive: {}", speed(archive_speed)));
+	let waiting = format!(
+		"waiting for the disk: {:.0}%",
+		tuning.free_codec_share * 100.0
+	);
 	lines(
 		"Disk",
 		[
 			format!("all threads: {}", speed(disk.concurrent_speed)),
 			format!("one thread: {}", speed(1.0 / disk.solo_seconds)),
-			format!(
-				"waiting for the disk: {:.0}%",
-				tuning.free_codec_share * 100.0
-			),
-		],
+		]
+		.into_iter()
+		.chain(archive)
+		.chain([waiting]),
 	)
 }
 

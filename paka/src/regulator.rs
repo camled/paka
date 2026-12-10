@@ -1,6 +1,7 @@
 //! Prices the time the codec takes by how much of it shows in the time packing
 //! takes: while the threads wait for the disks, the codec may take the time of the
-//! waiting at next to no cost.
+//! waiting at next to no cost. While the archive holds packing up, the bytes the
+//! codec saves shorten it.
 
 use std::time::Duration;
 
@@ -30,9 +31,22 @@ pub struct Tuning {
 	/// What the disks gave on the first reads, with the speed of every thread
 	/// reading at once raised to what packing kept up since.
 	pub disk: DiskSpeed,
+	/// The bytes a second the archive took of the latest blocks, one block at a
+	/// time; none until it took one in a time that shows.
+	pub archive_speed: Option<f64>,
 	/// The share of the time of the threads the codec may take at next to no cost:
-	/// the waiting for the disks it fills, while packing keeps up with them.
+	/// the waiting for the disks and the archive it fills, while packing keeps up
+	/// with them.
 	pub free_codec_share: f64,
+}
+
+/// What compressing a byte with a rung is expected to take and give.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Compression {
+	/// The seconds a thread takes in the codec.
+	pub seconds: f64,
+	/// The compressed size relative to the raw one.
+	pub size: f64,
 }
 
 /// Sets the price of the codec's time from what the disks gave on the first reads
@@ -50,8 +64,13 @@ pub(crate) struct PriceRegulator {
 	/// to the end of the last of their reads.
 	read_bytes: f64,
 	read_end: f64,
-	/// The reads of the latest blocks, the older weighing less.
+	/// The reads of the latest blocks, and their writes to the archive, the older
+	/// weighing less.
 	recent_reads: Recent,
+	recent_writes: Recent,
+	/// What the archive took of the latest blocks: from the first block it took in a
+	/// time that shows, renewed at the end of every epoch.
+	archive: Option<Archive>,
 	/// What the disks gave, once measured; the speed grows with what packing keeps
 	/// up, but not with a slower epoch, which may be the codec's doing: it falls only
 	/// with the reads themselves.
@@ -66,12 +85,20 @@ pub(crate) struct PriceRegulator {
 	urgency: f64,
 }
 
-/// The bytes of the latest blocks and the seconds the threads took to read them;
-/// each block weighs less by a block's share of the threads.
+/// The bytes of the latest blocks and the seconds the threads took to read or to
+/// write them; each block weighs less by a block's share of the threads.
 #[derive(Clone, Copy, Debug, Default)]
 struct Recent {
 	bytes: f64,
 	seconds: f64,
+}
+
+/// The bytes a second the archive took, one block at a time, and the size of the
+/// blocks it took relative to the raw one.
+#[derive(Clone, Copy, Debug)]
+struct Archive {
+	speed: f64,
+	packed_share: f64,
 }
 
 /// What the threads did in the epoch so far.
@@ -93,6 +120,8 @@ impl PriceRegulator {
 			read_bytes: 0.0,
 			read_end: 0.0,
 			recent_reads: Recent::default(),
+			recent_writes: Recent::default(),
+			archive: None,
 			disk: None,
 			budget: 0.0,
 			slow_epochs: 0,
@@ -100,15 +129,22 @@ impl PriceRegulator {
 		}
 	}
 
-	/// The price of a thread taking `seconds` a byte in the codec on a block of
-	/// `len` bytes, read while `unread` bytes are left to read, in seconds of
-	/// packing: what fits in the budget costs a small share, the rest costs in full.
-	/// Near the end the budget shrinks to the time the reading has left: what the
-	/// codec takes beyond it lengthens packing.
-	pub fn priced(&self, seconds: f64, len: f64, unread: f64) -> f64 {
-		let budget = self.budget.min(self.reading_seconds(unread) / len);
-		let within = seconds.min(budget);
-		self.urgency * (WITHIN_BUDGET_SHARE * within + (seconds - within))
+	/// The price of compressing a byte of a block of `len` bytes, read while
+	/// `unread` bytes are left to read, in seconds of a thread: of the codec's
+	/// time, what fits in the waiting for the disks and the archive costs a small
+	/// share, the rest costs in full; so does the time the archive takes the
+	/// packed byte in beyond the time the disks take to give the raw one. Near the
+	/// end the waiting shrinks to the time the reading and the writing have left:
+	/// what the codec takes beyond it lengthens packing.
+	pub fn priced(&self, compression: Compression, len: f64, unread: f64) -> f64 {
+		let Compression { seconds, size } = compression;
+		let waiting = self.budget.max(self.writing_budget(size));
+		let left = self
+			.reading_seconds(unread)
+			.max(self.writing_seconds(size * unread));
+		let within = seconds.min(waiting.min(left / len));
+		let writing = (self.writing_seconds(size) - self.reading_seconds(1.0)).max(0.0);
+		self.urgency * (WITHIN_BUDGET_SHARE * within + (seconds - within) + self.threads * writing)
 	}
 
 	/// The seconds reading `bytes` takes at what the disks gave; none until they
@@ -117,12 +153,30 @@ impl PriceRegulator {
 		self.disk.map_or(0.0, |disk| bytes / disk.concurrent_speed)
 	}
 
+	/// The seconds the archive takes to take `bytes`; none until it took a block.
+	fn writing_seconds(&self, bytes: f64) -> f64 {
+		self.archive.map_or(0.0, |archive| bytes / archive.speed)
+	}
+
+	/// The codec's seconds a byte, compressed to `size`, that the waiting for the
+	/// writes of the other threads leaves room for: while the archive holds packing
+	/// up, a thread takes its turn to write once every thread wrote a block.
+	fn writing_budget(&self, size: f64) -> f64 {
+		let solo_seconds = self.disk.map_or(0.0, |disk| disk.solo_seconds);
+		((self.threads - 1.0) * self.writing_seconds(size) - solo_seconds).max(0.0)
+	}
+
 	/// What the price of the codec's time comes from now; none until the disks are
 	/// measured.
 	pub fn tuning(&self) -> Option<Tuning> {
-		self.disk.map(|disk| Tuning {
-			disk,
-			free_codec_share: self.budget * disk.concurrent_speed / self.threads,
+		self.disk.map(|disk| {
+			let packed_share = self.archive.map_or(1.0, |archive| archive.packed_share);
+			let waiting = self.budget.max(self.writing_budget(packed_share));
+			Tuning {
+				disk,
+				archive_speed: self.archive.map(|archive| archive.speed),
+				free_codec_share: waiting * self.io_speed(disk) / self.threads,
+			}
 		})
 	}
 
@@ -146,7 +200,13 @@ impl PriceRegulator {
 		self.recent_reads = self
 			.recent_reads
 			.after(kept, report.bytes, report.read_time);
+		self.recent_writes =
+			self.recent_writes
+				.after(kept, report.packed_bytes, report.own_write_time);
 		self.follow_slower_reads();
+		if self.archive.is_none() {
+			self.follow_archive();
+		}
 		if self.epoch.blocks >= self.threads && self.epoch.bytes > 0.0 {
 			let epoch = std::mem::take(&mut self.epoch);
 			self.close(epoch);
@@ -159,6 +219,7 @@ impl PriceRegulator {
 		if self.min_speed.is_some_and(|min_speed| speed < min_speed) {
 			self.urgency *= RAISING_STEP;
 		}
+		self.follow_archive();
 		let Some(disk) = self.disk else {
 			return;
 		};
@@ -173,7 +234,7 @@ impl PriceRegulator {
 				..disk
 			});
 		}
-		let is_slow = speed < SLOW_SHARE * disk.concurrent_speed
+		let is_slow = speed < SLOW_SHARE * self.io_speed(disk)
 			&& epoch.codec_seconds > BUSY_SHARE * busy_seconds;
 		self.slow_epochs = if is_slow { self.slow_epochs + 1 } else { 0 };
 		if self.slow_epochs >= SLOW_EPOCHS {
@@ -197,6 +258,24 @@ impl PriceRegulator {
 				..disk
 			});
 		}
+	}
+
+	/// Takes the archive to take what the recent writes show; none while they took
+	/// no time that shows.
+	fn follow_archive(&mut self) {
+		let speed = self.recent_writes.speed(1.0);
+		self.archive = speed.is_finite().then(|| Archive {
+			speed,
+			packed_share: self.recent_writes.bytes / self.recent_reads.bytes,
+		});
+	}
+
+	/// The raw bytes a second the disks give and the archive takes packed.
+	fn io_speed(&self, disk: DiskSpeed) -> f64 {
+		let archive_speed = self.archive.map_or(f64::INFINITY, |archive| {
+			archive.speed / archive.packed_share
+		});
+		disk.concurrent_speed.min(archive_speed)
 	}
 
 	/// The seconds of a thread a byte that waiting for the disks leaves the
@@ -245,10 +324,21 @@ mod tests {
 	const DISK: f64 = 100e6;
 	/// The bytes left to read far from the end of packing.
 	const FAR_FROM_THE_END: f64 = 1e15;
+	/// The compressed size of a byte, relative to the raw one.
+	const SIZE: f64 = 0.5;
 
-	/// The price of a block of [`BLOCK`] bytes far from the end of packing.
+	/// The price of a block of [`BLOCK`] bytes far from the end of packing, the
+	/// codec taking `seconds` a byte to compress it to [`SIZE`].
 	fn priced(regulator: &PriceRegulator, seconds: f64) -> f64 {
-		regulator.priced(seconds, BLOCK as f64, FAR_FROM_THE_END)
+		priced_to(regulator, seconds, SIZE)
+	}
+
+	fn priced_to(regulator: &PriceRegulator, seconds: f64, size: f64) -> f64 {
+		regulator.priced(
+			Compression { seconds, size },
+			BLOCK as f64,
+			FAR_FROM_THE_END,
+		)
 	}
 
 	/// A block that took the given seconds per byte to read and compress.
@@ -354,7 +444,11 @@ mod tests {
 		regulator.learn_disk(serial_disk());
 		let budget = regulator.budget();
 
-		let priced = regulator.priced(budget, BLOCK as f64, 0.0);
+		let compression = Compression {
+			seconds: budget,
+			size: SIZE,
+		};
+		let priced = regulator.priced(compression, BLOCK as f64, 0.0);
 
 		assert!((priced - budget).abs() < 1e-15);
 	}
@@ -365,7 +459,11 @@ mod tests {
 		regulator.learn_disk(serial_disk());
 		let reading_left = 1.0 / DISK;
 
-		let within = regulator.priced(reading_left, BLOCK as f64, BLOCK as f64);
+		let compression = Compression {
+			seconds: reading_left,
+			size: SIZE,
+		};
+		let within = regulator.priced(compression, BLOCK as f64, BLOCK as f64);
 
 		assert!(within < 0.1 * reading_left);
 		assert!(regulator.budget() > reading_left);
@@ -449,6 +547,78 @@ mod tests {
 		);
 
 		assert!((regulator.budget() - budget / 2.0).abs() < 1e-15);
+	}
+
+	/// Disks that give every thread its block at once.
+	fn instant_disk() -> DiskSpeed {
+		DiskSpeed {
+			solo_seconds: 0.0,
+			concurrent_speed: f64::INFINITY,
+			idle_share: 1.0,
+		}
+	}
+
+	/// Reports a block of [`BLOCK`] bytes packed to [`SIZE`] that the archive took
+	/// at `speed` bytes a second.
+	fn written_at(regulator: &mut PriceRegulator, speed: f64) {
+		let packed_bytes = (SIZE * BLOCK as f64) as u64;
+		regulator.observe(&BlockReport {
+			bytes: BLOCK,
+			packed_bytes,
+			own_write_time: Duration::from_secs_f64(packed_bytes as f64 / speed),
+			..BlockReport::default()
+		});
+	}
+
+	#[test]
+	fn a_slow_archive_leaves_the_codec_the_waiting_for_the_writes_of_the_others() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(instant_disk());
+		written_at(&mut regulator, DISK);
+		let waiting = (THREADS - 1) as f64 * SIZE / DISK;
+
+		let within = priced(&regulator, waiting) - priced(&regulator, 0.0);
+		let beyond = priced(&regulator, 2.0 * waiting) - priced(&regulator, waiting);
+
+		assert!(within < 0.1 * waiting);
+		assert!((beyond - waiting).abs() < 1e-12);
+	}
+
+	#[test]
+	fn a_slow_archive_prices_the_time_it_takes_the_packed_bytes() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(instant_disk());
+		written_at(&mut regulator, DISK);
+
+		let saved = priced_to(&regulator, 0.0, SIZE) - priced_to(&regulator, 0.0, SIZE / 2.0);
+
+		let writing = THREADS as f64 * SIZE / 2.0 / DISK;
+		assert!((saved - writing).abs() < 1e-12);
+	}
+
+	#[test]
+	fn an_archive_faster_than_the_disks_leaves_the_price_as_it_was() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+		let prices = |regulator: &PriceRegulator| {
+			[0.0, 1e-9, 1e-7].map(|seconds| priced(regulator, seconds))
+		};
+		let before = prices(&regulator);
+
+		written_at(&mut regulator, 10.0 * DISK);
+
+		assert_eq!(prices(&regulator), before);
+	}
+
+	#[test]
+	fn the_tuning_tells_the_speed_of_the_archive() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+
+		written_at(&mut regulator, DISK);
+
+		let speed = regulator.tuning().and_then(|tuning| tuning.archive_speed);
+		assert!(speed.is_some_and(|speed| (speed - DISK).abs() < 1.0));
 	}
 
 	#[test]
