@@ -383,6 +383,8 @@ struct Lab {
 	threads: usize,
 	disk_speed: f64,
 	thread_read_speed: f64,
+	/// How many of the blocks read first come from the system's cache, past the disk.
+	cached: usize,
 	/// Which of the [`PROBES`] the choice sees.
 	probe: usize,
 }
@@ -398,6 +400,7 @@ impl Lab {
 			threads: crate::default_threads(),
 			disk_speed: setting("PAKA_LAB_DISK", DISK_SPEED),
 			thread_read_speed: setting("PAKA_LAB_THREAD_READ", THREAD_READ_SPEED),
+			cached: setting("PAKA_LAB_CACHED", 0.0) as usize,
 			probe: setting("PAKA_LAB_PROBE", 1.0) as usize,
 		}
 	}
@@ -537,6 +540,7 @@ impl Lab {
 		let starts: Vec<usize> = even_starts(self.threads, self.rows.len()).collect();
 		let order = Lanes::new(&starts, self.rows.len());
 		let mut disk = 0.0_f64;
+		let mut claimed = 0;
 		let mut pending: Vec<(f64, Advice, Trial)> = Vec::new();
 		let mut outcome = Outcome::default();
 		// The gate of packing: the first lane reads its first block alone, the others
@@ -560,8 +564,14 @@ impl Lab {
 				break;
 			};
 			let row = &self.rows[index];
-			disk = free.max(disk) + row.len as f64 / self.disk_speed;
-			let ready = disk.max(free + row.len as f64 / self.thread_read_speed);
+			let read_alone = free + row.len as f64 / self.thread_read_speed;
+			let ready = if claimed < self.cached {
+				read_alone
+			} else {
+				disk = free.max(disk) + row.len as f64 / self.disk_speed;
+				disk.max(read_alone)
+			};
+			claimed += 1;
 			if let Some(gauge) = gauge.as_mut().filter(|_| first_reads[lane]) {
 				first_reads[lane] = false;
 				if lane == 0 {
