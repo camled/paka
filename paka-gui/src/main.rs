@@ -24,6 +24,7 @@ mod naming;
 mod operation_report;
 mod placement;
 mod popup_menu;
+mod posted;
 mod preset;
 mod priority_request;
 mod progress_view;
