@@ -325,8 +325,9 @@ impl MainWindow {
 			(listing.row_count(), listing.status())
 		});
 		if let Some((rows, status)) = shown {
+			// The list marks rows as selected, which now show other files.
+			self.files.deselect_all();
 			self.files.send(LVM_SETITEMCOUNT, rows, 0);
-			// Rows that went took their selection with them.
 			self.follow_selection();
 			// The scroll bar comes or goes with the rows, which changes the room.
 			listing::stretch_path_column(self.files, self.scale);
