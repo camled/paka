@@ -498,6 +498,11 @@ impl Control {
 		self.send(LVM_SETITEMSTATE, row, &raw const state as isize);
 	}
 
+	/// Selects every row of a list view.
+	pub fn select_all(self) {
+		self.select(ALL_ROWS);
+	}
+
 	/// Clears the selection of a list view.
 	pub fn deselect_all(self) {
 		let state = LVITEMW {

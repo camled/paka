@@ -16,9 +16,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HGDIOBJ, ScreenToClient};
 use windows::Win32::UI::Controls::{
 	DRAWITEMSTRUCT, LVIF_TEXT, LVM_GETNEXTITEM, LVM_GETSELECTEDCOUNT, LVM_SETITEMCOUNT,
-	LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_ODSTATECHANGED,
-	LVNI_SELECTED, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
+	LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_KEYDOWN,
+	LVN_ODSTATECHANGED, LVNI_SELECTED, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
 	BN_CLICKED, EN_CHANGE, GetCursorPos, GetSystemMetrics, IDC_HAND, KillTimer, LoadCursorW,
@@ -47,6 +48,8 @@ use crate::top_window::{self, Blueprint, Handler, SHORTCUT};
 const ACTIVATION_STATE: u32 = 0xFFFF;
 /// `DragQueryFileW` returns the number of dropped files for this index.
 const DROPPED_FILE_COUNT: u32 = u32::MAX;
+/// The key that, with Ctrl, selects every row of the list.
+const SELECT_ALL_KEY: u16 = b'A' as u16;
 /// The timer that shows what the selected files come to.
 const SELECTION_TIMER: usize = 1;
 /// How long the selection has to stay as it is before the panel tells of it: a
@@ -495,6 +498,15 @@ impl MainWindow {
 			(true, LVN_BEGINDRAG) => dialogs::show_failure(self.window, self.drag_selected()),
 			// A list of its own data tells of one row changing, or of a range.
 			(true, LVN_ITEMCHANGED | LVN_ODSTATECHANGED) => self.follow_selection(),
+			(true, LVN_KEYDOWN) => {
+				// SAFETY: the header begins the notification of a key.
+				let key = unsafe { &*(lparam.0 as *const NMLVKEYDOWN) };
+				// SAFETY: the function only reads the state of the keyboard.
+				let is_control_down = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+				if is_control_down && key.wVKey == SELECT_ALL_KEY {
+					self.files.select_all();
+				}
+			}
 			(true, LVN_COLUMNCLICK) => {
 				// SAFETY: the header begins a list view notification.
 				let click = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
