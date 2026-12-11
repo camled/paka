@@ -23,6 +23,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::controls::Scale;
 use crate::dialogs;
+use crate::menu_theme;
 use crate::placement::{self, Memory};
 use crate::strings::Text;
 use crate::theme::{self, Palette, Theme};
@@ -244,6 +245,7 @@ impl<H: Handler> Window<H> {
 	fn follow_system_theme(&self, window: HWND) {
 		let theme = Theme::new(Palette::of_system(), self.scale);
 		theme.apply(window);
+		menu_theme::refresh();
 		self.theme.replace(theme);
 		let everything = RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN;
 		// SAFETY: the window is live and belongs to this thread.

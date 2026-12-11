@@ -19,6 +19,7 @@ mod job;
 mod launch;
 mod layout;
 mod listing;
+mod menu_theme;
 mod messages;
 mod naming;
 mod opened_files;
@@ -80,6 +81,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 		OleInitialize(None)?;
 		let _registered = InitCommonControlsEx(&controls);
 	}
+	menu_theme::follow_system();
 	open_window()?;
 	let mut message = MSG::default();
 	// SAFETY: the message structure is a live variable; the loop ends when the
