@@ -86,16 +86,24 @@ impl Table {
 
 	/// Shows the figures in place of the ones shown.
 	pub fn show(&self, figures: &[Figure]) {
-		if *self.figures.borrow() != figures {
-			self.figures.replace(figures.to_vec());
-			self.list.redraw();
+		if *self.figures.borrow() == figures {
+			return;
 		}
-		resize(self.list, figures.len());
-		for (position, figure) in figures.iter().enumerate() {
-			set_cell(self.list, position, LABEL_COLUMN, &figure.label);
+		let shown = self.figures.replace(figures.to_vec());
+		self.list.redraw();
+		// The values are drawn from the figures; only the labels are cells of the list.
+		let has_other_labels = shown
+			.iter()
+			.map(|figure| &figure.label)
+			.ne(figures.iter().map(|figure| &figure.label));
+		if has_other_labels {
+			resize(self.list, figures.len());
+			for (position, figure) in figures.iter().enumerate() {
+				set_cell(self.list, position, LABEL_COLUMN, &figure.label);
+			}
+			// More rows can bring a scroll bar, which narrows the inside of the list.
+			self.fit_value_column();
 		}
-		// More rows can bring a scroll bar, which narrows the inside of the list.
-		self.fit_value_column();
 	}
 
 	pub fn row_count(&self) -> usize {

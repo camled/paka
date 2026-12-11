@@ -109,6 +109,8 @@ struct TaskWindow<F> {
 	priority: CheckBoxField,
 	low_priority: LowPriorityRequest,
 	progress: ProgressView,
+	/// The plan of the form the progress view shows.
+	shown_plan: RefCell<Vec<PathBuf>>,
 	/// The tasks not started yet, from OK until the last of them ends.
 	tasks: RefCell<Option<Tasks>>,
 	/// Whether the tasks ended and the window shows their summary.
@@ -159,6 +161,7 @@ impl<F: Form> TaskWindow<F> {
 			ok: Control::default_button(window, &action, IDOK.0 as u16),
 			cancel: Control::button(window, &Text::Cancel.load(), IDCANCEL.0 as u16),
 			progress: ProgressView::new(window),
+			shown_plan: RefCell::default(),
 			tasks: RefCell::default(),
 			is_finished: Cell::new(false),
 			fonts: Fonts::new(scale),
@@ -169,8 +172,13 @@ impl<F: Form> TaskWindow<F> {
 		task_window.ok.set_font(fonts.text);
 		task_window.cancel.set_font(fonts.text);
 		task_window.progress.set_fonts(fonts);
-		task_window.progress.show_plan(&task_window.form.plan());
+		task_window.show_plan(task_window.form.plan());
 		task_window
+	}
+
+	fn show_plan(&self, plan: Vec<PathBuf>) {
+		self.progress.show_plan(&plan);
+		self.shown_plan.replace(plan);
 	}
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
@@ -186,7 +194,11 @@ impl<F: Form> TaskWindow<F> {
 			(id, BN_CLICKED) if id == i32::from(ID_PRIORITY) => self.follow_priority_box(),
 			_ => {
 				self.form.run_command(id, notification)?;
-				self.progress.show_plan(&self.form.plan());
+				// Most commands of the form, a key typed among them, leave its plan as it is.
+				let plan = self.form.plan();
+				if *self.shown_plan.borrow() != plan {
+					self.show_plan(plan);
+				}
 				Ok(())
 			}
 		}
