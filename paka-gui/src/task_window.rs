@@ -176,6 +176,8 @@ impl<F: Form> TaskWindow<F> {
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
 		match (i32::from(id), notification) {
 			(id, BN_CLICKED) if id == IDOK.0 && self.is_finished.get() => self.close(),
+			// Enter means OK also while the tasks run and the button is hidden.
+			(id, BN_CLICKED) if id == IDOK.0 && self.tasks.borrow().is_some() => Ok(()),
 			(id, BN_CLICKED) if id == IDOK.0 => self.start_tasks(),
 			(id, BN_CLICKED) if id == IDCANCEL.0 => {
 				self.cancel_or_close();

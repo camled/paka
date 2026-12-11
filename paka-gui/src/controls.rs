@@ -37,8 +37,9 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 const DESIGN_DPI: i32 = 96;
 /// The identifier of the controls that send no commands.
 pub const ID_NONE: u16 = 0;
-/// The identifier of the labels drawn in the muted text colour.
-pub const MUTED_LABEL_ID: u16 = 1;
+/// The identifier of the labels drawn in the muted text colour; none of those
+/// that Enter and Escape stand for in a dialog.
+pub const MUTED_LABEL_ID: u16 = 80;
 /// The item a drop-down list means by -1: its box, which shows the choice picked.
 const SELECTION_FIELD: usize = usize::MAX;
 /// The item a list view means by -1: every row.
