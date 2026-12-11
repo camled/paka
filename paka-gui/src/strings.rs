@@ -73,6 +73,7 @@ pub enum Text {
 	NewArchive = 60,
 	ArchivePanel = 61,
 	DirectoriesLabel = 62,
+	LinksLabel = 63,
 	BlocksLabel = 65,
 	ArchiveFileLabel = 66,
 	UnstoredLabel = 67,
@@ -127,8 +128,6 @@ pub enum Text {
 	ShorterReason = 111,
 	/// Why an entry was skipped: its name cannot be stored in an archive.
 	UnstorableNameReason = 112,
-	/// Why an entry was skipped: it is a link or another reparse point.
-	ReparsePointReason = 113,
 	/// Why a file was skipped: it could not be read when the archive was made.
 	UnstoredReason = 114,
 	/// `%1` is the file or folder.

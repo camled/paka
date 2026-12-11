@@ -252,6 +252,7 @@ impl Listing {
 				Text::DirectoriesLabel.load(),
 				format.count(statistics.directories),
 			),
+			(Text::LinksLabel.load(), format.count(statistics.links)),
 		];
 		rows.extend(dates);
 		rows.extend([

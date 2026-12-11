@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use paka::report;
 use paka::{
-	Archive, BLOCK_SIZES, Error, ExtractOptions, ExtractTask, IoAction, PackTask, Priority,
+	Archive, BLOCK_SIZES, Error, ExtractOptions, ExtractTask, IoAction, Link, PackTask, Priority,
 	Selection, Task, ZSTD_LEVELS,
 };
 
@@ -126,7 +126,9 @@ impl Command for List {
 			Some(directory) => archive.directory(directory),
 			None => 0..archive.file_count(),
 		};
-		print_entries(&archive, files, started)
+		let completion = print_entries(&archive, files, started)?;
+		print_links(archive.links(self.directory.as_deref().unwrap_or_default()))?;
+		Ok(completion)
 	}
 }
 
@@ -181,6 +183,20 @@ fn run_watched(task: &dyn Task) -> Result<Completion, Error> {
 		true => Completion::Whole,
 		false => Completion::WithSkippedFiles,
 	})
+}
+
+/// Writes one line per link: the word `link`, where it leads and its path, separated
+/// by tabs.
+fn print_links<'a>(links: impl Iterator<Item = Link<'a>>) -> Result<(), Error> {
+	let cannot_write = |source| Error::Io {
+		action: IoAction::WriteList,
+		source,
+	};
+	let mut output = BufWriter::new(io::stdout().lock());
+	for link in links {
+		writeln!(output, "link\t{}\t{}", link.target, link.path).map_err(cannot_write)?;
+	}
+	output.flush().map_err(cannot_write)
 }
 
 /// Writes one line per file — size, modification time and path, separated by tabs —

@@ -210,8 +210,6 @@ pub enum SkipReason {
 	Shorter,
 	/// The name cannot be stored in an archive.
 	UnstorableName,
-	/// A link or another reparse point, which is not followed.
-	ReparsePoint,
 	/// The file could not be read when the archive was made.
 	Unstored,
 	/// Another error, with its message.
@@ -245,9 +243,6 @@ impl fmt::Display for SkipReason {
 			SkipReason::Shorter => formatter.write_str("the file is shorter than expected"),
 			SkipReason::UnstorableName => {
 				formatter.write_str("the name cannot be stored in an archive")
-			}
-			SkipReason::ReparsePoint => {
-				formatter.write_str("links and other reparse points are not followed")
 			}
 			SkipReason::Unstored => {
 				formatter.write_str("it could not be read when the archive was made")

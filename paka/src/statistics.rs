@@ -14,6 +14,8 @@ pub struct Statistics {
 	pub files: u64,
 	/// Directories, with or without files.
 	pub directories: u64,
+	/// Links, which lead to a file or a directory.
+	pub links: u64,
 	/// Total size of the stored files.
 	pub size: u64,
 	/// Bytes the compressed blocks take.
@@ -61,7 +63,8 @@ pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statist
 		});
 	Statistics {
 		files: u64::from(index.file_count()),
-		directories: directory_count(&index.paths, &index.empty_directories),
+		directories: directory_count(&index.paths, &index.directories.paths),
+		links: index.links.len() as u64,
 		size: index.stored_bytes(),
 		packed: index.block_packed.iter().copied().map(u64::from).sum(),
 		blocks: index.block_count(),
@@ -105,21 +108,18 @@ fn codec_uses(index: &Index) -> Vec<CodecUse> {
 	uses
 }
 
-/// The directories that hold the files and the empty directories, at any depth.
-fn directory_count(files: &PathPool, empty_directories: &PathPool) -> u64 {
+/// The directories that hold the files and the directories stored, at any depth.
+fn directory_count(files: &PathPool, stored: &PathPool) -> u64 {
 	let mut directories = HashSet::new();
 	let parents = files.iter().filter_map(|path| path.rsplit_once(SEPARATOR));
-	for parent in parents
-		.map(|(parent, _)| parent)
-		.chain(empty_directories.iter())
-	{
+	for parent in parents.map(|(parent, _)| parent).chain(stored.iter()) {
 		insert_with_ancestors(&mut directories, parent);
 	}
 	directories.len() as u64
 }
 
 /// Stops at the first directory already known, whose ancestors are known too.
-fn insert_with_ancestors<'a>(directories: &mut HashSet<&'a str>, directory: &'a str) {
+pub(crate) fn insert_with_ancestors<'a>(directories: &mut HashSet<&'a str>, directory: &'a str) {
 	let mut current = Some(directory);
 	while let Some(directory) = current
 		&& directories.insert(directory)

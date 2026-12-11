@@ -314,6 +314,20 @@ fn list_prints_size_time_and_path_separated_by_tabs() {
 }
 
 #[test]
+fn list_prints_a_link_with_where_it_leads() {
+	let fixture = Fixture::new();
+	fixture.write("source\\target\\a.txt", b"x");
+	fixture.create_junction("source\\link", "source\\target");
+	pack(&fixture);
+
+	let listed = paka(["list".as_ref(), fixture.archive().as_os_str()]);
+
+	let lines: Vec<String> = stdout(&listed).lines().map(str::to_owned).collect();
+	assert_eq!(lines.len(), 2);
+	assert_eq!(lines[1], "link\tsource\\target\tsource\\link");
+}
+
+#[test]
 fn list_of_a_directory_prints_only_the_files_below_it() {
 	let fixture = Fixture::new();
 	fixture.write("source\\a.txt", b"x");

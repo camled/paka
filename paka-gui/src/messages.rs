@@ -28,7 +28,6 @@ pub fn skip_reason(reason: &SkipReason) -> String {
 		SkipReason::Changed => Text::ChangedReason,
 		SkipReason::Shorter => Text::ShorterReason,
 		SkipReason::UnstorableName => Text::UnstorableNameReason,
-		SkipReason::ReparsePoint => Text::ReparsePointReason,
 		SkipReason::Unstored => Text::UnstoredReason,
 	};
 	text.load()

@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use paka::{
 	Archive, CodecSetting, Compression, ExistingFiles, ExtractOptions, Failure, FixedCompression,
@@ -69,6 +70,29 @@ impl Fixture {
 
 	pub fn create_directory(&self, relative: &str) {
 		fs::create_dir_all(self.path(relative)).expect("a directory can be created");
+	}
+
+	/// Hides the file or directory at `path`.
+	pub fn hide(&self, path: &str) {
+		let hidden = Command::new("attrib")
+			.arg("+h")
+			.arg(self.path(path))
+			.status();
+		assert!(hidden.expect("attrib can be run").success());
+	}
+
+	/// Makes `link` a junction to the directory `target`.
+	pub fn create_junction(&self, link: &str, target: &str) {
+		let made = Command::new("cmd")
+			.args(["/c", "mklink", "/J"])
+			.args([self.path(link), self.path(target)])
+			.output()
+			.expect("mklink can be run");
+		assert!(
+			made.status.success(),
+			"{}",
+			String::from_utf8_lossy(&made.stderr)
+		);
 	}
 
 	/// Packs the `source` directory with the default options.

@@ -25,12 +25,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 	DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
 	FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
 	FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-	FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_RENAME_INFO,
-	FILE_RENAME_INFO_0, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-	FileBasicInfo, FileDispositionInfo, FileRenameInfoEx, GetFinalPathNameByHandleW, SYNCHRONIZE,
-	SetFileInformationByHandle,
+	FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS,
+	FILE_NAME_NORMALIZED, FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_DELETE, FILE_SHARE_READ,
+	FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo,
+	FileRenameInfoEx, GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle,
 };
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
@@ -43,7 +43,24 @@ use windows_sys::w;
 
 use crate::Priority;
 
-pub(crate) use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+pub(crate) use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+
+const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+/// The longest description of a reparse point the system gives.
+const MAX_REPARSE_LEN: usize = 16 * 1024;
+/// The length of what precedes the data of a reparse point: its tag, the length of
+/// the data and a reserved number.
+const REPARSE_HEADER_LEN: usize = 8;
+/// Starts the full path a link leads to, as the system keeps it; a path on a share
+/// goes on with [`NT_SHARE`].
+const NT_PATH: &str = r"\??\";
+const NT_SHARE: &str = r"UNC\";
+/// Start the paths that Win32 takes literally: on a disk and on a share.
+const LITERAL: &str = r"\\?\";
+const LITERAL_SHARE: &str = r"\\?\UNC\";
 
 const RESTORED_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY
 	| FILE_ATTRIBUTE_HIDDEN
@@ -68,11 +85,19 @@ pub(crate) fn create_pending(path: &Path) -> io::Result<File> {
 	mark_pending(file)
 }
 
+/// A path [`literal_path`] gave, in the form links keep and programs show.
+pub(crate) fn plain_path(literal: &Path) -> PathBuf {
+	let text = literal.to_string_lossy();
+	match (text.strip_prefix(LITERAL_SHARE), text.strip_prefix(LITERAL)) {
+		(Some(share), _) => PathBuf::from(format!(r"\\{share}")),
+		(None, Some(plain)) => PathBuf::from(plain),
+		(None, None) => literal.to_owned(),
+	}
+}
+
 /// The absolute form of a path that Win32 takes literally. Below an ordinary path
 /// it would open a device instead of a file named like one (`nul`, `con`).
 pub(crate) fn literal_path(path: &Path) -> io::Result<PathBuf> {
-	const LITERAL: &str = r"\\?\";
-	const LITERAL_SHARE: &str = r"\\?\UNC\";
 	let absolute = path::absolute(path)?;
 	let mut components = absolute.components();
 	let Some(Component::Prefix(prefix)) = components.next() else {
@@ -251,6 +276,155 @@ pub(crate) fn open_unbuffered(path: &Path) -> io::Result<File> {
 		.open(path)
 }
 
+/// Where a link leads, as the system keeps it.
+pub(crate) struct LinkTarget {
+	/// The path: a full one without the prefix of the system, or one relative to
+	/// the directory of the link.
+	pub path: String,
+	pub is_junction: bool,
+}
+
+/// Reads where the link at `path` leads, without following it.
+pub(crate) fn read_link(path: &Path) -> io::Result<LinkTarget> {
+	let link = open_link(path, 0)?;
+	let mut buffer = vec![0u8; MAX_REPARSE_LEN];
+	let mut returned = 0;
+	// SAFETY: the handle is open, the output buffer is as long as said, and the
+	// call is synchronous, so the null overlapped pointer is allowed.
+	let is_read = unsafe {
+		DeviceIoControl(
+			link.as_raw_handle(),
+			FSCTL_GET_REPARSE_POINT,
+			ptr::null(),
+			0,
+			buffer.as_mut_ptr().cast(),
+			buffer.len() as u32,
+			&mut returned,
+			ptr::null_mut(),
+		)
+	};
+	if is_read == 0 {
+		return Err(io::Error::last_os_error());
+	}
+	parse_link(&buffer[..returned as usize])
+		.ok_or_else(|| io::Error::other("a link of a kind that cannot be stored"))
+}
+
+/// The target in the description of a symbolic link or a junction; none for
+/// another reparse point or a description cut short.
+fn parse_link(reparse: &[u8]) -> Option<LinkTarget> {
+	let number = |at: usize| {
+		Some(u16::from_le_bytes(
+			reparse.get(at..at + 2)?.try_into().ok()?,
+		))
+	};
+	let tag = u32::from_le_bytes(reparse.get(..4)?.try_into().ok()?);
+	// A symbolic link has its flags between the name offsets and the names.
+	let names_at = match tag {
+		IO_REPARSE_TAG_SYMLINK => REPARSE_HEADER_LEN + 12,
+		IO_REPARSE_TAG_MOUNT_POINT => REPARSE_HEADER_LEN + 8,
+		_ => return None,
+	};
+	let name = |offset_at: usize| {
+		let start = names_at + usize::from(number(offset_at)?);
+		let units = reparse.get(start..start + usize::from(number(offset_at + 2)?))?;
+		let (units, _) = units.as_chunks::<2>();
+		let units: Vec<u16> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
+		String::from_utf16(&units).ok()
+	};
+	let substitute = name(REPARSE_HEADER_LEN)?;
+	Some(LinkTarget {
+		path: match substitute.strip_prefix(NT_PATH) {
+			Some(full) => match full.strip_prefix(NT_SHARE) {
+				Some(share) => format!(r"\\{share}"),
+				None => full.to_owned(),
+			},
+			None => substitute,
+		},
+		is_junction: tag == IO_REPARSE_TAG_MOUNT_POINT,
+	})
+}
+
+/// Makes the new directory at `path` a junction to the full path `target`.
+pub(crate) fn create_junction(path: &Path, target: &Path) -> io::Result<()> {
+	fs::create_dir(path)?;
+	let made = set_junction(path, target);
+	if made.is_err() {
+		// The directory would stay behind as an ordinary, empty one.
+		let _ = fs::remove_dir(path);
+	}
+	made
+}
+
+/// The description of a junction to `target`, as the system takes it.
+fn junction_description(target: &Path) -> io::Result<Vec<u8>> {
+	let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+	let substitute: Vec<u16> = NT_PATH
+		.encode_utf16()
+		.chain(print.iter().copied())
+		.collect();
+	// Each name is followed by a zero, which its length leaves out.
+	let names: Vec<u16> = [&substitute[..], &[0], &print[..], &[0]].concat();
+	let offsets = [
+		0,
+		substitute.len() * 2,
+		(substitute.len() + 1) * 2,
+		print.len() * 2,
+	];
+	let data_len = offsets.len() * 2 + names.len() * 2;
+	if REPARSE_HEADER_LEN + data_len > MAX_REPARSE_LEN {
+		return Err(io::Error::other("the target of the junction is too long"));
+	}
+	let mut reparse = Vec::with_capacity(REPARSE_HEADER_LEN + data_len);
+	reparse.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+	reparse.extend_from_slice(&(data_len as u16).to_le_bytes());
+	reparse.extend_from_slice(&0u16.to_le_bytes());
+	for number in offsets.iter().map(|&number| number as u16).chain(names) {
+		reparse.extend_from_slice(&number.to_le_bytes());
+	}
+	Ok(reparse)
+}
+
+fn set_junction(path: &Path, target: &Path) -> io::Result<()> {
+	let reparse = junction_description(target)?;
+	let link = open_link(path, GENERIC_WRITE)?;
+	// SAFETY: the handle is open for writing, the input buffer is as long as said,
+	// and the call is synchronous, so the null overlapped pointer is allowed.
+	let is_set = unsafe {
+		DeviceIoControl(
+			link.as_raw_handle(),
+			FSCTL_SET_REPARSE_POINT,
+			reparse.as_ptr().cast(),
+			reparse.len() as u32,
+			ptr::null_mut(),
+			0,
+			ptr::null_mut(),
+			ptr::null_mut(),
+		)
+	};
+	if is_set == 0 {
+		return Err(io::Error::last_os_error());
+	}
+	Ok(())
+}
+
+/// Opens a link itself, not what it leads to.
+fn open_link(path: &Path, access: u32) -> io::Result<File> {
+	OpenOptions::new()
+		.access_mode(access)
+		.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+		.open(path)
+}
+
+/// Gives a directory its modification time (in FILETIME units) and attributes.
+pub(crate) fn stamp_directory(path: &Path, modified: u64, attributes: u32) -> io::Result<()> {
+	let directory = OpenOptions::new()
+		.access_mode(FILE_WRITE_ATTRIBUTES)
+		.custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+		.open(path)?;
+	stamp(&directory, modified, attributes)
+}
+
 /// Opens a directory so that files can be created in it with [`create_pending_in`].
 pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
 	OpenOptions::new()
@@ -390,5 +564,54 @@ fn last_error_unless(succeeded: BOOL) -> io::Result<()> {
 	match succeeded {
 		0 => Err(io::Error::last_os_error()),
 		_ => Ok(()),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_literal_path_on_a_drive_loses_its_prefix() {
+		assert_eq!(plain_path(Path::new(r"\\?\C:\a\b")), Path::new(r"C:\a\b"));
+	}
+
+	#[test]
+	fn a_literal_path_on_a_share_becomes_the_path_of_the_share() {
+		assert_eq!(
+			plain_path(Path::new(r"\\?\UNC\server\share\a")),
+			Path::new(r"\\server\share\a")
+		);
+	}
+
+	#[test]
+	fn a_plain_path_stays_as_it_is() {
+		assert_eq!(plain_path(Path::new(r"C:\a\b")), Path::new(r"C:\a\b"));
+	}
+
+	#[test]
+	fn a_described_junction_reads_back_as_a_junction_to_its_target() {
+		let description = junction_description(Path::new(r"C:\data\target")).unwrap();
+
+		let link = parse_link(&description).unwrap();
+
+		assert!(link.is_junction);
+		assert_eq!(link.path, r"C:\data\target");
+	}
+
+	#[test]
+	fn a_junction_to_a_share_reads_back_as_the_path_of_the_share() {
+		let description = junction_description(Path::new(r"UNC\server\share\a")).unwrap();
+
+		let link = parse_link(&description).unwrap();
+
+		assert_eq!(link.path, r"\\server\share\a");
+	}
+
+	#[test]
+	fn a_reparse_point_that_is_no_link_has_no_target() {
+		let cloud_file = [0x1A, 0x00, 0x00, 0x90, 0, 0, 0, 0];
+
+		assert!(parse_link(&cloud_file).is_none());
 	}
 }

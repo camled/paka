@@ -311,6 +311,7 @@ fn statistics_count_the_files_the_directories_and_their_sizes() {
 	let expected = Statistics {
 		files: 2,
 		directories: 5,
+		links: 0,
 		size: 4 * KIBIBYTE as u64,
 		packed: statistics.packed,
 		blocks: 1,

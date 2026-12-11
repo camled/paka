@@ -275,8 +275,15 @@ fn describe(scan: &Scan, blocks: BlockSizes) -> Result<Index, Error> {
 		index.modified.push(source.modified);
 		index.attributes.push(source.attributes);
 	}
-	for directory in scan.empty_directories() {
-		index.empty_directories.push(directory)?;
+	for directory in scan.directories() {
+		index
+			.directories
+			.push(&directory.path, directory.modified, directory.attributes)?;
+	}
+	for link in scan.links() {
+		index
+			.links
+			.push(&link.path, link.kind, &link.target, link.is_inside)?;
 	}
 	index.file_block = vec![NO_BLOCK; scan.files().len()];
 	index.file_offset = vec![0; scan.files().len()];

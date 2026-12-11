@@ -28,11 +28,11 @@
 //!   not know; it adds no files to such an archive, as the new index would lose
 //!   them.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::mem;
 
 use crate::error::{Error, InvalidInput};
-use crate::path_key::PathKey;
+use crate::path_key::{Entry, PathKey, first_clash};
 
 /// Length of the header: [`MAGIC`], [`VERSION`] as a 32-bit number and the length
 /// of the archive as a 64-bit number.
@@ -49,10 +49,11 @@ const FOOTER_MAGIC: [u8; 8] = *b"\0\0\0\x01AKAP";
 /// The longest block an archive may have, before compression.
 pub(crate) const MAX_BLOCK_LEN: u32 = 1 << 30;
 /// Encoded sizes of the fixed-width parts of the index.
-const COUNTS_LEN: usize = 7 * 4;
+const COUNTS_LEN: usize = 10 * 4;
 const FILE_RECORD_LEN: usize = 4 + 8 + 8 + 4 + 4 + 4;
 const BLOCK_RECORD_LEN: usize = 8 + 4 + 4 + 1;
-const DIRECTORY_RECORD_LEN: usize = 4;
+const DIRECTORY_RECORD_LEN: usize = 4 + 8 + 4;
+const LINK_RECORD_LEN: usize = 4 + 4 + 1 + 1;
 
 /// The header of an archive of `len` bytes that this version writes.
 pub(crate) fn encode_header(len: u64) -> [u8; HEADER_LEN] {
@@ -167,6 +168,11 @@ impl PathPool {
 	}
 
 	fn validate(&self) -> Result<(), Error> {
+		self.validate_offsets()?;
+		ensure(self.iter().all(is_safe_path), "unsafe path")
+	}
+
+	fn validate_offsets(&self) -> Result<(), Error> {
 		let mut previous = 0;
 		for &end in &self.ends {
 			ensure(
@@ -175,8 +181,7 @@ impl PathPool {
 			)?;
 			previous = end;
 		}
-		ensure(previous as usize == self.text.len(), "invalid path offsets")?;
-		ensure(self.iter().all(is_safe_path), "unsafe path")
+		ensure(previous as usize == self.text.len(), "invalid path offsets")
 	}
 
 	fn is_strictly_sorted(&self) -> bool {
@@ -191,8 +196,134 @@ pub(crate) fn is_safe_component(name: &str) -> bool {
 	!name.is_empty() && !name.ends_with(['.', ' ']) && !name.contains(['\\', '/', ':', '\0'])
 }
 
-fn is_safe_path(path: &str) -> bool {
+pub(crate) fn is_safe_path(path: &str) -> bool {
 	path.split('\\').all(is_safe_component)
+}
+
+/// The directories that were packed, each with its time and attributes: those
+/// with nothing in them come back too.
+#[derive(Default)]
+pub(crate) struct Directories {
+	pub paths: PathPool,
+	/// Modification times in FILETIME units.
+	pub modified: Vec<u64>,
+	pub attributes: Vec<u32>,
+}
+
+impl Directories {
+	pub fn push(&mut self, path: &str, modified: u64, attributes: u32) -> Result<(), Error> {
+		self.paths.push(path)?;
+		self.modified.push(modified);
+		self.attributes.push(attributes);
+		Ok(())
+	}
+
+	pub fn len(&self) -> usize {
+		self.paths.len()
+	}
+
+	fn push_from(&mut self, source: &Directories, at: usize) -> Result<(), Error> {
+		self.push(
+			source.paths.get(at),
+			source.modified[at],
+			source.attributes[at],
+		)
+	}
+}
+
+/// What a link is in the file system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinkKind {
+	/// A symbolic link to a file.
+	File = 0,
+	/// A symbolic link to a directory.
+	Directory = 1,
+	/// A junction: a directory that stands for another, given by its full path.
+	Junction = 2,
+}
+
+impl LinkKind {
+	fn decode(number: u8) -> Result<Self, Error> {
+		match number {
+			0 => Ok(LinkKind::File),
+			1 => Ok(LinkKind::Directory),
+			2 => Ok(LinkKind::Junction),
+			_ => Err(Error::Corrupt("unknown kind of link".into())),
+		}
+	}
+}
+
+/// The links that were packed: none is followed, each comes back as a link.
+#[derive(Default)]
+pub(crate) struct Links {
+	pub paths: PathPool,
+	targets: PathPool,
+	pub kinds: Vec<LinkKind>,
+	/// Whether the target is a path in the archive, which moves with the place
+	/// the archive is extracted to, and not a path of the file system.
+	pub is_inside: Vec<bool>,
+}
+
+impl Links {
+	pub fn push(
+		&mut self,
+		path: &str,
+		kind: LinkKind,
+		target: &str,
+		is_inside: bool,
+	) -> Result<(), Error> {
+		self.paths.push(path)?;
+		self.targets.push(target)?;
+		self.kinds.push(kind);
+		self.is_inside.push(is_inside);
+		Ok(())
+	}
+
+	pub fn len(&self) -> usize {
+		self.paths.len()
+	}
+
+	pub fn target(&self, link: usize) -> &str {
+		self.targets.get(link)
+	}
+
+	fn push_from(&mut self, source: &Links, link: usize) -> Result<(), Error> {
+		self.push(
+			source.paths.get(link),
+			source.kinds[link],
+			source.target(link),
+			source.is_inside[link],
+		)
+	}
+
+	fn validate(&self) -> Result<(), Error> {
+		self.paths.validate()?;
+		ensure(self.paths.is_strictly_sorted(), "links are not sorted")?;
+		self.targets.validate_offsets()?;
+		let inside = self.targets.iter().zip(&self.is_inside);
+		ensure(
+			inside
+				.filter(|&(_, &is_inside)| is_inside)
+				.all(|(target, _)| is_safe_path(target)),
+			"unsafe target of a link",
+		)
+	}
+}
+
+/// The rows of two tables in the order of their paths, each given by its table and
+/// its place there. Of two with the same path, the one of the later table stays.
+fn latest_by_path<T>(
+	tables: [&T; 2],
+	paths: impl Fn(&T) -> &PathPool,
+) -> impl Iterator<Item = (&T, usize)> {
+	let rows = tables.into_iter().flat_map(|table| {
+		paths(table)
+			.iter()
+			.zip(0..)
+			.map(move |(path, at)| (path, (table, at)))
+	});
+	rows.collect::<BTreeMap<&str, _>>().into_values()
 }
 
 /// The table of contents of an archive, stored as fixed-width columns.
@@ -214,7 +345,8 @@ pub(crate) struct Index {
 	pub block_packed: Vec<u32>,
 	pub block_raw: Vec<u32>,
 	pub block_codec: Vec<Codec>,
-	pub empty_directories: PathPool,
+	pub directories: Directories,
+	pub links: Links,
 	/// Whether the index has sections this version does not know.
 	pub has_unknown_sections: bool,
 }
@@ -234,7 +366,8 @@ impl Index {
 			block_packed: Vec::new(),
 			block_raw: Vec::new(),
 			block_codec: Vec::new(),
-			empty_directories: PathPool::default(),
+			directories: Directories::default(),
+			links: Links::default(),
 			has_unknown_sections: false,
 		}
 	}
@@ -296,15 +429,26 @@ impl Index {
 				}
 			}
 		}
-		let directories: BTreeSet<&str> = self
-			.empty_directories
-			.iter()
-			.chain(added.empty_directories.iter())
-			.collect();
-		for directory in directories {
-			merged.empty_directories.push(directory)?;
+		let directories = [&self.directories, &added.directories];
+		for (from, at) in latest_by_path(directories, |directories| &directories.paths) {
+			merged.directories.push_from(from, at)?;
+		}
+		for (from, at) in latest_by_path([&self.links, &added.links], |links| &links.paths) {
+			merged.links.push_from(from, at)?;
 		}
 		Ok(merged)
+	}
+
+	/// Whether a file, a directory or another link lies where a link is or below
+	/// it: extracting it would write through the link, outside the destination.
+	fn has_entry_at_a_link(&self) -> bool {
+		if self.links.len() == 0 {
+			return false;
+		}
+		// What clashes is a file with anything at its path or below it.
+		let links = self.links.paths.iter().map(Entry::file);
+		let others = self.paths.iter().chain(self.directories.paths.iter());
+		first_clash(links.chain(others.map(Entry::directory))).is_some()
 	}
 
 	fn path(&self, file: u32) -> Option<&str> {
@@ -335,9 +479,12 @@ impl Index {
 				self.chunk_len,
 				self.file_count(),
 				self.block_count(),
-				self.empty_directories.len() as u32,
+				self.directories.len() as u32,
 				self.paths.text.len() as u32,
-				self.empty_directories.text.len() as u32,
+				self.directories.paths.text.len() as u32,
+				self.links.len() as u32,
+				self.links.paths.text.len() as u32,
+				self.links.targets.text.len() as u32,
 			],
 			u32::to_le_bytes,
 		);
@@ -351,9 +498,23 @@ impl Index {
 		put(&mut out, &self.block_packed, u32::to_le_bytes);
 		put(&mut out, &self.block_raw, u32::to_le_bytes);
 		put(&mut out, &self.block_codec, |codec| [codec as u8]);
-		put(&mut out, &self.empty_directories.ends, u32::to_le_bytes);
-		out.extend_from_slice(self.paths.text.as_bytes());
-		out.extend_from_slice(self.empty_directories.text.as_bytes());
+		put(&mut out, &self.directories.paths.ends, u32::to_le_bytes);
+		put(&mut out, &self.directories.modified, u64::to_le_bytes);
+		put(&mut out, &self.directories.attributes, u32::to_le_bytes);
+		put(&mut out, &self.links.paths.ends, u32::to_le_bytes);
+		put(&mut out, &self.links.targets.ends, u32::to_le_bytes);
+		put(&mut out, &self.links.kinds, |kind| [kind as u8]);
+		put(&mut out, &self.links.is_inside, |is_inside| {
+			[u8::from(is_inside)]
+		});
+		for text in [
+			&self.paths.text,
+			&self.directories.paths.text,
+			&self.links.paths.text,
+			&self.links.targets.text,
+		] {
+			out.extend_from_slice(text.as_bytes());
+		}
 		out
 	}
 
@@ -361,9 +522,12 @@ impl Index {
 		COUNTS_LEN
 			+ self.lengths.len() * FILE_RECORD_LEN
 			+ self.block_raw.len() * BLOCK_RECORD_LEN
-			+ self.empty_directories.len() * DIRECTORY_RECORD_LEN
+			+ self.directories.len() * DIRECTORY_RECORD_LEN
+			+ self.links.len() * LINK_RECORD_LEN
 			+ self.paths.text.len()
-			+ self.empty_directories.text.len()
+			+ self.directories.paths.text.len()
+			+ self.links.paths.text.len()
+			+ self.links.targets.text.len()
 	}
 
 	/// Decodes and fully validates an index; `data_end` is where block data ends in
@@ -374,9 +538,12 @@ impl Index {
 		let chunk_len = reader.number(u32::from_le_bytes)?;
 		let files = reader.number(u32::from_le_bytes)?;
 		let blocks = reader.number(u32::from_le_bytes)?;
-		let empty_directories = reader.number(u32::from_le_bytes)?;
+		let directories = reader.number(u32::from_le_bytes)?;
 		let paths_len = reader.number(u32::from_le_bytes)?;
-		let empty_directories_len = reader.number(u32::from_le_bytes)?;
+		let directories_len = reader.number(u32::from_le_bytes)?;
+		let links = reader.number(u32::from_le_bytes)?;
+		let link_paths_len = reader.number(u32::from_le_bytes)?;
+		let link_targets_len = reader.number(u32::from_le_bytes)?;
 		let path_ends = reader.numbers(files, u32::from_le_bytes)?;
 		let lengths = reader.numbers(files, u64::from_le_bytes)?;
 		let modified = reader.numbers(files, u64::from_le_bytes)?;
@@ -387,7 +554,13 @@ impl Index {
 		let block_packed = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_raw = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_codec = reader.numbers(blocks, u8::from_le_bytes)?;
-		let empty_directory_ends = reader.numbers(empty_directories, u32::from_le_bytes)?;
+		let directory_ends = reader.numbers(directories, u32::from_le_bytes)?;
+		let directory_modified = reader.numbers(directories, u64::from_le_bytes)?;
+		let directory_attributes = reader.numbers(directories, u32::from_le_bytes)?;
+		let link_path_ends = reader.numbers(links, u32::from_le_bytes)?;
+		let link_target_ends = reader.numbers(links, u32::from_le_bytes)?;
+		let link_kinds = reader.numbers(links, u8::from_le_bytes)?;
+		let link_is_inside = reader.numbers(links, u8::from_le_bytes)?;
 		let mut index = Index {
 			shared_limit,
 			chunk_len,
@@ -407,9 +580,28 @@ impl Index {
 				.into_iter()
 				.map(Codec::decode)
 				.collect::<Result<_, _>>()?,
-			empty_directories: PathPool {
-				text: reader.text(empty_directories_len)?,
-				ends: empty_directory_ends,
+			directories: Directories {
+				paths: PathPool {
+					text: reader.text(directories_len)?,
+					ends: directory_ends,
+				},
+				modified: directory_modified,
+				attributes: directory_attributes,
+			},
+			links: Links {
+				paths: PathPool {
+					text: reader.text(link_paths_len)?,
+					ends: link_path_ends,
+				},
+				targets: PathPool {
+					text: reader.text(link_targets_len)?,
+					ends: link_target_ends,
+				},
+				kinds: link_kinds
+					.into_iter()
+					.map(LinkKind::decode)
+					.collect::<Result<_, _>>()?,
+				is_inside: link_is_inside.into_iter().map(|flag| flag != 0).collect(),
 			},
 			has_unknown_sections: false,
 		};
@@ -425,7 +617,9 @@ impl Index {
 		)?;
 		self.paths.validate()?;
 		ensure(self.paths.is_strictly_sorted(), "paths are not sorted")?;
-		self.empty_directories.validate()?;
+		self.directories.paths.validate()?;
+		self.links.validate()?;
+		ensure(!self.has_entry_at_a_link(), "an entry lies where a link is")?;
 		self.validate_blocks(data_end)?;
 		let mut chunk_owners = vec![NO_FILE; self.block_raw.len()];
 		(0..self.file_count()).try_for_each(|file| {
@@ -679,6 +873,59 @@ mod tests {
 				"{path} was accepted"
 			);
 		}
+	}
+
+	#[test]
+	fn decoding_rejects_a_file_below_a_link() {
+		let mut index = index_with_one_file("link\\file.txt");
+		let target = "C:\\target";
+		index
+			.links
+			.push("link", LinkKind::Junction, target, false)
+			.unwrap();
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_rejects_a_link_inside_that_leads_outside_the_destination() {
+		let mut index = index_with_one_file("file.txt");
+		let target = "..\\outside";
+		index
+			.links
+			.push("link", LinkKind::Junction, target, true)
+			.unwrap();
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn directories_and_links_survive_encoding() {
+		let mut index = index_with_one_file("file.txt");
+		index.directories.push("hidden", 7, 2).unwrap();
+		index
+			.links
+			.push("link", LinkKind::Directory, "hidden", true)
+			.unwrap();
+
+		let decoded = decode(&index).unwrap();
+
+		assert_eq!(decoded.directories.paths.get(0), "hidden");
+		assert_eq!(
+			(
+				decoded.directories.modified[0],
+				decoded.directories.attributes[0]
+			),
+			(7, 2)
+		);
+		assert_eq!(
+			(decoded.links.paths.get(0), decoded.links.target(0)),
+			("link", "hidden")
+		);
+		assert_eq!(
+			(decoded.links.kinds[0], decoded.links.is_inside[0]),
+			(LinkKind::Directory, true)
+		);
 	}
 
 	#[test]

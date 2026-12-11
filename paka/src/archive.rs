@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::ops::Range;
@@ -10,7 +10,7 @@ use zstd::bulk::Decompressor;
 use crate::error::{Error, Failure, InvalidInput, IoAction};
 use crate::extract::{self, ExtractMemory, ExtractOptions};
 use crate::format::{
-	FOOTER_LEN, Footer, HEADER_LEN, Index, NO_BLOCK, decode_header, not_an_archive,
+	FOOTER_LEN, Footer, HEADER_LEN, Index, NO_BLOCK, PathPool, decode_header, not_an_archive,
 };
 use crate::positional::read_exact_at;
 use crate::progress::Progress;
@@ -47,12 +47,25 @@ pub struct Entry<'a> {
 	pub is_stored: bool,
 }
 
+/// One link of an archive.
+#[derive(Clone, Copy, Debug)]
+pub struct Link<'a> {
+	/// Path inside the archive, with `\\` separators.
+	pub path: &'a str,
+	/// Where it leads: a path inside the archive if what it leads to was packed
+	/// with it, and else the path the file system kept.
+	pub target: &'a str,
+}
+
 /// The part of an archive to extract.
 #[derive(Clone)]
 pub struct Selection {
 	/// File numbers, ascending and unique.
 	pub(crate) files: Vec<u32>,
-	pub(crate) empty_directories: Vec<u32>,
+	/// Directory numbers, ascending and unique.
+	pub(crate) directories: Vec<u32>,
+	/// Link numbers, ascending and unique.
+	pub(crate) links: Vec<u32>,
 }
 
 impl Archive {
@@ -90,6 +103,18 @@ impl Archive {
 			attributes: self.index.attributes[position],
 			is_stored: self.index.file_block[position] != NO_BLOCK,
 		}
+	}
+
+	/// The links at a path or below it, in path order; all of them for an empty path.
+	pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
+		let links = &self.index.links;
+		let path = normalized(path);
+		(0..links.len())
+			.map(|link| Link {
+				path: links.paths.get(link),
+				target: links.target(link),
+			})
+			.filter(move |link| path.is_empty() || is_at_or_below(link.path, &path))
 	}
 
 	/// How many bytes of the archive hold the data of a file: what its own blocks
@@ -156,7 +181,8 @@ impl Archive {
 	pub fn select_all(&self) -> Selection {
 		Selection {
 			files: (0..self.file_count()).collect(),
-			empty_directories: (0..self.index.empty_directories.len() as u32).collect(),
+			directories: (0..self.index.directories.len() as u32).collect(),
+			links: (0..self.index.links.len() as u32).collect(),
 		}
 	}
 
@@ -172,29 +198,50 @@ impl Archive {
 			"a selected file is not in the archive"
 		);
 		Selection {
+			directories: self.directories_holding(&files).collect(),
 			files,
-			empty_directories: Vec::new(),
+			links: Vec::new(),
 		}
 	}
 
 	/// Selects the named files and directories; a directory brings everything below it.
 	/// Paths are matched exactly, including case.
 	pub fn select_paths(&self, paths: &[impl AsRef<str>]) -> Result<Selection, Error> {
-		let (mut files, mut empty_directories) = (Vec::new(), Vec::new());
+		let (mut files, mut directories, mut links) = (Vec::new(), Vec::new(), Vec::new());
 		for path in paths {
 			let path = normalized(path.as_ref());
-			let selected_before = files.len() + empty_directories.len();
+			let selected_before = files.len() + directories.len() + links.len();
 			files.extend(self.file(&path));
 			files.extend(self.directory(&path));
-			empty_directories.extend(self.empty_directories_at(&path));
-			if files.len() + empty_directories.len() == selected_before {
+			directories.extend(numbers_at(&self.index.directories.paths, &path));
+			links.extend(numbers_at(&self.index.links.paths, &path));
+			if files.len() + directories.len() + links.len() == selected_before {
 				return Err(Error::Invalid(InvalidInput::NotInArchive(path)));
 			}
 		}
+		let files = ascending_unique(files);
+		directories.extend(self.directories_holding(&files));
 		Ok(Selection {
-			files: ascending_unique(files),
-			empty_directories: ascending_unique(empty_directories),
+			files,
+			directories: ascending_unique(directories),
+			links: ascending_unique(links),
 		})
+	}
+
+	/// The numbers of the directories the files lie in, at any depth, ascending:
+	/// extracted with a file, they get their times and attributes too.
+	fn directories_holding(&self, files: &[u32]) -> impl Iterator<Item = u32> {
+		let mut holding = HashSet::new();
+		let paths = files
+			.iter()
+			.map(|&file| self.index.paths.get(file as usize));
+		for (parent, _) in paths.filter_map(|path| path.rsplit_once('\\')) {
+			statistics::insert_with_ancestors(&mut holding, parent);
+		}
+		let directories = self.index.directories.paths.iter().zip(0..);
+		directories
+			.filter(move |(path, _)| holding.contains(path))
+			.map(|(_, number)| number)
 	}
 
 	/// The memory extracting the selection takes.
@@ -220,18 +267,6 @@ impl Archive {
 		(file < self.file_count() && self.index.paths.get(file as usize) == path).then_some(file)
 	}
 
-	/// Empty directories at the path or below it.
-	fn empty_directories_at(&self, path: &str) -> impl Iterator<Item = u32> {
-		let directories = self.index.empty_directories.iter().zip(0..);
-		directories
-			.filter(move |(directory, _)| {
-				directory
-					.strip_prefix(path)
-					.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
-			})
-			.map(|(_, number)| number)
-	}
-
 	/// Number of the first file whose path does not satisfy a predicate that holds
 	/// for a leading part of the sorted paths.
 	fn first_file_not(&self, is_before: impl Fn(&str) -> bool) -> u32 {
@@ -246,6 +281,20 @@ impl Archive {
 		}
 		low
 	}
+}
+
+/// The numbers of the paths of a pool at the path or below it.
+fn numbers_at<'a>(pool: &'a PathPool, path: &'a str) -> impl Iterator<Item = u32> + 'a {
+	pool.iter()
+		.zip(0..)
+		.filter(move |(candidate, _)| is_at_or_below(candidate, path))
+		.map(|(_, number)| number)
+}
+
+fn is_at_or_below(candidate: &str, path: &str) -> bool {
+	candidate
+		.strip_prefix(path)
+		.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
 /// For every file, the first file with the same data: the same place in the same

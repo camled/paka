@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs::{self, File};
+use std::os::windows::fs::{MetadataExt, symlink_file};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -13,6 +14,8 @@ use paka::{CodecSetting, Lzma2Level, PackOptions};
 const SHARED_LIMIT: usize = 4 * MEBIBYTE;
 /// Size of the blocks of a large file.
 const CHUNK: usize = 4 * MEBIBYTE;
+/// The attribute of a hidden file or directory.
+const HIDDEN: u32 = 2;
 
 /// Words drawn from a small vocabulary: unlike evenly random letters, this is
 /// something a stronger level compresses better.
@@ -200,6 +203,121 @@ fn empty_directories_are_restored() {
 	fixture.extract_all();
 
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn a_directory_keeps_its_attributes_and_time() {
+	let fixture = Fixture::new();
+	fixture.write("source\\hidden\\file.txt", b"contents");
+	fixture.hide("source\\hidden");
+	let source = fs::metadata(fixture.path("source\\hidden")).unwrap();
+
+	fixture.pack();
+	fixture.extract_all();
+
+	let extracted = fs::metadata(fixture.path("extracted\\source\\hidden")).unwrap();
+	assert_eq!(extracted.file_attributes() & HIDDEN, HIDDEN);
+	assert_eq!(extracted.modified().unwrap(), source.modified().unwrap());
+}
+
+#[test]
+fn a_directory_of_a_file_extracted_alone_keeps_its_attributes() {
+	let fixture = Fixture::new();
+	fixture.write("source\\hidden\\file.txt", b"contents");
+	fixture.write("source\\hidden\\other.txt", b"other");
+	fixture.hide("source\\hidden");
+
+	fixture.pack();
+	fixture.extract_paths(&["source\\hidden\\file.txt"]);
+
+	let extracted = fs::metadata(fixture.path("extracted\\source\\hidden")).unwrap();
+	assert_eq!(extracted.file_attributes() & HIDDEN, HIDDEN);
+}
+
+#[test]
+fn a_directory_that_is_there_already_keeps_its_own_attributes() {
+	let fixture = Fixture::new();
+	fixture.write("source\\hidden\\file.txt", b"contents");
+	fixture.hide("source\\hidden");
+	fixture.write("extracted\\source\\hidden\\kept.txt", b"kept");
+
+	fixture.pack();
+	fixture.extract_all();
+
+	let extracted = fs::metadata(fixture.path("extracted\\source\\hidden")).unwrap();
+	assert_eq!(extracted.file_attributes() & HIDDEN, 0);
+}
+
+#[test]
+fn a_junction_to_a_packed_directory_leads_to_the_extracted_one() {
+	let fixture = Fixture::new();
+	fixture.write("source\\target\\file.txt", b"contents");
+	fixture.create_junction("source\\link", "source\\target");
+
+	fixture.pack();
+	let failures = fixture.extract_all();
+	fixture.write("extracted\\source\\target\\added.txt", b"added");
+
+	let link = fixture.path("extracted\\source\\link");
+	assert!(failures.is_empty(), "{failures:?}");
+	assert!(
+		fs::symlink_metadata(&link)
+			.unwrap()
+			.file_type()
+			.is_symlink()
+	);
+	assert_eq!(fs::read(link.join("added.txt")).unwrap(), b"added");
+}
+
+#[test]
+fn a_junction_to_another_packed_source_leads_to_the_extracted_one() {
+	let fixture = Fixture::new();
+	fixture.write("second\\file.txt", b"contents");
+	fixture.create_directory("first");
+	fixture.create_junction("first\\link", "second");
+
+	let packed = fixture.pack_sources(&["first", "second"], &PackOptions::default());
+	let failures = fixture.extract_all();
+	fixture.write("extracted\\second\\added.txt", b"added");
+
+	let link = fixture.path("extracted\\first\\link");
+	assert!(packed.is_ok() && failures.is_empty(), "{failures:?}");
+	assert_eq!(fs::read(link.join("added.txt")).unwrap(), b"added");
+}
+
+#[test]
+fn a_junction_to_a_directory_that_is_not_packed_keeps_its_target() {
+	let fixture = Fixture::new();
+	fixture.write("outside\\file.txt", b"contents");
+	fixture.write("source\\file.txt", b"packed");
+	fixture.create_junction("source\\link", "outside");
+
+	fixture.pack();
+	let failures = fixture.extract_all();
+
+	let link = fixture.path("extracted\\source\\link");
+	assert!(failures.is_empty(), "{failures:?}");
+	assert_eq!(fs::read(link.join("file.txt")).unwrap(), b"contents");
+	assert_eq!(fixture.open().file_count(), 1);
+}
+
+#[test]
+fn a_symbolic_link_to_a_file_is_restored() {
+	let fixture = Fixture::new();
+	fixture.write("source\\target.txt", b"contents");
+	let made = symlink_file("target.txt", fixture.path("source\\link.txt"));
+	// Windows lets only an administrator or a machine in Developer Mode make one.
+	if made.is_err() {
+		return;
+	}
+
+	fixture.pack();
+	let failures = fixture.extract_all();
+
+	let link = fixture.path("extracted\\source\\link.txt");
+	assert!(failures.is_empty(), "{failures:?}");
+	assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("target.txt"));
+	assert_eq!(fs::read(&link).unwrap(), b"contents");
 }
 
 #[test]

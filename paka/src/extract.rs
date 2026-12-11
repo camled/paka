@@ -2,6 +2,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::ops::Range;
+use std::os::windows::fs::{MetadataExt, symlink_dir, symlink_file};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::str::FromStr;
@@ -14,7 +15,7 @@ use crate::archive::{Archive, Selection};
 use crate::block::BlockLoader;
 use crate::codec::decoding_memory;
 use crate::error::{Error, Failure, IoAction, SkipReason};
-use crate::format::{Index, NO_BLOCK};
+use crate::format::{Index, LinkKind, NO_BLOCK};
 use crate::lanes::{Lanes, even_starts};
 use crate::progress::{BlockReport, Progress, Stage};
 use crate::{win32, workers};
@@ -97,8 +98,13 @@ pub(crate) fn extract(
 		failures: Mutex::default(),
 	};
 	extractor.report_unstored_files();
-	extractor.create_empty_directories(&selection.empty_directories);
+	let new_directories = extractor.missing(&selection.directories);
 	extractor.run(workers)?;
+	// A link comes after the files, so that nothing is written through it. The
+	// directories come last: a cancelled extraction leaves none, and they get their
+	// times once nothing more is created in them.
+	extractor.create_links(&selection.links);
+	extractor.restore_directories(&new_directories);
 	Ok(extractor.failures.into_inner().expect(POISONED))
 }
 
@@ -271,12 +277,70 @@ impl Extractor<'_> {
 		}
 	}
 
-	fn create_empty_directories(&self, directories: &[u32]) {
-		let paths = &self.archive.index.empty_directories;
-		for path in directories.iter().map(|&number| paths.get(number as usize)) {
-			if let Err(error) = fs::create_dir_all(self.destination.join(path)) {
+	/// The directories among these that are not at the destination. One that is
+	/// there keeps its time and attributes: they are not the archive's to change.
+	fn missing(&self, directories: &[u32]) -> Vec<u32> {
+		let paths = &self.archive.index.directories.paths;
+		let is_missing =
+			|&&number: &&u32| !self.destination.join(paths.get(number as usize)).exists();
+		directories.iter().filter(is_missing).copied().collect()
+	}
+
+	/// Creates the directories that are not there yet and gives each its time and
+	/// attributes, those below before those above them.
+	fn restore_directories(&self, directories: &[u32]) {
+		let stored = &self.archive.index.directories;
+		for &number in directories.iter().rev() {
+			let number = number as usize;
+			let path = stored.paths.get(number);
+			let directory = self.destination.join(path);
+			let restored = fs::create_dir_all(&directory).and_then(|()| {
+				win32::stamp_directory(
+					&directory,
+					stored.modified[number],
+					stored.attributes[number],
+				)
+			});
+			if let Err(error) = restored {
 				self.fail(path, SkipReason::of(&error));
 			}
+		}
+	}
+
+	fn create_links(&self, links: &[u32]) {
+		let stored = &self.archive.index.links;
+		for &link in links {
+			let path = stored.paths.get(link as usize);
+			if let Err(error) = self.create_link(link as usize) {
+				self.fail(path, SkipReason::of(&error));
+			}
+		}
+	}
+
+	/// Creates a link of the archive; one that is to be replaced is removed first,
+	/// unless it is a directory with something in it.
+	fn create_link(&self, link: usize) -> io::Result<()> {
+		let stored = &self.archive.index.links;
+		let path = self.destination.join(stored.paths.get(link));
+		let target = match stored.is_inside[link] {
+			true => win32::plain_path(self.destination).join(stored.target(link)),
+			false => PathBuf::from(stored.target(link)),
+		};
+		let create = || match stored.kinds[link] {
+			LinkKind::File => symlink_file(&target, &path),
+			LinkKind::Directory => symlink_dir(&target, &path),
+			LinkKind::Junction => win32::create_junction(&path, &target),
+		};
+		let parent = path.parent().expect("a link path has a parent");
+		match open_in(parent, create) {
+			Err(error)
+				if error.kind() == io::ErrorKind::AlreadyExists
+					&& self.existing == ExistingFiles::Replace =>
+			{
+				remove_entry(&path)?;
+				create()
+			}
+			created => created,
 		}
 	}
 
@@ -454,6 +518,15 @@ impl Extractor<'_> {
 /// extracted takes, for writing it before it replaces the file there.
 fn temporary_name(file: u32) -> String {
 	format!("~paka-{}-{file}.tmp", process::id())
+}
+
+/// Removes a file, a link or an empty directory.
+fn remove_entry(path: &Path) -> io::Result<()> {
+	let attributes = fs::symlink_metadata(path)?.file_attributes();
+	match attributes & win32::FILE_ATTRIBUTE_DIRECTORY {
+		0 => fs::remove_file(path),
+		_ => fs::remove_dir(path),
+	}
 }
 
 /// Opens something that needs a directory to exist, creating the directory if it

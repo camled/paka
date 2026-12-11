@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 
 use crate::error::{Error, Failure, FileChanged, InvalidInput, IoAction, SkipReason};
-use crate::format::{Index, NO_BLOCK, is_safe_component};
+use crate::format::{Index, LinkKind, NO_BLOCK, is_safe_component, is_safe_path};
 use crate::path_key::{Entry, PathKey, first_clash};
 use crate::progress::{Progress, Stage};
-use crate::win32::{self, FILE_ATTRIBUTE_REPARSE_POINT};
+use crate::win32::{self, FILE_ATTRIBUTE_DIRECTORY};
 use crate::workers;
 
 const POISONED: &str = "a scanning thread panicked while holding a lock";
@@ -34,6 +34,17 @@ impl SourceFile {
 		self.size
 	}
 
+	/// The file at an archive path below a root, as its metadata describes it.
+	fn found(place: Place, metadata: &Metadata) -> Self {
+		SourceFile {
+			root: place.root,
+			path: place.archive_path,
+			size: metadata.len(),
+			modified: metadata.last_write_time(),
+			attributes: metadata.file_attributes(),
+		}
+	}
+
 	/// The file opened as `source`, unless it is no longer this file as the scan
 	/// found it.
 	fn unchanged(&self, source: File) -> io::Result<File> {
@@ -45,7 +56,24 @@ impl SourceFile {
 	}
 }
 
-/// The files and directories to pack, sorted by archive path.
+/// A directory found by [`scan`].
+pub(crate) struct SourceDirectory {
+	pub path: String,
+	pub modified: u64,
+	pub attributes: u32,
+}
+
+/// A link found by [`scan`], which did not follow it.
+pub(crate) struct SourceLink {
+	pub path: String,
+	pub kind: LinkKind,
+	/// Where the link leads: a path in the archive if it is inside, and else the
+	/// path the file system keeps.
+	pub target: String,
+	pub is_inside: bool,
+}
+
+/// The files, directories and links to pack, sorted by archive path.
 pub struct Scan {
 	roots: Vec<PathBuf>,
 	found: Found,
@@ -55,7 +83,8 @@ pub struct Scan {
 #[derive(Default)]
 struct Found {
 	files: Vec<SourceFile>,
-	empty_directories: Vec<String>,
+	directories: Vec<SourceDirectory>,
+	links: Vec<SourceLink>,
 	failures: Vec<Failure>,
 }
 
@@ -70,8 +99,12 @@ impl Scan {
 		&self.found.failures
 	}
 
-	pub(crate) fn empty_directories(&self) -> &[String] {
-		&self.found.empty_directories
+	pub(crate) fn directories(&self) -> &[SourceDirectory] {
+		&self.found.directories
+	}
+
+	pub(crate) fn links(&self) -> &[SourceLink] {
+		&self.found.links
 	}
 
 	/// Opens a scanned file for reading, unless it is no longer the file that the
@@ -95,17 +128,17 @@ impl Scan {
 	/// file takes the place of an archived file with the same path, but no other
 	/// path may clash.
 	pub(crate) fn validate_addition(&self, archive: &Index) -> Result<(), Error> {
-		let added: HashSet<PathKey> = self
-			.files()
-			.iter()
-			.map(|file| PathKey::of(&file.path))
-			.collect();
+		let files = self.files().iter().map(|file| &file.path);
+		let links = self.links().iter().map(|link| &link.path);
+		let added: HashSet<PathKey> = files.chain(links).map(|path| PathKey::of(path)).collect();
+		// A link takes a path as a file does: nothing can lie below it.
 		let kept = archive
 			.paths
 			.iter()
+			.chain(archive.links.paths.iter())
 			.map(Entry::file)
 			.filter(|entry| !added.contains(&entry.key));
-		let directories = archive.empty_directories.iter().map(Entry::directory);
+		let directories = archive.directories.paths.iter().map(Entry::directory);
 		match first_clash(self.entries().chain(kept).chain(directories)) {
 			Some(path) => Err(Error::Invalid(InvalidInput::TakesPlaceInArchive(
 				path.to_owned(),
@@ -125,11 +158,64 @@ impl Scan {
 		Ok(())
 	}
 
-	/// The files and empty folders found, as they would be extracted.
+	/// The files, links and folders found, as they would be extracted.
 	fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
-		let files = self.files().iter().map(|file| Entry::file(&file.path));
-		let directories = self.empty_directories().iter();
-		files.chain(directories.map(|directory| Entry::directory(directory)))
+		let files = self.files().iter().map(|file| &file.path);
+		let links = self.links().iter().map(|link| &link.path);
+		let directories = self.directories().iter();
+		files
+			.chain(links)
+			.map(|path| Entry::file(path))
+			.chain(directories.map(|directory| Entry::directory(&directory.path)))
+	}
+
+	/// Turns the target of every link that leads into a source into its path in
+	/// the archive, so that it moves with the place the archive is extracted to.
+	fn anchor_links(&mut self, source_names: &[String]) {
+		let roots: Vec<String> = self.roots.iter().map(|root| plain_root(root)).collect();
+		let sources = || roots.iter().zip(source_names);
+		for link in &mut self.found.links {
+			let inside = sources().find_map(|(root, source)| {
+				let inside = path_below(&link.target, root)?;
+				let is_packed =
+					source.is_empty() || inside == source || path_below(inside, source).is_some();
+				(is_packed && is_safe_path(inside)).then_some(inside)
+			});
+			if let Some(inside) = inside {
+				link.target = inside.to_owned();
+				link.is_inside = true;
+			}
+		}
+	}
+}
+
+/// A root as links name it: plain, and without the `\` a drive root ends with.
+fn plain_root(root: &Path) -> String {
+	let plain = win32::plain_path(root).to_string_lossy().into_owned();
+	plain.trim_end_matches('\\').to_owned()
+}
+
+/// The rest of a path that lies below a directory, as Windows compares the two.
+fn path_below<'a>(path: &'a str, directory: &str) -> Option<&'a str> {
+	let (start, rest) = path.split_at_checked(directory.len())?;
+	(PathKey::of(start) == PathKey::of(directory))
+		.then(|| rest.strip_prefix('\\'))
+		.flatten()
+}
+
+impl SourceLink {
+	fn new(path: String, metadata: &Metadata, target: win32::LinkTarget) -> Self {
+		let is_directory = metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0;
+		SourceLink {
+			path,
+			kind: match (target.is_junction, is_directory) {
+				(true, _) => LinkKind::Junction,
+				(false, true) => LinkKind::Directory,
+				(false, false) => LinkKind::File,
+			},
+			target: target.path,
+			is_inside: false,
+		}
 	}
 }
 
@@ -141,7 +227,8 @@ impl Found {
 			.reserve_exact(parts.iter().map(|part| part.files.len()).sum());
 		for mut part in parts {
 			merged.files.append(&mut part.files);
-			merged.empty_directories.append(&mut part.empty_directories);
+			merged.directories.append(&mut part.directories);
+			merged.links.append(&mut part.links);
 			merged.failures.append(&mut part.failures);
 		}
 		merged
@@ -150,7 +237,9 @@ impl Found {
 	/// Threads find things in an order that changes from run to run.
 	fn sort(&mut self) {
 		self.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-		self.empty_directories.sort_unstable();
+		self.directories
+			.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+		self.links.sort_unstable_by(|a, b| a.path.cmp(&b.path));
 		self.failures.sort_by(|a, b| a.path.cmp(&b.path));
 	}
 }
@@ -167,13 +256,15 @@ pub fn scan(sources: &[PathBuf], threads: usize, progress: &Progress) -> Result<
 	progress.enter(Stage::Scanning);
 	progress.set_threads(threads);
 	let mut roots = Vec::with_capacity(sources.len());
+	let mut source_names = Vec::with_capacity(sources.len());
 	let mut walker = Walker::new(progress);
 	for source in sources {
 		let source = Source::locate(source)?;
 		let place = Place {
 			root: roots.len() as u32,
-			archive_path: source.name,
+			archive_path: source.name.clone(),
 		};
+		source_names.push(source.name);
 		walker.visit(place, &source.metadata, || source.path);
 		roots.push(source.root);
 	}
@@ -187,7 +278,8 @@ pub fn scan(sources: &[PathBuf], threads: usize, progress: &Progress) -> Result<
 	parts.push(walker.found);
 	let mut found = Found::merge(parts);
 	found.sort();
-	let scan = Scan { roots, found };
+	let mut scan = Scan { roots, found };
+	scan.anchor_links(&source_names);
 	scan.validate()?;
 	Ok(scan)
 }
@@ -329,18 +421,11 @@ impl<'a> Walker<'a> {
 			Ok(entries) => entries,
 			Err(error) => return self.fail(directory.place.archive_path, SkipReason::of(&error)),
 		};
-		let mut is_empty = true;
 		for entry in entries {
 			if self.progress.is_cancelled() {
 				return;
 			}
-			is_empty = false;
 			self.visit_entry(&directory.place, entry);
-		}
-		if is_empty && !directory.place.archive_path.is_empty() {
-			self.found
-				.empty_directories
-				.push(directory.place.archive_path);
 		}
 	}
 
@@ -366,25 +451,37 @@ impl<'a> Walker<'a> {
 		}
 	}
 
-	/// Records a file, or sets a directory aside to be read; `path` is only asked
-	/// for the path of a directory.
+	/// Records a file or a link, or records a directory and sets it aside to be
+	/// read; `path` is not asked for the path of a file. A link is not followed:
+	/// what it leads to may lie outside what is packed, or above the link. Other
+	/// reparse points, such as files kept in a cloud, are files and directories
+	/// like any.
 	fn visit(&mut self, place: Place, metadata: &Metadata, path: impl FnOnce() -> PathBuf) {
-		if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			self.fail(place.archive_path, SkipReason::ReparsePoint);
+		if metadata.file_type().is_symlink() {
+			match win32::read_link(&path()) {
+				Ok(target) => {
+					self.found
+						.links
+						.push(SourceLink::new(place.archive_path, metadata, target))
+				}
+				Err(error) => self.fail(place.archive_path, SkipReason::of(&error)),
+			}
 		} else if metadata.is_dir() {
+			// A drive root has no path in the archive: its contents go to the root.
+			if !place.archive_path.is_empty() {
+				self.found.directories.push(SourceDirectory {
+					path: place.archive_path.clone(),
+					modified: metadata.last_write_time(),
+					attributes: metadata.file_attributes(),
+				});
+			}
 			self.subdirectories.push(PendingDirectory {
 				place,
 				path: path(),
 			});
 		} else {
 			self.progress.file_found(metadata.len());
-			self.found.files.push(SourceFile {
-				root: place.root,
-				path: place.archive_path,
-				size: metadata.len(),
-				modified: metadata.last_write_time(),
-				attributes: metadata.file_attributes(),
-			});
+			self.found.files.push(SourceFile::found(place, metadata));
 		}
 	}
 
