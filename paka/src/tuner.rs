@@ -24,7 +24,7 @@ const SMALL_DATA_SECONDS: f64 = 0.5;
 /// The bytes a second of packing has to save for the fast choice, and for the
 /// strong one.
 pub(crate) const FAST_RATE: f64 = 300e6;
-pub(crate) const STRONG_RATE: f64 = 3e6;
+pub(crate) const STRONG_RATE: f64 = 1.5e6;
 const END_RATES: [f64; 2] = [FAST_RATE, STRONG_RATE];
 /// The places of the fast choice and of the strong one where the two are kept.
 const FAST: usize = 0;
@@ -731,7 +731,11 @@ mod tests {
 
 		let rungs = rungs(&pack(&mut tuner, 64, &world));
 
-		assert!(*rungs.last().unwrap() > first, "{first} then {rungs:?}");
+		// The preference shares the blocks between two rungs: not every block moves up.
+		assert!(
+			rungs.iter().any(|&rung| rung > first),
+			"{first} then {rungs:?}"
+		);
 	}
 
 	#[test]

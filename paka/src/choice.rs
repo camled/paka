@@ -26,7 +26,7 @@ pub enum Preference {
 	/// Saves two thirds of what the strong choice saves over the fast one, in the
 	/// least time that takes.
 	Good,
-	/// A second of packing has to save 3 MB. Past it a second saves too little on
+	/// A second of packing has to save 1.5 MB. Past it a second saves too little on
 	/// any kind of data to be worth it; the smallest archive at any cost of time is
 	/// what the fixed settings are for.
 	Strong,
