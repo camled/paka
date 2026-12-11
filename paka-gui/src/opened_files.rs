@@ -1,11 +1,11 @@
 //! Opening files of an archive in the programs of their types, from copies in a
 //! temporary folder.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::{env, process, thread};
 
 use paka::{Archive, ContentReader, Error, IoAction};
@@ -32,13 +32,31 @@ const NO_PROGRAM_FOR_TYPE: usize = 31;
 /// Where the copy of a file is, or why there is none.
 pub type Copied = Result<PathBuf, Error>;
 
+/// A copy of a file of an archive.
+struct FileCopy {
+	/// The number of the folder it lies in.
+	number: u32,
+	/// Weak, so that the copies do not keep a closed archive in memory.
+	archive: Weak<Archive>,
+	file: u32,
+	/// Where it is; none while it is being made.
+	path: Option<PathBuf>,
+}
+
+impl FileCopy {
+	fn is_of(&self, archive: &Arc<Archive>, file: u32) -> bool {
+		self.file == file && Weak::as_ptr(&self.archive) == Arc::as_ptr(archive)
+	}
+}
+
 /// The copies of archived files that a window made for other programs to open,
 /// in a folder of their own, which is removed with this.
 pub struct OpenedFiles {
 	folder: PathBuf,
 	/// How many copies were started; each lies in a folder of that number, so
-	/// files of one name, and a file opened again, are kept apart.
+	/// files of one name are kept apart.
 	started: Cell<u32>,
+	copies: RefCell<Vec<FileCopy>>,
 }
 
 impl OpenedFiles {
@@ -47,18 +65,69 @@ impl OpenedFiles {
 		OpenedFiles {
 			folder,
 			started: Cell::default(),
+			copies: RefCell::default(),
 		}
 	}
 
-	/// Starts copying a file of the archive; the window gets [`WM_FILE_COPIED`]
-	/// when the copy is there or failed.
+	/// Where the copy of a file of the archive is, if one was made and is still
+	/// there.
+	pub fn copy_of(&self, archive: &Arc<Archive>, file: u32) -> Option<PathBuf> {
+		let copies = self.copies.borrow();
+		let copy = copies.iter().find(|copy| copy.is_of(archive, file))?;
+		copy.path.clone().filter(|path| path.is_file())
+	}
+
+	/// Whether a copy is being made.
+	pub fn is_copying(&self) -> bool {
+		self.copies.borrow().iter().any(|copy| copy.path.is_none())
+	}
+
+	/// Starts copying a file of the archive, unless it is being copied; the
+	/// window gets [`WM_FILE_COPIED`] when the copy is there or failed.
 	pub fn copy(&self, archive: Arc<Archive>, file: u32, window: HWND) {
-		let folder = self.folder.join(self.started.get().to_string());
-		self.started.set(self.started.get() + 1);
+		let mut copies = self.copies.borrow_mut();
+		if let Some(known) = copies.iter().position(|copy| copy.is_of(&archive, file)) {
+			if copies[known].path.is_none() {
+				return;
+			}
+			copies.swap_remove(known);
+		}
+		let number = self.started.get();
+		self.started.set(number + 1);
+		copies.push(FileCopy {
+			number,
+			archive: Arc::downgrade(&archive),
+			file,
+			path: None,
+		});
+		let folder = self.folder.join(number.to_string());
 		let window = window.0 as usize;
 		thread::spawn(move || {
-			posted::post(window, WM_FILE_COPIED, copy(&archive, file, &folder));
+			let copied: (u32, Copied) = (number, copy(&archive, file, &folder));
+			posted::post(window, WM_FILE_COPIED, copied);
 		});
+	}
+
+	/// Takes the path of the copy, or why there is none, out of a
+	/// [`WM_FILE_COPIED`] message, and keeps the path for opening the file again.
+	///
+	/// # Safety
+	///
+	/// `lparam` must come from a `WM_FILE_COPIED` message, and each message may be
+	/// passed here only once.
+	pub unsafe fn take_copied(&self, lparam: LPARAM) -> Copied {
+		// SAFETY: guaranteed by the caller; the copying thread posted it with `post`.
+		let (number, copied): (u32, Copied) = unsafe { posted::take(lparam) };
+		let mut copies = self.copies.borrow_mut();
+		if let Some(known) = copies.iter().position(|copy| copy.number == number) {
+			match &copied {
+				Ok(path) => copies[known].path = Some(path.clone()),
+				Err(_) => {
+					copies.swap_remove(known);
+				}
+			}
+		}
+		copied
 	}
 }
 
@@ -72,18 +141,6 @@ impl Drop for OpenedFiles {
 			_ => {}
 		}
 	}
-}
-
-/// Takes the path of the copy, or why there is none, out of a
-/// [`WM_FILE_COPIED`] message.
-///
-/// # Safety
-///
-/// `lparam` must come from a `WM_FILE_COPIED` message, and each message may be
-/// passed here only once.
-pub unsafe fn take_copied(lparam: LPARAM) -> Copied {
-	// SAFETY: guaranteed by the caller; the copying thread posted it with `post`.
-	unsafe { posted::take(lparam) }
 }
 
 /// Opens the file in the program of its type, as the Explorer does; where the

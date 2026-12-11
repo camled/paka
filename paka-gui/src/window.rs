@@ -23,11 +23,12 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_BACK, VK_CONTROL};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BN_CLICKED, EN_CHANGE, GetCursorPos, GetSystemMetrics, IDC_HAND, IDOK, KillTimer, LoadCursorW,
-	SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
-	SB_TOP, SCROLLBAR_COMMAND, SM_CXVSCROLL, SetCursor, SetTimer, WA_INACTIVE, WHEEL_DELTA,
-	WM_ACTIVATE, WM_COMMAND, WM_CONTEXTMENU, WM_DROPFILES, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
-	WM_NOTIFY, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_VSCROLL,
+	BN_CLICKED, EN_CHANGE, GetCursorPos, GetSystemMetrics, IDC_APPSTARTING, IDC_HAND, IDOK,
+	KillTimer, LoadCursorW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+	SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SCROLLBAR_COMMAND, SM_CXVSCROLL, SetCursor,
+	SetCursorPos, SetTimer, WA_INACTIVE, WHEEL_DELTA, WM_ACTIVATE, WM_COMMAND, WM_CONTEXTMENU,
+	WM_DROPFILES, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY, WM_SETCURSOR, WM_SIZE, WM_TIMER,
+	WM_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
@@ -194,7 +195,7 @@ impl Handler for MainWindow {
 			}
 			WM_FILE_COPIED => dialogs::show_failure(self.window, self.open_copied(lparam)),
 			WM_SIZE => self.lay_out(),
-			WM_SETCURSOR => return self.point_at_type(),
+			WM_SETCURSOR => return self.show_copying() || self.point_at_type(),
 			WM_TIMER if wparam.0 == SELECTION_TIMER => self.show_selected_part(),
 			WM_VSCROLL => self.scroll_panel_to(self.scroll_target(wparam)),
 			WM_MOUSEWHEEL => return self.wheel_panel(wparam),
@@ -441,7 +442,15 @@ impl MainWindow {
 			Some((Arc::clone(listing.archive()), file))
 		});
 		match file {
-			Some((archive, file)) => self.opened.copy(archive, file, self.window),
+			Some((archive, file)) => match self.opened.copy_of(&archive, file) {
+				Some(copy) => {
+					dialogs::show_failure(self.window, opened_files::open(self.window, &copy));
+				}
+				None => {
+					self.opened.copy(archive, file, self.window);
+					self.ask_for_cursor();
+				}
+			},
 			None => {
 				let folder = self.folder_by(|listing| listing.folder_behind(row));
 				self.show_folder(folder);
@@ -452,8 +461,31 @@ impl MainWindow {
 	/// Opens the copy of a file of the archive that a message tells is there.
 	fn open_copied(&self, lparam: LPARAM) -> Handled {
 		// SAFETY: the message is handled once, here.
-		let path = unsafe { opened_files::take_copied(lparam) }?;
-		opened_files::open(self.window, &path)
+		let copied = unsafe { self.opened.take_copied(lparam) };
+		self.ask_for_cursor();
+		opened_files::open(self.window, &copied?)
+	}
+
+	/// Makes the system ask anew which cursor to show, by moving the mouse to
+	/// where it is.
+	fn ask_for_cursor(&self) {
+		let mut place = POINT::default();
+		// SAFETY: the point is a live variable.
+		let moved =
+			unsafe { GetCursorPos(&mut place).and_then(|()| SetCursorPos(place.x, place.y)) };
+		if let Err(error) = moved {
+			debug_log::write(&format!("cannot ask for the cursor: {error}"));
+		}
+	}
+
+	/// Shows that the program works in the background while a file is copied for
+	/// opening; whether one is.
+	fn show_copying(&self) -> bool {
+		let is_copying = self.opened.is_copying();
+		if is_copying {
+			show_cursor(IDC_APPSTARTING);
+		}
+		is_copying
 	}
 
 	/// Does what Enter asks for where the keyboard is: goes to the folder typed
@@ -806,12 +838,7 @@ impl MainWindow {
 			.mouse_place()
 			.is_some_and(|point| self.searched_type_at(point).is_some());
 		if is_over_type {
-			// SAFETY: the cursor is one of the system, which needs no module.
-			unsafe {
-				if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
-					SetCursor(Some(hand));
-				}
-			}
+			show_cursor(IDC_HAND);
 		}
 		is_over_type
 	}
@@ -930,6 +957,16 @@ fn take_dropped(drop: HDROP) -> Vec<PathBuf> {
 			.collect();
 		DragFinish(drop);
 		paths
+	}
+}
+
+/// Shows a cursor of the system.
+fn show_cursor(cursor: PCWSTR) {
+	// SAFETY: a cursor of the system needs no module.
+	unsafe {
+		if let Ok(cursor) = LoadCursorW(None, cursor) {
+			SetCursor(Some(cursor));
+		}
 	}
 }
 
