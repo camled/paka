@@ -634,14 +634,16 @@ impl MainWindow {
 		}
 	}
 
-	/// Lets the user extract the selected files only while any are selected, and
-	/// shows what they come to once the selection stays as it is.
+	/// Lets the user extract the selected rows only while any but the way out of
+	/// the folder is selected, and shows what the selected files come to once the
+	/// selection stays as it is.
 	fn follow_selection(&self) {
-		let has_files = self.listing.borrow().as_ref().is_some_and(|listing| {
+		let is_any_selected = self.listing.borrow().as_ref().is_some_and(|listing| {
 			let mut selected = self.selected(listing);
-			selected.any(|row| !row.files().is_empty())
+			selected.any(|row| row != Row::Parent)
 		});
-		self.commands.set_enabled(ID_EXTRACT_SELECTED, has_files);
+		self.commands
+			.set_enabled(ID_EXTRACT_SELECTED, is_any_selected);
 		// SAFETY: the window is live; setting a timer that is set starts it anew.
 		unsafe {
 			SetTimer(
@@ -658,7 +660,7 @@ impl MainWindow {
 		// SAFETY: the window is live; a timer that is no longer set is no harm.
 		let _killed = unsafe { KillTimer(Some(self.window), SELECTION_TIMER) };
 		let selected = self.listing.borrow().as_ref().and_then(|listing| {
-			let files: Vec<u32> = self.selected_files(listing).collect();
+			let files: Vec<u32> = self.selected(listing).flat_map(Row::files).collect();
 			listing.selected_part(&files)
 		});
 		self.chart.borrow_mut().selected = selected;
@@ -714,23 +716,19 @@ impl MainWindow {
 	}
 
 	fn extract_selected(&self) -> Handled {
-		self.extract(|listing| listing.archive().select_files(self.selected_files(listing)))
+		self.extract(|listing| listing.selection_of(self.selected(listing)))
 	}
 
-	/// Lets the user drag the selected files out to the Explorer.
+	/// Lets the user drag the selected rows out to the Explorer.
 	fn drag_selected(&self) -> Handled {
 		let chosen = self.listing.borrow().as_ref().map(|listing| {
-			let files: Vec<u32> = self.selected_files(listing).collect();
-			(
-				Arc::clone(listing.archive()),
-				files,
-				listing.dragged_path_start(),
-			)
+			let dragged = listing.dragged(self.selected(listing));
+			(Arc::clone(listing.archive()), dragged)
 		});
 		// The listing is not borrowed during the drag: the window handles its
 		// messages, and may list the archive again, until the files are dropped.
 		match chosen {
-			Some((archive, files, path_start)) => drag_out::drag(archive, &files, path_start),
+			Some((archive, dragged)) => drag_out::drag(archive, &dragged),
 			None => Ok(()),
 		}
 	}
@@ -748,12 +746,6 @@ impl MainWindow {
 		let (path, archive, selection) = chosen.ok_or_else(|| Text::OpenArchiveFirst.load())?;
 		extract_window::open_selection(&path, archive, selection)?;
 		Ok(())
-	}
-
-	/// The archive's numbers of the files selected in the list, with those below
-	/// the selected folders, in the order of the rows.
-	fn selected_files<'a>(&'a self, listing: &'a Listing) -> impl Iterator<Item = u32> + 'a {
-		self.selected(listing).flat_map(Row::files)
 	}
 
 	/// What the rows selected in the list show, in their order.

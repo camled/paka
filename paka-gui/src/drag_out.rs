@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
-use paka::{Archive, ContentReader};
+use paka::{Archive, ContentReader, DirectoryStamp};
 use windows::Win32::Foundation::{
 	DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
 	DV_E_FORMATETC, E_NOTIMPL, FILETIME, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK,
@@ -45,11 +45,22 @@ use crate::strings::Text;
 const LONGEST_NAME: usize = 259;
 const SEPARATOR: char = '\\';
 
-/// Lets the user drag the files out of the window until they drop or cancel them.
-/// The Explorer is told their paths from `path_start` on, or from the end of the
-/// deepest directory that holds them all if that is not given.
-pub fn drag(archive: Arc<Archive>, files: &[u32], path_start: Option<usize>) -> Handled {
-	let items = items(&archive, files, path_start)?;
+/// What is dragged out of an archive.
+pub struct Dragged {
+	/// The archive's numbers of the files.
+	pub files: Vec<u32>,
+	/// The paths of the directories the archive lists, each after those it lies
+	/// below: without them the directories that hold no file would stay behind.
+	pub directories: Vec<String>,
+	/// Where the paths start to be told to the Explorer; if not given, at the end
+	/// of the deepest directory that holds all the files.
+	pub path_start: Option<usize>,
+}
+
+/// Lets the user drag files and directories out of the window until they drop or
+/// cancel them.
+pub fn drag(archive: Arc<Archive>, dragged: &Dragged) -> Handled {
+	let items = items(&archive, dragged)?;
 	if items.is_empty() {
 		return Ok(());
 	}
@@ -74,21 +85,18 @@ struct Item {
 	attributes: u32,
 }
 
-/// The dragged files, under the directories their paths name from `path_start`
-/// on, or from the end of their deepest common directory if that is not given,
-/// each directory before what it holds. Files without data in the archive are
-/// left out: the Explorer would make empty files of them.
-fn items(
-	archive: &Archive,
-	files: &[u32],
-	path_start: Option<usize>,
-) -> std::result::Result<Vec<Item>, String> {
-	let entries: Vec<_> = files
+/// The dragged directories and files as the Explorer is told about them, each
+/// directory before what it holds; a directory the archive does not list is told
+/// with the times of the first thing dragged from it. Files without data in the
+/// archive are left out: the Explorer would make empty files of them.
+fn items(archive: &Archive, dragged: &Dragged) -> std::result::Result<Vec<Item>, String> {
+	let entries: Vec<_> = dragged
+		.files
 		.iter()
 		.map(|&file| (file, archive.entry(file)))
 		.filter(|(_, entry)| entry.is_stored)
 		.collect();
-	let path_start = path_start.unwrap_or_else(|| {
+	let path_start = dragged.path_start.unwrap_or_else(|| {
 		let directories = entries.iter().map(|(_, entry)| entry.path.directory());
 		match common_directory(directories).len() {
 			0 => 0,
@@ -96,23 +104,37 @@ fn items(
 		}
 	});
 	let mut items = Vec::new();
-	let mut directories_listed = HashSet::new();
-	for (file, entry) in &entries {
-		let relative = entry.path.part_from(path_start);
-		let ends = relative.directory().match_indices(SEPARATOR);
-		let ends = ends.map(|(end, _)| end).chain([relative.directory().len()]);
-		for directory in ends.map(|end| &relative.directory()[..end]) {
-			if !directory.is_empty() && directories_listed.insert(directory) {
+	let listed = dragged.directories.iter().filter_map(|directory| {
+		let stamp = archive.directory_stamp(directory)?;
+		Some((directory.get(path_start..)?, stamp))
+	});
+	let holding_files = entries.iter().map(|(_, entry)| {
+		let stamp = DirectoryStamp {
+			created: entry.created,
+			modified: entry.modified,
+			attributes: 0,
+		};
+		(entry.path.part_from(path_start).directory(), stamp)
+	});
+	let mut directories_told = HashSet::new();
+	for (directory, stamp) in listed.chain(holding_files) {
+		let ends = directory.match_indices(SEPARATOR);
+		let ends = ends.map(|(end, _)| end).chain([directory.len()]);
+		for directory in ends.map(|end| &directory[..end]) {
+			if !directory.is_empty() && directories_told.insert(directory) {
 				items.push(Item {
 					name: utf16_name(directory)?,
 					file: None,
 					size: 0,
-					created: entry.created,
-					modified: entry.modified,
-					attributes: FILE_ATTRIBUTE_DIRECTORY.0,
+					created: stamp.created,
+					modified: stamp.modified,
+					attributes: stamp.attributes | FILE_ATTRIBUTE_DIRECTORY.0,
 				});
 			}
 		}
+	}
+	for (file, entry) in &entries {
+		let relative = entry.path.part_from(path_start);
 		items.push(Item {
 			name: utf16_name(&relative.to_string())?,
 			file: Some(*file),

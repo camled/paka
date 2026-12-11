@@ -8,7 +8,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{Archive, ArchivePath, Error, Statistics, default_threads, report};
+use paka::{Archive, ArchivePath, Error, Selection, Statistics, default_threads, report};
 use windows::Win32::Storage::FileSystem::{
 	FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
 	FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES,
@@ -17,6 +17,7 @@ use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
 use crate::archive_chart::ArchiveChart;
 use crate::controls::{Column, Control, Scale};
+use crate::drag_out::Dragged;
 use crate::figures::user_format;
 use crate::operation_report;
 use crate::rows::{self, Row, RunningSums, SEPARATOR};
@@ -210,10 +211,40 @@ impl Listing {
 		self.rows.get(row).copied()
 	}
 
-	/// Where the paths of files dragged out of the list start to be told to the
-	/// Explorer: below the folder shown. What a search found has no such place.
-	pub fn dragged_path_start(&self) -> Option<usize> {
-		(!self.is_searched()).then(|| self.name_start())
+	/// What dragging rows out of the list takes: their files and folders, with
+	/// all that lies below the folders. The Explorer is told the paths from
+	/// below the folder shown; what a search found has no such place. Links stay
+	/// behind: the Explorer takes files and folders only.
+	pub fn dragged(&self, rows: impl Iterator<Item = Row>) -> Dragged {
+		let (mut files, mut directories) = (Vec::new(), Vec::new());
+		for row in rows {
+			files.extend(row.files());
+			let listed = self
+				.folder_of(row)
+				.map(|folder| self.archive.listed_directories(folder));
+			directories.extend(listed.into_iter().flatten().map(str::to_owned));
+		}
+		Dragged {
+			files,
+			directories,
+			path_start: (!self.is_searched()).then(|| self.name_start()),
+		}
+	}
+
+	/// What extracting rows of the list takes: their files, folders and links,
+	/// with all that lies below the folders.
+	pub fn selection_of(&self, rows: impl Iterator<Item = Row>) -> Selection {
+		let (mut files, mut paths) = (Vec::new(), Vec::new());
+		for row in rows {
+			match row {
+				Row::File(file) => files.push(file),
+				Row::Link(link) => paths.push(self.links[link as usize].path.as_str()),
+				folder => paths.extend(self.folder_of(folder)),
+			}
+		}
+		let named = self.archive.select_paths(&paths);
+		let named = named.expect("the rows show paths of the archive");
+		self.archive.select_files(files).with(named)
 	}
 
 	/// The folder shown, or the one shown again once nothing is searched for;
