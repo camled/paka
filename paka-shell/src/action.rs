@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use paka_naming::{archive_file_name, archive_name, is_archive};
+use paka_naming::{archive_file_name, archive_name, command, is_archive};
 
 use crate::module::Text;
 
@@ -79,12 +79,12 @@ impl Action {
 	/// The arguments of paka-gui before the list of the items.
 	pub fn arguments(&self) -> Vec<OsString> {
 		match self {
-			Action::Add { folder } => vec!["add".into(), folder.into()],
-			Action::AddTo { archive } => vec!["add-to".into(), archive.into()],
-			Action::Extract => vec!["extract".into()],
-			Action::ExtractHere { folder } => vec!["extract-here".into(), folder.into()],
+			Action::Add { folder } => vec![command::ADD.into(), folder.into()],
+			Action::AddTo { archive } => vec![command::ADD_TO.into(), archive.into()],
+			Action::Extract => vec![command::EXTRACT.into()],
+			Action::ExtractHere { folder } => vec![command::EXTRACT_HERE.into(), folder.into()],
 			Action::ExtractIntoFolders { folder } => {
-				vec!["extract-into-folders".into(), folder.into()]
+				vec![command::EXTRACT_INTO_FOLDERS.into(), folder.into()]
 			}
 		}
 	}

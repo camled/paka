@@ -10,7 +10,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use paka_naming::{LIST_SEPARATOR, is_list_path};
+use paka_naming::{LIST_SEPARATOR, command, is_list_path};
 use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_READ};
 
 /// What the program was started for.
@@ -44,22 +44,22 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Launch> {
 	};
 	let name = command.to_string_lossy().into_owned();
 	let launch = match name.as_str() {
-		"add" => Launch::Add {
+		command::ADD => Launch::Add {
 			folder: arguments.next()?,
 			list: arguments.next()?,
 		},
-		"add-to" => Launch::AddTo {
+		command::ADD_TO => Launch::AddTo {
 			archive: arguments.next()?,
 			list: arguments.next()?,
 		},
-		"extract" => Launch::Extract {
+		command::EXTRACT => Launch::Extract {
 			list: arguments.next()?,
 		},
-		"extract-here" => Launch::ExtractHere {
+		command::EXTRACT_HERE => Launch::ExtractHere {
 			folder: arguments.next()?,
 			list: arguments.next()?,
 		},
-		"extract-into-folders" => Launch::ExtractIntoFolders {
+		command::EXTRACT_INTO_FOLDERS => Launch::ExtractIntoFolders {
 			folder: arguments.next()?,
 			list: arguments.next()?,
 		},

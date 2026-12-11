@@ -1,6 +1,6 @@
 //! The names Paka gives new archives, shared by its window and its Explorer
 //! menus, so that the menu names the archive the window would suggest; and the
-//! list files through which the menus pass paths to the window.
+//! commands and list files through which the menus pass paths to the window.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -12,6 +12,16 @@ pub const EXTENSION: &str = "paka";
 pub const LIST_SEPARATOR: u16 = b'\n' as u16;
 const LIST_PREFIX: &str = "paka-";
 const LIST_EXTENSION: &str = "list";
+
+/// The first argument the menus start the window with: what to do with the paths
+/// that follow.
+pub mod command {
+	pub const ADD: &str = "add";
+	pub const ADD_TO: &str = "add-to";
+	pub const EXTRACT: &str = "extract";
+	pub const EXTRACT_HERE: &str = "extract-here";
+	pub const EXTRACT_INTO_FOLDERS: &str = "extract-into-folders";
+}
 
 /// The file name of the archive for packing the sources: named after the only
 /// source (a file without its extension), or after the folder the sources are
