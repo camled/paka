@@ -167,9 +167,17 @@ impl Archive {
 
 	/// Numbers of the files whose path contains the fragment, ignoring case, ascending.
 	pub fn find(&self, fragment: &str) -> impl Iterator<Item = u32> {
+		self.folded_paths().find(fragment)
+	}
+
+	/// Numbers of the files whose path ends with `ending`, ignoring case, ascending.
+	pub fn find_ending(&self, ending: &str) -> impl Iterator<Item = u32> {
+		self.folded_paths().find_ending(ending)
+	}
+
+	fn folded_paths(&self) -> &FoldedPaths {
 		self.folded_paths
 			.get_or_init(|| FoldedPaths::new(&self.index.paths))
-			.find(fragment)
 	}
 
 	/// The files below a directory, at any depth.

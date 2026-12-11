@@ -98,6 +98,22 @@ fn find_matches_a_fragment_anywhere_in_the_path() {
 }
 
 #[test]
+fn find_ending_matches_only_the_end_of_the_path() {
+	let fixture = Fixture::new();
+	for name in ["lib.SO", "alarm.sound", "lib.so.1", "parts.so\\readme"] {
+		fixture.write(&format!("source\\{name}"), b"x");
+	}
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(
+		paths(&archive, archive.find_ending(".so")),
+		["source\\lib.SO"]
+	);
+}
+
+#[test]
 fn find_ignores_case() {
 	let fixture = Fixture::new();
 	fixture.write("source\\ReadMe.TXT", b"x");

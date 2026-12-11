@@ -43,6 +43,18 @@ impl FoldedPaths {
 			None
 		})
 	}
+
+	/// Numbers of the paths that end with `ending`, ascending.
+	pub fn find_ending(&self, ending: &str) -> impl Iterator<Item = u32> {
+		let mut needle = String::new();
+		fold_into(&mut needle, ending);
+		let mut start = 0;
+		(0u32..).zip(&self.ends).filter_map(move |(path, &end)| {
+			let folded = &self.text[start..end];
+			start = end;
+			folded.ends_with(&needle).then_some(path)
+		})
+	}
 }
 
 /// Appends `text` in lower case. Folding per character keeps the result independent
