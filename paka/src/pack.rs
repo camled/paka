@@ -128,7 +128,7 @@ pub struct PackMemory {
 }
 
 impl PackOptions {
-	/// The memory packing with these options takes, within half of the memory
+	/// The memory packing with these options takes, within four fifths of the memory
 	/// available now: the threads that do not fit are left out.
 	pub fn memory(&self) -> Result<PackMemory, Error> {
 		let largest_block = match self.compression {

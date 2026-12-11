@@ -10,12 +10,13 @@ const SMALLEST_AUTO_BLOCK: u64 = 64 << 20;
 /// take several times longer to pack.
 pub(crate) const LARGEST_AUTO_BLOCK: usize = 256 << 20;
 
-/// The memory packing may take: half of what is available, the other half is left
-/// to the system and the other programs.
+/// The memory packing may take: four fifths of what is available, the rest is left
+/// to the system and the other programs. What packing is counted to take is the
+/// most it can, about twice what it does take.
 fn memory_budget() -> Result<u64, Error> {
 	let available =
 		win32::available_memory().map_err(|error| Error::io(IoAction::LearnMemory, error))?;
-	Ok(available / 2)
+	Ok(available / 5 * 4)
 }
 
 /// How many of the `threads` run within the memory budget when each takes

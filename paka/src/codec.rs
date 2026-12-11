@@ -21,9 +21,10 @@ const MIN_WINDOW_LOG: u32 = 12;
 const MIB: u32 = 1 << 20;
 /// The input LZMA2 is given between checks whether the operation was cancelled.
 const LZMA2_STEP: usize = 1 << 20;
-/// What a Zstandard compressor takes besides its window, at most: the match
-/// finder of the strongest levels.
-const ZSTD_TABLES: u64 = 96 << 20;
+/// What a Zstandard compressor takes at most: the match finder of the strongest
+/// levels. It keeps no window of its own, as it finds the repeats in the block it
+/// is given whole.
+const ZSTD_MEMORY: u64 = 96 << 20;
 
 /// How blocks are compressed: a codec and its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,9 +66,8 @@ impl CodecSetting {
 	/// The memory a thread compressing blocks of up to `block_len` bytes takes,
 	/// roughly.
 	pub(crate) fn memory(&self, block_len: usize) -> u64 {
-		let window = u64::from(window_len(block_len));
 		match self {
-			CodecSetting::Zstd { .. } => window + ZSTD_TABLES,
+			CodecSetting::Zstd { .. } => ZSTD_MEMORY,
 			CodecSetting::Lzma2(level) => level.memory(block_len),
 		}
 	}
