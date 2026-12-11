@@ -152,6 +152,16 @@ fn a_preference_given_on_the_command_line_is_used() {
 }
 
 #[test]
+fn a_minimum_speed_of_gibibytes_a_second_is_accepted() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", &data(10 * KIBIBYTE, 1));
+
+	let packed = pack_with(&fixture, &["--min-speed", "8G"]);
+
+	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
+}
+
+#[test]
 fn packing_is_automatic_unless_fixed_options_are_given() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", &data(10 * KIBIBYTE, 1));
@@ -401,6 +411,14 @@ fn an_option_of_another_command_gives_exit_code_two() {
 	let run = paka(["list", "archive.paka", "--level", "3"]);
 
 	assert_eq!(run.status.code(), Some(2));
+}
+
+#[test]
+fn help_asked_for_after_a_command_prints_the_usage_and_exits_with_zero() {
+	let run = paka(["pack", "--help"]);
+
+	assert_eq!(run.status.code(), Some(0));
+	assert!(stdout(&run).contains("Usage:"));
 }
 
 #[test]

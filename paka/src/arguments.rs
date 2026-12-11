@@ -21,16 +21,18 @@ const DEFAULT_ZSTD_LEVEL: i32 = 5;
 pub(crate) const DEFAULT_FIXED_BLOCK_SIZE: u32 = 4 << 20;
 
 /// The suffixes a size may end with, and the bytes each stands for.
-const SIZE_UNITS: [(char, u32); 3] = [('K', 1 << 10), ('M', 1 << 20), ('G', 1 << 30)];
+const SIZE_UNITS: [(char, u64); 3] = [('K', 1 << 10), ('M', 1 << 20), ('G', 1 << 30)];
 
 /// Reads the arguments of the process.
 pub fn parse() -> Parsed {
 	let mut parser = Parser::from_env();
+	if asks_for_help(&mut parser)? {
+		return Ok(Box::new(Help));
+	}
 	let Some(first) = parser.next()? else {
 		return Ok(Box::new(Help));
 	};
 	match first {
-		Short('h') | Long("help") => Ok(Box::new(Help)),
 		Value(name) => match name.string()?.as_str() {
 			"pack" => pack(parser),
 			"list" => list(parser),
@@ -40,6 +42,16 @@ pub fn parse() -> Parsed {
 		},
 		option => Err(option.unexpected()),
 	}
+}
+
+/// Whether help is asked for anywhere among the options, whatever the command.
+fn asks_for_help(parser: &mut Parser) -> Result<bool, Error> {
+	let arguments = parser.raw_args()?;
+	let mut options = arguments
+		.as_slice()
+		.iter()
+		.take_while(|argument| *argument != "--");
+	Ok(options.any(|argument| argument == "-h" || argument == "--help"))
 }
 
 fn pack(mut parser: Parser) -> Parsed {
@@ -127,7 +139,7 @@ fn extract(mut parser: Parser) -> Parsed {
 struct FixedArguments {
 	codec: Option<String>,
 	level: Option<String>,
-	block_size: Option<u32>,
+	block_size: Option<u64>,
 }
 
 impl FixedArguments {
@@ -140,7 +152,11 @@ impl FixedArguments {
 		let codec = self.codec.as_deref().unwrap_or("zstd");
 		Ok(FixedCompression {
 			codec: codec_setting(codec, self.level.as_deref())?,
-			block_size: self.block_size.unwrap_or(DEFAULT_FIXED_BLOCK_SIZE),
+			// A size beyond the type is beyond the sizes a block may have: packing
+			// says so.
+			block_size: self.block_size.map_or(DEFAULT_FIXED_BLOCK_SIZE, |size| {
+				u32::try_from(size).unwrap_or(u32::MAX)
+			}),
 		})
 	}
 }
@@ -149,7 +165,7 @@ impl FixedArguments {
 #[derive(Default)]
 struct AutoArguments {
 	preference: Option<Preference>,
-	min_speed: Option<u32>,
+	min_speed: Option<u64>,
 }
 
 impl AutoArguments {
@@ -161,7 +177,7 @@ impl AutoArguments {
 	fn compression(&self) -> AutoCompression {
 		AutoCompression {
 			preference: self.preference.unwrap_or(Preference::Normal),
-			min_speed: self.min_speed.map(u64::from),
+			min_speed: self.min_speed,
 		}
 	}
 }
@@ -202,14 +218,14 @@ fn parsed<T: std::str::FromStr<Err: ToString>>(text: Option<&str>) -> Result<Opt
 
 /// The value of the option just read, as a size: bytes, or a number of the unit its
 /// last letter names.
-fn size(parser: &mut Parser) -> Result<u32, Error> {
+fn size(parser: &mut Parser) -> Result<u64, Error> {
 	let text = parser.value()?.string()?.to_ascii_uppercase();
 	let (digits, unit) = SIZE_UNITS
 		.iter()
 		.find_map(|&(suffix, unit)| Some((text.strip_suffix(suffix)?, unit)))
 		.unwrap_or((&text, 1));
 	let size = digits
-		.parse::<u32>()
+		.parse::<u64>()
 		.ok()
 		.and_then(|number| number.checked_mul(unit));
 	size.ok_or_else(|| format!("Invalid size: {text}").into())

@@ -67,16 +67,15 @@ Options of pack:
   -b, --block SIZE         files shorter than SIZE share blocks of up to SIZE, longer
                            ones are cut into blocks of SIZE; smaller blocks make one
                            file faster to extract, larger ones compress better;
-                           default {}
-  SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G;
-  from {} to {}
+                           from {} to {}, default {}
+  SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed",
 		ZSTD_LEVELS.start(),
 		ZSTD_LEVELS.end(),
-		report::bytes(u64::from(DEFAULT_FIXED_BLOCK_SIZE)),
 		report::bytes(u64::from(*BLOCK_SIZES.start())),
 		report::bytes(u64::from(*BLOCK_SIZES.end())),
+		report::bytes(u64::from(DEFAULT_FIXED_BLOCK_SIZE)),
 	)
 }
 
