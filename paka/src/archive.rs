@@ -49,6 +49,15 @@ pub struct Entry<'a> {
 	pub is_stored: bool,
 }
 
+/// What a directory of an archive carries besides what lies in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectoryStamp {
+	/// Modification time in FILETIME units.
+	pub modified: u64,
+	/// Windows file attributes.
+	pub attributes: u32,
+}
+
 /// One link of an archive.
 #[derive(Clone, Copy, Debug)]
 pub struct Link<'a> {
@@ -183,9 +192,25 @@ impl Archive {
 	/// The files below a directory, at any depth.
 	pub fn directory(&self, directory: &str) -> Range<u32> {
 		let prefix = format!("{}\\", normalized(directory));
-		let start = self.first_file_not(|path| path < prefix.as_str());
-		let end = self.first_file_not(|path| path < prefix.as_str() || path.starts_with(&prefix));
-		start..end
+		let paths = &self.index.paths;
+		let start = first_not(paths, |path| path < prefix.as_str());
+		let end = first_not(paths, |path| {
+			path < prefix.as_str() || path.starts_with(&prefix)
+		});
+		start as u32..end as u32
+	}
+
+	/// When the directory at a path was modified, and its attributes;
+	/// `None` where the archive lists no directory.
+	pub fn directory_stamp(&self, directory: &str) -> Option<DirectoryStamp> {
+		let directories = &self.index.directories;
+		let stamp = directories
+			.stamps
+			.get(number_of(&directories.paths, &normalized(directory))?);
+		Some(DirectoryStamp {
+			modified: stamp.modified,
+			attributes: stamp.attributes,
+		})
 	}
 
 	/// Selects everything.
@@ -274,24 +299,29 @@ impl Archive {
 	}
 
 	fn file(&self, path: &str) -> Option<u32> {
-		let file = self.first_file_not(|candidate| candidate < path);
-		(file < self.file_count() && self.index.paths.get(file as usize) == path).then_some(file)
+		number_of(&self.index.paths, path).map(|file| file as u32)
 	}
+}
 
-	/// Number of the first file whose path does not satisfy a predicate that holds
-	/// for a leading part of the sorted paths.
-	fn first_file_not(&self, is_before: impl Fn(&str) -> bool) -> u32 {
-		let (mut low, mut high) = (0, self.file_count());
-		while low < high {
-			let middle = low + (high - low) / 2;
-			if is_before(self.index.paths.get(middle as usize)) {
-				low = middle + 1;
-			} else {
-				high = middle;
-			}
+/// The number of a path in a pool of sorted paths.
+fn number_of(pool: &PathPool, path: &str) -> Option<usize> {
+	let number = first_not(pool, |candidate| candidate < path);
+	(number < pool.len() && pool.get(number) == path).then_some(number)
+}
+
+/// The number of the first path of a pool that does not satisfy a predicate that
+/// holds for a leading part of its sorted paths.
+fn first_not(pool: &PathPool, is_before: impl Fn(&str) -> bool) -> usize {
+	let (mut low, mut high) = (0, pool.len());
+	while low < high {
+		let middle = low + (high - low) / 2;
+		if is_before(pool.get(middle)) {
+			low = middle + 1;
+		} else {
+			high = middle;
 		}
-		low
 	}
+	low
 }
 
 /// The numbers of the paths of a pool at the path or below it.

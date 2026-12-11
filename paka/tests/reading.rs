@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs::{self, File};
+use std::os::windows::fs::MetadataExt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -195,6 +196,29 @@ fn a_directory_that_is_not_archived_spans_nothing() {
 	let archive = fixture.open();
 
 	assert!(archive.directory("source\\missing").is_empty());
+}
+
+#[test]
+fn a_directory_tells_its_time_and_attributes() {
+	let fixture = Fixture::new();
+	fixture.write("source\\hidden\\file.txt", b"contents");
+	fixture.hide("source\\hidden");
+	let source = fs::metadata(fixture.path("source\\hidden")).unwrap();
+	fixture.pack();
+
+	let stamp = fixture.open().directory_stamp("source/hidden").unwrap();
+
+	assert_eq!(stamp.modified, source.last_write_time());
+	assert_eq!(stamp.attributes, source.file_attributes());
+}
+
+#[test]
+fn a_directory_that_is_not_archived_tells_nothing() {
+	let fixture = Fixture::new();
+	fixture.write("source\\a.txt", b"x");
+	fixture.pack();
+
+	assert_eq!(fixture.open().directory_stamp("source\\a.txt"), None);
 }
 
 /// Packs two files of the same length that share a block; returns the packed bytes
