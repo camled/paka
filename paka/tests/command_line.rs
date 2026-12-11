@@ -31,11 +31,28 @@ fn stderr(output: &Output) -> &str {
 
 /// Packs the `source` directory of the fixture with the program.
 fn pack(fixture: &Fixture) -> Output {
-	paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-	])
+	pack_with(fixture, &[])
+}
+
+fn pack_with(fixture: &Fixture, options: &[&str]) -> Output {
+	let places = [fixture.archive(), fixture.path("source")];
+	let pack = Command::new(PAKA)
+		.arg("pack")
+		.args(places)
+		.args(options)
+		.output();
+	pack.expect("paka can be started")
+}
+
+/// Extracts the archive of the fixture to `extracted` with the program.
+fn extract(fixture: &Fixture, options: &[&str]) -> Output {
+	let places = [fixture.archive(), fixture.path("extracted")];
+	let extract = Command::new(PAKA)
+		.arg("extract")
+		.args(places)
+		.args(options)
+		.output();
+	extract.expect("paka can be started")
 }
 
 /// Whether the directory of the file lists it. A file being deleted cannot be
@@ -63,11 +80,7 @@ fn packing_and_extracting_exit_with_zero_and_restore_the_files() {
 	fixture.write("source\\large.bin", &data(5 * MEBIBYTE, 2));
 
 	let packed = pack(&fixture);
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-	]);
+	let extracted = extract(&fixture, &[]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
 	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
@@ -79,20 +92,8 @@ fn packing_and_extracting_at_normal_priority_restore_the_files() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", &data(10 * KIBIBYTE, 1));
 
-	let packed = paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-		"--priority".as_ref(),
-		"normal".as_ref(),
-	]);
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-		"-p".as_ref(),
-		"normal".as_ref(),
-	]);
+	let packed = pack_with(&fixture, &["--priority", "normal"]);
+	let extracted = extract(&fixture, &["-p", "normal"]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
 	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
@@ -129,15 +130,7 @@ fn level_and_threads_given_on_the_command_line_are_used() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", &data(10 * KIBIBYTE, 1));
 
-	let packed = paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-		"--level".as_ref(),
-		"-5".as_ref(),
-		"-t".as_ref(),
-		"2".as_ref(),
-	]);
+	let packed = pack_with(&fixture, &["--level", "-5", "-t", "2"]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
 	assert!(stderr(&packed).contains("ZSTD -5, block size 4.0 MB, threads: 2"));
@@ -149,18 +142,8 @@ fn a_preference_given_on_the_command_line_is_used() {
 	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
 	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
 
-	let packed = paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-		"--prefer".as_ref(),
-		"strong".as_ref(),
-	]);
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-	]);
+	let packed = pack_with(&fixture, &["--prefer", "strong"]);
+	let extracted = extract(&fixture, &[]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
 	assert!(stderr(&packed).contains("automatic, strong"));
@@ -208,18 +191,8 @@ fn a_block_size_given_on_the_command_line_is_used_for_all_files() {
 	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
 	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
 
-	let packed = paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-		"--block".as_ref(),
-		"256K".as_ref(),
-	]);
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-	]);
+	let packed = pack_with(&fixture, &["--block", "256K"]);
+	let extracted = extract(&fixture, &[]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
 	assert!(stderr(&packed).contains("block size 256.0 KB"));
@@ -233,20 +206,8 @@ fn lzma2_at_a_level_given_on_the_command_line_is_used() {
 	fixture.write("source\\small.txt", &data(10 * KIBIBYTE, 1));
 	fixture.write("source\\large.bin", &data(MEBIBYTE, 2));
 
-	let packed = paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-		"--codec".as_ref(),
-		"lzma".as_ref(),
-		"-l".as_ref(),
-		"fast".as_ref(),
-	]);
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-	]);
+	let packed = pack_with(&fixture, &["--codec", "lzma", "-l", "fast"]);
+	let extracted = extract(&fixture, &[]);
 
 	assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
 	assert!(stderr(&packed).contains("LZMA2 fast"));
@@ -275,13 +236,7 @@ fn a_block_size_that_is_not_a_size_gives_exit_code_two() {
 	let fixture = Fixture::new();
 	fixture.write("source\\file.txt", b"x");
 
-	let packed = paka([
-		"pack".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("source").as_os_str(),
-		"-b".as_ref(),
-		"4X".as_ref(),
-	]);
+	let packed = pack_with(&fixture, &["-b", "4X"]);
 
 	assert_eq!(packed.status.code(), Some(2));
 	assert!(stderr(&packed).contains("Invalid size: 4X"));
@@ -375,12 +330,7 @@ fn extracting_named_paths_writes_only_those() {
 	fixture.write("source\\other.txt", b"x");
 	pack(&fixture);
 
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-		"source/wanted.txt".as_ref(),
-	]);
+	let extracted = extract(&fixture, &["source/wanted.txt"]);
 
 	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
 	assert_eq!(fixture.extracted_tree().len(), 1);
@@ -393,11 +343,7 @@ fn skipped_files_give_exit_code_one_and_are_named() {
 	pack(&fixture);
 	fixture.write("extracted\\source\\file.txt", b"already here");
 
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-	]);
+	let extracted = extract(&fixture, &[]);
 
 	assert_eq!(extracted.status.code(), Some(1));
 	assert!(stderr(&extracted).contains("Skipped source\\file.txt: "));
@@ -410,13 +356,7 @@ fn extracting_with_existing_replace_puts_the_files_in_place_of_those_there() {
 	pack(&fixture);
 	fixture.write("extracted\\source\\file.txt", b"already here");
 
-	let extracted = paka([
-		"extract".as_ref(),
-		fixture.archive().as_os_str(),
-		fixture.path("extracted").as_os_str(),
-		"--existing".as_ref(),
-		"replace".as_ref(),
-	]);
+	let extracted = extract(&fixture, &["--existing", "replace"]);
 
 	assert_eq!(extracted.status.code(), Some(0), "{}", stderr(&extracted));
 	assert_eq!(fixture.extracted_tree(), fixture.source_tree());

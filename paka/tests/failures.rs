@@ -2,24 +2,16 @@
 
 mod common;
 
-use std::fs::{self, File, OpenOptions};
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::fs::{self, File};
+use std::os::windows::fs::FileExt;
 use std::time::{Duration, SystemTime};
 
 use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, failed_paths, fixed, fixed_codec};
 use paka::{Archive, CodecSetting, Error, PackOptions, Progress, default_threads};
 
-const SHARE_WITH_NO_ONE: u32 = 0;
 /// A position inside the first block: just past the archive header.
 const INSIDE_THE_FIRST_BLOCK: u64 = 20;
 const VERSION_POSITION: u64 = 4;
-
-/// Opens the file so that nobody else can.
-fn lock(fixture: &Fixture, relative: &str) -> File {
-	let mut options = OpenOptions::new();
-	options.read(true).share_mode(SHARE_WITH_NO_ONE);
-	options.open(fixture.path(relative)).unwrap()
-}
 
 fn overwrite_byte(fixture: &Fixture, position: u64) {
 	let archive = File::options()
@@ -37,7 +29,7 @@ fn a_file_that_cannot_be_read_is_left_out_and_reported() {
 	let fixture = Fixture::new();
 	fixture.write("source\\locked.txt", &data(KIBIBYTE, 1));
 	fixture.write("source\\readable.txt", &data(KIBIBYTE, 2));
-	let lock = lock(&fixture, "source\\locked.txt");
+	let lock = fixture.lock("source\\locked.txt");
 
 	let summary = fixture.pack();
 	drop(lock);
@@ -52,7 +44,7 @@ fn a_file_that_cannot_be_read_is_left_out_and_reported() {
 fn a_file_left_out_takes_nothing_and_is_counted_as_unstored() {
 	let fixture = Fixture::new();
 	fixture.write("source\\locked.txt", &data(KIBIBYTE, 1));
-	let lock = lock(&fixture, "source\\locked.txt");
+	let lock = fixture.lock("source\\locked.txt");
 	fixture.pack();
 	drop(lock);
 
@@ -68,7 +60,7 @@ fn extracting_reports_a_file_left_out_when_packing_and_writes_the_others() {
 	fixture.write("source\\locked.txt", &data(KIBIBYTE, 1));
 	let readable = data(KIBIBYTE, 2);
 	fixture.write("source\\readable.txt", &readable);
-	let lock = lock(&fixture, "source\\locked.txt");
+	let lock = fixture.lock("source\\locked.txt");
 	fixture.pack();
 	drop(lock);
 
@@ -86,7 +78,7 @@ fn extracting_reports_a_file_left_out_when_packing_and_writes_the_others() {
 fn a_large_file_that_cannot_be_read_is_left_out_and_reported() {
 	let fixture = Fixture::new();
 	fixture.write("source\\locked.bin", &data(5 * MEBIBYTE, 1));
-	let lock = lock(&fixture, "source\\locked.bin");
+	let lock = fixture.lock("source\\locked.bin");
 
 	let summary = fixture.pack();
 	drop(lock);

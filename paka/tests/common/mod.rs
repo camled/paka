@@ -5,7 +5,8 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -66,6 +67,14 @@ impl Fixture {
 		fs::create_dir_all(path.parent().expect("a file has a parent")).expect("directories");
 		fs::write(&path, contents).expect("a source file can be written");
 		path
+	}
+
+	/// Opens the file so that nobody else can.
+	pub fn lock(&self, relative: &str) -> File {
+		const SHARE_WITH_NO_ONE: u32 = 0;
+		let mut options = OpenOptions::new();
+		options.read(true).share_mode(SHARE_WITH_NO_ONE);
+		options.open(self.path(relative)).unwrap()
 	}
 
 	pub fn create_directory(&self, relative: &str) {

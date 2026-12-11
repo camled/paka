@@ -2,13 +2,10 @@
 
 mod common;
 
-use std::fs::{self, File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
+use std::fs::{self, File};
 use std::time::{Duration, SystemTime};
 
 use common::{Fixture, MEBIBYTE, data, failed_paths};
-
-const SHARE_WITH_NO_ONE: u32 = 0;
 
 #[test]
 fn a_small_file_takes_the_place_of_an_existing_one() {
@@ -98,12 +95,8 @@ fn a_file_in_use_is_kept_and_reported_with_no_file_left_behind() {
 	let fixture = Fixture::new();
 	fixture.write("source\\existing.txt", b"archived");
 	fixture.pack();
-	let existing = fixture.write("extracted\\source\\existing.txt", b"already here");
-	let _in_use = OpenOptions::new()
-		.read(true)
-		.share_mode(SHARE_WITH_NO_ONE)
-		.open(&existing)
-		.unwrap();
+	fixture.write("extracted\\source\\existing.txt", b"already here");
+	let _in_use = fixture.lock("extracted\\source\\existing.txt");
 
 	let failures = fixture.extract_all_replacing();
 
