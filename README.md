@@ -47,8 +47,8 @@ zstd level 3 to strong LZMA2:
   a fast disk, or on data the system has in its cache, it chooses faster settings.
 - **Data that does not compress**, such as photos, videos or archives, is packed with zstd level 5: as fast as
   the fastest setting, yet it finds the same files packed twice.
-- **Block size** follows the data and the threads: from 4 MB to 64 MB, so that every thread has a few blocks, and
-  larger for Strong, which compresses better in large blocks.
+- **Block size** follows the data and the threads: from 64 MB to 256 MB, so that every thread of a large
+  archive has a few blocks, and larger the stronger the preference, as larger blocks compress better.
 
 ## Download
 

@@ -26,7 +26,7 @@ fn pack_on_two_threads(fixture: &Fixture, options: PackOptions) -> Progress {
 /// A source large enough for a block of every one of two threads.
 fn large_source() -> Fixture {
 	let fixture = Fixture::new();
-	fixture.write("source\\large.bin", &data(10 * MEBIBYTE, 1));
+	fixture.write("source\\large.bin", &data(130 * MEBIBYTE, 1));
 	fixture
 }
 
