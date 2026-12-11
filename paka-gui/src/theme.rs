@@ -54,7 +54,7 @@ const LONGEST_CLASS_NAME: usize = 256;
 /// Identifies the subclass that colours the column titles of list views.
 const HEADER_TEXT_SUBCLASS: usize = 1;
 // Sizes at the design resolution.
-const CORNER_DIAMETER: i32 = 8;
+const CORNER_DIAMETER: i32 = 6;
 /// Between the mark of a value of a table and its text.
 const MARK_GAP: i32 = 4;
 /// Between the edges of a cell of a table and its value.
