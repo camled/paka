@@ -18,6 +18,7 @@ use zstd::bulk::Compressor;
 use zstd::zstd_safe::CParameter;
 
 use crate::archive::Archive;
+use crate::archive_path::ArchivePath;
 use crate::choice::{Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, packed_bound};
 use crate::disk_gauge::{DiskGauge, RoundRead};
@@ -427,9 +428,9 @@ impl Written {
 		if gone.is_empty() {
 			return Ok(Written { failures, ..self });
 		}
-		let gone: HashSet<&str> = gone.iter().map(|failure| failure.path.as_str()).collect();
+		let gone: HashSet<ArchivePath> = gone.iter().map(path_of).collect();
 		Ok(Written {
-			index: self.index.without_files(|path| gone.contains(path))?,
+			index: self.index.without_files(|path| gone.contains(&path))?,
 			failures,
 			..self
 		})
@@ -439,8 +440,8 @@ impl Written {
 	/// the ones with the same paths.
 	fn with_repacked(self, repacked: Written) -> Result<Written, Error> {
 		let index = self.index.with_added(&repacked.index)?;
-		let repacked_paths: HashSet<&str> = repacked.index.paths.iter().collect();
-		let is_repacked = |failure: &Failure| repacked_paths.contains(failure.path.as_str());
+		let repacked_paths: HashSet<ArchivePath> = repacked.index.paths().collect();
+		let is_repacked = |failure: &Failure| repacked_paths.contains(&path_of(failure));
 		let kept = self
 			.failures
 			.into_iter()
@@ -465,6 +466,11 @@ impl Written {
 	}
 }
 
+/// The path of the file that failed.
+fn path_of(failure: &Failure) -> ArchivePath<'_> {
+	failure.path.as_str().into()
+}
+
 /// The block sizes an archive was packed with.
 fn block_sizes_of(index: &Index) -> BlockSizes {
 	BlockSizes {
@@ -483,7 +489,7 @@ fn leave_out(index: &mut Index, skipped: impl Iterator<Item = u32>) {
 /// The skipped files, given by number with the reason, as failures.
 fn skipped_failures(index: &Index, skipped: BTreeMap<u32, SkipReason>) -> Vec<Failure> {
 	let failure = |(file, reason)| Failure {
-		path: index.paths.get(file as usize).to_owned(),
+		path: index.path(file).to_string(),
 		reason,
 	};
 	skipped.into_iter().map(failure).collect()

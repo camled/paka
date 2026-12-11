@@ -12,6 +12,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::archive::{Archive, Selection};
+use crate::archive_path::ArchivePath;
 use crate::block::BlockLoader;
 use crate::codec::decoding_memory;
 use crate::error::{Error, Failure, IoAction, SkipReason};
@@ -374,33 +375,28 @@ impl Extractor<'_> {
 		self.has_failed.load(Relaxed) || self.progress.is_cancelled()
 	}
 
-	fn fail(&self, path: &str, reason: SkipReason) {
+	fn fail(&self, path: impl ToString, reason: SkipReason) {
 		self.progress.file_skipped();
 		self.failures.lock().expect(POISONED).push(Failure {
-			path: path.to_owned(),
+			path: path.to_string(),
 			reason,
 		});
 	}
 
-	fn path(&self, file: u32) -> &str {
-		self.archive.index.paths.get(file as usize)
-	}
-
-	/// The directory of the file in the archive, empty for the top, and its name.
-	fn parent_and_name(&self, file: u32) -> (&str, &str) {
-		let path = self.path(file);
-		path.rsplit_once('\\').unwrap_or(("", path))
+	fn path(&self, file: u32) -> ArchivePath<'_> {
+		self.archive.index.path(file)
 	}
 
 	fn target_path(&self, file: u32) -> PathBuf {
-		self.destination.join(self.path(file))
+		let path = self.path(file);
+		self.destination.join(path.directory()).join(path.name())
 	}
 
 	fn write_file(&self, directory: &mut LastDirectory, file: u32, data: &[u8]) -> io::Result<()> {
-		let (parent, name) = self.parent_and_name(file);
-		let directory = directory.at(self.destination, parent)?;
+		let path = self.path(file);
+		let directory = directory.at(self.destination, path.directory())?;
 		let len = data.len() as u64;
-		let mut output = self.create(file, name, |name| {
+		let mut output = self.create(file, path.name(), |name| {
 			win32::create_pending_in(directory, name, len)
 		})?;
 		output.file.write_all(data)?;
@@ -471,7 +467,7 @@ impl Extractor<'_> {
 	fn create_chunked(&self, file: u32) -> io::Result<Output> {
 		let path = self.target_path(file);
 		let parent = path.parent().expect("a file path has a parent");
-		let name = self.parent_and_name(file).1;
+		let name = self.path(file).name();
 		let created = open_in(parent, || {
 			self.create(file, name, |name| win32::create_pending(&parent.join(name)))
 		})?;

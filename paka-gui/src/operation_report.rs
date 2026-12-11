@@ -297,7 +297,7 @@ pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Figu
 	figures.extend(tuning.map(Figure::from));
 	figures.push(Figure::from((
 		Text::CurrentLabel.load(),
-		job.current_path(snapshot).to_owned(),
+		job.current_path(snapshot),
 	)));
 	figures
 }

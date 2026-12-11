@@ -117,7 +117,7 @@ impl ArchiveChart {
 	pub fn of(archive: &Archive, statistics: &Statistics, figures: Vec<Row>) -> Self {
 		let files = (0..archive.file_count()).map(|file| {
 			let entry = archive.entry(file);
-			(entry.path, entry.size)
+			(entry.path.name(), entry.size)
 		});
 		let packed = statistics.codecs.iter().map(|used| PackedPart {
 			codec: used.codec,
@@ -235,7 +235,7 @@ impl ArchiveChart {
 	}
 }
 
-/// The `shown` types that take the most bytes of the files given by path and
+/// The `shown` types that take the most bytes of the files given by name and
 /// size, the largest first, then the other types together; types of no bytes are
 /// left out.
 pub fn largest_types<'a>(
@@ -243,8 +243,8 @@ pub fn largest_types<'a>(
 	shown: usize,
 ) -> Vec<TypeShare> {
 	let mut sizes: HashMap<&str, u64> = HashMap::new();
-	for (path, size) in files {
-		*sizes.entry(extension(path)).or_default() += size;
+	for (name, size) in files {
+		*sizes.entry(extension(name)).or_default() += size;
 	}
 	// Extensions that differ in case only are one type; folding them here, not for
 	// every file, allocates once for each spelling.
@@ -272,8 +272,7 @@ pub fn largest_types<'a>(
 
 /// The end of the name of the file from its last dot on; empty when the name has
 /// no dot, begins with its only one or ends with one.
-fn extension(path: &str) -> &str {
-	let name = path.rsplit('\\').next().unwrap_or(path);
+fn extension(name: &str) -> &str {
 	match name.rfind('.') {
 		Some(dot) if dot > 0 && dot + 1 < name.len() => &name[dot..],
 		_ => "",
@@ -294,7 +293,7 @@ mod tests {
 
 	#[test]
 	fn types_come_largest_first() {
-		let files = [("a.txt", 1), (r"folder\b.dll", 5), ("c.txt", 2)];
+		let files = [("a.txt", 1), ("b.dll", 5), ("c.txt", 2)];
 
 		let types = largest_types(files.into_iter(), SHOWN_TYPES);
 
@@ -314,8 +313,8 @@ mod tests {
 	}
 
 	#[test]
-	fn a_dot_in_a_folder_or_at_an_end_of_a_name_makes_no_extension() {
-		let files = [(r"folder.d\name", 1), (".hidden", 2), ("ends.", 4)];
+	fn a_dot_at_an_end_of_a_name_makes_no_extension() {
+		let files = [("name", 1), (".hidden", 2), ("ends.", 4)];
 
 		let types = largest_types(files.into_iter(), SHOWN_TYPES);
 

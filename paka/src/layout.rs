@@ -4,7 +4,7 @@ use crate::duplicates::Verdict;
 use crate::error::Error;
 use crate::format::{Index, NO_BLOCK};
 use crate::pack::BlockSizes;
-use crate::scan::Scan;
+use crate::scan::{Scan, SourceFile};
 
 /// A part of a planned block: the data of a file, or a part of it.
 pub(crate) struct Piece {
@@ -269,13 +269,13 @@ impl Plan {
 /// An index of the scanned files and directories in which no file has its data yet.
 fn describe(scan: &Scan, blocks: BlockSizes) -> Result<Index, Error> {
 	let mut index = Index::new(blocks.small, blocks.large);
-	for source in scan.files() {
-		index.paths.push(source.path())?;
-		index.lengths.push(source.size());
-		index.stamps.push(source.stamp);
-	}
 	for directory in scan.directories() {
 		index.directories.push(&directory.path, directory.stamp)?;
+	}
+	index.push_paths(scan.files().iter().map(SourceFile::path))?;
+	for source in scan.files() {
+		index.lengths.push(source.size());
+		index.stamps.push(source.stamp);
 	}
 	for link in scan.links() {
 		index
@@ -292,8 +292,7 @@ fn describe(scan: &Scan, blocks: BlockSizes) -> Result<Index, Error> {
 /// extension and the name. Files with the same key follow in the order of their
 /// numbers, which is the order of their paths and far cheaper to compare.
 fn storage_key(index: &Index, file: u32) -> (bool, &str, &str) {
-	let path = index.paths.get(file as usize);
-	let name = path.rsplit_once('\\').map_or(path, |(_, name)| name);
+	let name = index.path(file).name();
 	let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
 	(!index.is_chunked(file), extension, name)
 }

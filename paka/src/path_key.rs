@@ -1,6 +1,8 @@
 //! Archive paths as Windows compares them, and paths that would clash when they
 //! are extracted.
 
+use crate::archive_path::ArchivePath;
+
 /// Ends a component of a [`PathKey`]: it sorts before every character of a name,
 /// so a path sorts right before the paths below it.
 const COMPONENT_END: char = '\0';
@@ -11,12 +13,12 @@ const COMPONENT_END: char = '\0';
 pub(crate) struct PathKey(String);
 
 impl PathKey {
-	pub(crate) fn of(path: &str) -> Self {
-		PathKey(key_characters(path).collect())
+	pub(crate) fn of<'a>(path: impl Into<ArchivePath<'a>>) -> Self {
+		PathKey(key_characters(path.into()).collect())
 	}
 
 	/// Whether the path lies here or below.
-	fn holds(&self, path: &str) -> bool {
+	fn holds(&self, path: ArchivePath) -> bool {
 		let mut rest = key_characters(path);
 		let is_prefix = self
 			.0
@@ -35,7 +37,7 @@ impl PathKey {
 }
 
 /// The characters of the key of the path.
-fn key_characters(path: &str) -> impl Iterator<Item = char> + '_ {
+fn key_characters<'a>(path: ArchivePath<'a>) -> impl Iterator<Item = char> + 'a {
 	path.chars().map(|character| match character {
 		'\\' => COMPONENT_END,
 		character => upper_case(character),
@@ -55,12 +57,13 @@ fn upper_case(character: char) -> char {
 /// An entry to be extracted: its path, its key and whether it is a file.
 pub(crate) struct Entry<'a> {
 	pub key: PathKey,
-	pub path: &'a str,
+	pub path: ArchivePath<'a>,
 	pub is_file: bool,
 }
 
 impl<'a> Entry<'a> {
-	pub(crate) fn file(path: &'a str) -> Self {
+	pub(crate) fn file(path: impl Into<ArchivePath<'a>>) -> Self {
+		let path = path.into();
 		Entry {
 			key: PathKey::of(path),
 			path,
@@ -68,7 +71,8 @@ impl<'a> Entry<'a> {
 		}
 	}
 
-	pub(crate) fn directory(path: &'a str) -> Self {
+	pub(crate) fn directory(path: impl Into<ArchivePath<'a>>) -> Self {
+		let path = path.into();
 		Entry {
 			key: PathKey::of(path),
 			path,
@@ -80,7 +84,7 @@ impl<'a> Entry<'a> {
 /// A path that two of the entries would take on extraction: a file that is
 /// another file, a folder or the folder of another entry. Two folders that are
 /// the same are no clash.
-pub(crate) fn first_clash<'a>(entries: impl Iterator<Item = Entry<'a>>) -> Option<&'a str> {
+pub(crate) fn first_clash<'a>(entries: impl Iterator<Item = Entry<'a>>) -> Option<ArchivePath<'a>> {
 	let mut entries: Vec<Entry> = entries.collect();
 	entries.sort_unstable_by(|first, second| first.key.cmp(&second.key));
 	let clashes = |pair: &&[Entry]| {
@@ -114,7 +118,8 @@ impl TakenPaths {
 	/// key that sorts no later than the path can hold it, as none holds another;
 	/// the path is compared as it is read, since building its key would cost more
 	/// than the search.
-	pub(crate) fn holds(&self, path: &str) -> bool {
+	pub(crate) fn holds<'a>(&self, path: impl Into<ArchivePath<'a>>) -> bool {
+		let path = path.into();
 		let later = self
 			.0
 			.partition_point(|key| key.0.chars().cmp(key_characters(path)).is_le());
@@ -128,9 +133,10 @@ impl TakenPaths {
 mod tests {
 	use super::*;
 
-	fn clash(files: &[&'static str], directories: &[&'static str]) -> Option<&'static str> {
-		let files = files.iter().map(|path| Entry::file(path));
-		first_clash(files.chain(directories.iter().map(|path| Entry::directory(path))))
+	fn clash(files: &[&'static str], directories: &[&'static str]) -> Option<String> {
+		let files = files.iter().map(|&path| Entry::file(path));
+		let directories = directories.iter().map(|&path| Entry::directory(path));
+		first_clash(files.chain(directories)).map(|path| path.to_string())
 	}
 
 	#[test]

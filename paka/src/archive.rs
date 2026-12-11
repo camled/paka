@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use zstd::bulk::Decompressor;
 
+use crate::archive_path::ArchivePath;
 use crate::error::{Error, Failure, InvalidInput, IoAction};
 use crate::extract::{self, ExtractMemory, ExtractOptions};
 use crate::format::{
@@ -34,8 +35,8 @@ pub struct Archive {
 /// One file of an archive.
 #[derive(Clone, Copy, Debug)]
 pub struct Entry<'a> {
-	/// Path inside the archive, with `\` separators.
-	pub path: &'a str,
+	/// Path inside the archive.
+	pub path: ArchivePath<'a>,
 	/// Size in bytes.
 	pub size: u64,
 	/// Creation time in FILETIME units.
@@ -108,7 +109,7 @@ impl Archive {
 	pub fn entry(&self, file: u32) -> Entry<'_> {
 		let position = file as usize;
 		Entry {
-			path: self.index.paths.get(position),
+			path: self.index.path(file),
 			size: self.index.lengths[position],
 			created: self.index.stamps.created[position],
 			modified: self.index.stamps.modified[position],
@@ -176,28 +177,28 @@ impl Archive {
 
 	/// Numbers of the files whose path contains the fragment, ignoring case, ascending.
 	pub fn find(&self, fragment: &str) -> impl Iterator<Item = u32> {
-		self.folded_paths().find(fragment)
+		let parents = self.index.files.parents();
+		self.folded_paths().find(parents, fragment)
 	}
 
 	/// Numbers of the files whose path ends with `ending`, ignoring case, ascending.
 	pub fn find_ending(&self, ending: &str) -> impl Iterator<Item = u32> {
-		self.folded_paths().find_ending(ending)
+		let parents = self.index.files.parents();
+		self.folded_paths().find_ending(parents, ending)
 	}
 
 	fn folded_paths(&self) -> &FoldedPaths {
 		self.folded_paths
-			.get_or_init(|| FoldedPaths::new(&self.index.paths))
+			.get_or_init(|| FoldedPaths::new(&self.index))
 	}
 
 	/// The files below a directory, at any depth.
 	pub fn directory(&self, directory: &str) -> Range<u32> {
 		let prefix = format!("{}\\", normalized(directory));
-		let paths = &self.index.paths;
-		let start = first_not(paths, |path| path < prefix.as_str());
-		let end = first_not(paths, |path| {
-			path < prefix.as_str() || path.starts_with(&prefix)
-		});
-		start as u32..end as u32
+		let is_before = |path: ArchivePath| path.compared_to(&prefix).is_lt();
+		let start = self.first_file_not(is_before);
+		let end = self.first_file_not(|path| is_before(path) || path.starts_with(&prefix));
+		start..end
 	}
 
 	/// When the directory at a path was modified, and its attributes;
@@ -268,10 +269,8 @@ impl Archive {
 	/// extracted with a file, they get their times and attributes too.
 	fn directories_holding(&self, files: &[u32]) -> impl Iterator<Item = u32> {
 		let mut holding = HashSet::new();
-		let paths = files
-			.iter()
-			.map(|&file| self.index.paths.get(file as usize));
-		for (parent, _) in paths.filter_map(|path| path.rsplit_once('\\')) {
+		let parents = files.iter().map(|&file| self.index.path(file).directory());
+		for parent in parents.filter(|parent| !parent.is_empty()) {
 			statistics::insert_with_ancestors(&mut holding, parent);
 		}
 		let directories = self.index.directories.paths.iter().zip(0..);
@@ -299,7 +298,23 @@ impl Archive {
 	}
 
 	fn file(&self, path: &str) -> Option<u32> {
-		number_of(&self.index.paths, path).map(|file| file as u32)
+		let file = self.first_file_not(|candidate| candidate.compared_to(path).is_lt());
+		(file < self.file_count() && self.index.path(file) == path).then_some(file)
+	}
+
+	/// The number of the first file whose path does not satisfy a predicate that
+	/// holds for a leading part of the files.
+	fn first_file_not(&self, is_before: impl Fn(ArchivePath) -> bool) -> u32 {
+		let (mut low, mut high) = (0, self.file_count());
+		while low < high {
+			let middle = low + (high - low) / 2;
+			if is_before(self.index.path(middle)) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		low
 	}
 }
 

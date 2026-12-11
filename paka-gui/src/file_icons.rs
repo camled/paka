@@ -39,10 +39,10 @@ impl FileIcons {
 		self.folder
 	}
 
-	/// The icon of files named like `path`, by its extension alone: the file is
-	/// in the archive, not on the disk.
-	pub fn of_file(&self, path: &str) -> i32 {
-		let extension = Path::new(path).extension().unwrap_or_default();
+	/// The icon of files with the name, by its extension alone: the file is in
+	/// the archive, not on the disk.
+	pub fn of_file(&self, name: &str) -> i32 {
+		let extension = Path::new(name).extension().unwrap_or_default();
 		let extension = extension.to_string_lossy().to_lowercase();
 		let mut by_extension = self.by_extension.borrow_mut();
 		let icon = by_extension

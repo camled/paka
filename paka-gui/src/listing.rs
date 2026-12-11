@@ -240,8 +240,7 @@ impl Listing {
 			true => (0..self.archive.file_count(), None),
 			false => (self.archive.directory(&self.folder), Some(Row::Parent)),
 		};
-		let name_start = self.name_start();
-		let children = rows::children(files, |file| &self.archive.entry(file).path[name_start..]);
+		let children = rows::children(files, |file| self.child_folder(file));
 		parent.into_iter().chain(children).collect()
 	}
 
@@ -254,15 +253,18 @@ impl Listing {
 		}
 	}
 
+	/// The path of the folder directly in the folder shown that a file below the
+	/// folder shown lies in or below; nothing for a file directly in it.
+	fn child_folder(&self, file: u32) -> Option<&str> {
+		let directory = self.archive.entry(file).path.directory();
+		let name_start = self.name_start();
+		let name = directory.get(name_start..)?.split(SEPARATOR).next()?;
+		(!name.is_empty()).then(|| &directory[..name_start + name.len()])
+	}
+
 	/// The path of the folder a row shows, whose first file is `first`.
 	fn folder_path(&self, first: u32) -> &str {
-		let path = self.archive.entry(first).path;
-		let name_start = self.name_start();
-		let name = path[name_start..]
-			.split(SEPARATOR)
-			.next()
-			.unwrap_or_default();
-		&path[..name_start + name.len()]
+		self.child_folder(first).unwrap_or_default()
 	}
 
 	/// The folder a row leads to: the one it shows, or for the way out the one
@@ -392,11 +394,11 @@ impl Listing {
 
 	/// The path of a file as its row shows it: all of it among what a search
 	/// found, the part below the folder shown in that folder.
-	pub fn shown_path(&self, file: u32) -> &str {
+	fn shown_path(&self, file: u32) -> String {
 		let path = self.archive.entry(file).path;
 		match self.is_searched() {
-			true => path,
-			false => &path[self.name_start()..],
+			true => path.to_string(),
+			false => path.name().to_owned(),
 		}
 	}
 
@@ -418,7 +420,7 @@ impl Listing {
 		let format = user_format();
 		let entry = self.archive.entry(file);
 		match column {
-			NAME_COLUMN => self.shown_path(file).to_owned(),
+			NAME_COLUMN => self.shown_path(file),
 			SIZE_COLUMN => format.bytes(entry.size),
 			PACKED_COLUMN if !entry.is_stored => report::UNKNOWN.to_owned(),
 			PACKED_COLUMN if self.archive.original(file).is_some() => Text::DuplicateMark.load(),

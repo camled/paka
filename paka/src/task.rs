@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crate::archive::{Archive, Selection};
+use crate::archive_path::ArchivePath;
 use crate::error::{Error, Failure};
 use crate::extract::ExtractOptions;
 use crate::pack::{PackOptions, PackSummary};
@@ -28,7 +29,7 @@ pub trait Task: Send + Sync {
 	fn progress(&self) -> &Progress;
 
 	/// Path of the file the counters refer to by this number; empty while unknown.
-	fn path(&self, file: u32) -> &str;
+	fn path(&self, file: u32) -> ArchivePath<'_>;
 
 	/// Runs the operation. A task runs once.
 	fn run(&self) -> Result<Outcome, Error>;
@@ -81,9 +82,9 @@ impl Task for PackTask {
 		&self.progress
 	}
 
-	fn path(&self, file: u32) -> &str {
+	fn path(&self, file: u32) -> ArchivePath<'_> {
 		let files = self.scan.get().map_or(&[][..], Scan::files);
-		files.get(file as usize).map_or("", SourceFile::path)
+		files.get(file as usize).map_or("", SourceFile::path).into()
 	}
 
 	fn run(&self) -> Result<Outcome, Error> {
@@ -135,10 +136,10 @@ impl Task for ExtractTask {
 		&self.progress
 	}
 
-	fn path(&self, file: u32) -> &str {
+	fn path(&self, file: u32) -> ArchivePath<'_> {
 		match file < self.archive.file_count() {
 			true => self.archive.entry(file).path,
-			false => "",
+			false => "".into(),
 		}
 	}
 

@@ -66,7 +66,7 @@ impl ContentReader {
 		}
 		let first_block = index.file_block[file as usize];
 		if first_block == NO_BLOCK {
-			let path = index.paths.get(file as usize).to_owned();
+			let path = index.path(file).to_string();
 			return Err(Error::Invalid(InvalidInput::NoData(path)));
 		}
 		let piece = if index.is_chunked(file) {

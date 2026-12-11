@@ -5,6 +5,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 
+use crate::archive_path::ArchivePath;
 use crate::error::{Error, Failure, FileChanged, InvalidInput, IoAction, SkipReason};
 use crate::format::{Index, LinkKind, NO_BLOCK, is_safe_component, is_safe_path};
 use crate::path_key::{Entry, PathKey, first_clash};
@@ -159,18 +160,21 @@ impl Scan {
 	pub(crate) fn validate_addition(&self, archive: &Index) -> Result<(), Error> {
 		let files = self.files().iter().map(|file| &file.path);
 		let links = self.links().iter().map(|link| &link.path);
-		let added: HashSet<PathKey> = files.chain(links).map(|path| PathKey::of(path)).collect();
+		let added: HashSet<PathKey> = files
+			.chain(links)
+			.map(|path| PathKey::of(path.as_str()))
+			.collect();
 		// A link takes a path as a file does: nothing can lie below it.
+		let links = archive.links.paths.iter().map(ArchivePath::from);
 		let kept = archive
-			.paths
-			.iter()
-			.chain(archive.links.paths.iter())
+			.paths()
+			.chain(links)
 			.map(Entry::file)
 			.filter(|entry| !added.contains(&entry.key));
 		let directories = archive.directories.paths.iter().map(Entry::directory);
 		match first_clash(self.entries().chain(kept).chain(directories)) {
 			Some(path) => Err(Error::Invalid(InvalidInput::TakesPlaceInArchive(
-				path.to_owned(),
+				path.to_string(),
 			))),
 			None => Ok(()),
 		}
@@ -179,7 +183,7 @@ impl Scan {
 	fn validate(&self) -> Result<(), Error> {
 		// Even one source can clash: a folder may tell names apart by case.
 		if let Some(path) = first_clash(self.entries()) {
-			return Err(Error::Invalid(InvalidInput::SamePath(path.to_owned())));
+			return Err(Error::Invalid(InvalidInput::SamePath(path.to_string())));
 		}
 		if self.files().len() >= NO_BLOCK as usize {
 			return Err(Error::Invalid(InvalidInput::TooManyFiles));
@@ -194,8 +198,8 @@ impl Scan {
 		let directories = self.directories().iter();
 		files
 			.chain(links)
-			.map(|path| Entry::file(path))
-			.chain(directories.map(|directory| Entry::directory(&directory.path)))
+			.map(|path| Entry::file(path.as_str()))
+			.chain(directories.map(|directory| Entry::directory(directory.path.as_str())))
 	}
 
 	/// Turns the target of every link that leads into a source into its path in

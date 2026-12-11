@@ -14,11 +14,12 @@ use paka::{Archive, ContentReader, Progress, Statistics};
 const FILETIME_EPOCH_OFFSET: u64 = 11_644_473_600;
 const FILETIME_UNITS_PER_SECOND: u64 = 10_000_000;
 
-fn paths(archive: &Archive, files: impl Iterator<Item = u32>) -> Vec<&str> {
-	files.map(|file| archive.entry(file).path).collect()
+fn paths(archive: &Archive, files: impl Iterator<Item = u32>) -> Vec<String> {
+	let paths = files.map(|file| archive.entry(file).path);
+	paths.map(|path| path.to_string()).collect()
 }
 
-fn all_paths(archive: &Archive) -> Vec<&str> {
+fn all_paths(archive: &Archive) -> Vec<String> {
 	paths(archive, 0..archive.file_count())
 }
 
@@ -111,6 +112,56 @@ fn find_ending_matches_only_the_end_of_the_path() {
 	assert_eq!(
 		paths(&archive, archive.find_ending(".so")),
 		["source\\lib.SO"]
+	);
+}
+
+#[test]
+fn find_matches_a_fragment_that_runs_from_a_folder_into_a_name() {
+	let fixture = Fixture::new();
+	for name in [
+		"app\\main.rs",
+		"app\\other.rs",
+		"apple\\main.rs",
+		"happ\\main.txt",
+	] {
+		fixture.write(&format!("source\\{name}"), b"x");
+	}
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(
+		paths(&archive, archive.find("APP\\ma")),
+		["source\\app\\main.rs", "source\\happ\\main.txt"]
+	);
+	assert_eq!(
+		paths(&archive, archive.find("source\\app\\")),
+		["source\\app\\main.rs", "source\\app\\other.rs"]
+	);
+	assert_eq!(
+		paths(&archive, archive.find("\\other")),
+		["source\\app\\other.rs"]
+	);
+}
+
+#[test]
+fn find_ending_matches_an_ending_that_names_a_folder_too() {
+	let fixture = Fixture::new();
+	for name in [
+		"app\\main.rs",
+		"app\\xmain.rs",
+		"apps\\main.rs",
+		"zapp\\main.rs",
+	] {
+		fixture.write(&format!("source\\{name}"), b"x");
+	}
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(
+		paths(&archive, archive.find_ending("APP\\main.rs")),
+		["source\\app\\main.rs", "source\\zapp\\main.rs"]
 	);
 }
 

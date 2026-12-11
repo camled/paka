@@ -733,7 +733,9 @@ impl MainWindow {
 		let row = item.iItem as usize;
 		if item.mask & LVIF_IMAGE == LVIF_IMAGE {
 			item.iImage = match listing.row(row) {
-				Some(Row::File(file)) => self.icons.of_file(listing.archive().entry(file).path),
+				Some(Row::File(file)) => self
+					.icons
+					.of_file(listing.archive().entry(file).path.name()),
 				_ => self.icons.folder(),
 			};
 		}

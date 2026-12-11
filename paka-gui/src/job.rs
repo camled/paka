@@ -64,8 +64,9 @@ impl Job {
 	}
 
 	/// Path of the file the task is working on.
-	pub fn current_path(&self, snapshot: &Snapshot) -> &str {
-		self.task.path(snapshot.counters.current_file)
+	pub fn current_path(&self, snapshot: &Snapshot) -> String {
+		let path = self.task.path(snapshot.counters.current_file);
+		path.to_string()
 	}
 
 	/// Asks the task to stop; it still ends with [`WM_JOB_DONE`].

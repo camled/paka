@@ -49,7 +49,7 @@ impl SelectedPart {
 		let tally = chosen.fold(Tally::default(), Tally::with);
 		let sizes = files.iter().map(|&file| {
 			let entry = archive.entry(file);
-			(entry.path, entry.size)
+			(entry.path.name(), entry.size)
 		});
 		Some(SelectedPart {
 			count: user_format().count(tally.files),

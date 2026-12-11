@@ -42,10 +42,9 @@ impl Row {
 }
 
 /// The folders and files directly in a folder, in path order. `files` are all
-/// the files below the folder, and `path_below` gives the path of one from the
-/// folder down.
-pub fn children<'a>(files: Range<u32>, path_below: impl Fn(u32) -> &'a str) -> Vec<Row> {
-	let folder_of = |file| first_folder(path_below(file));
+/// the files below the folder, and `folder_of` gives the folder directly in it
+/// that one of them lies in or below, or nothing for a file directly in it.
+pub fn children<'a>(files: Range<u32>, folder_of: impl Fn(u32) -> Option<&'a str>) -> Vec<Row> {
 	let mut rows = Vec::new();
 	let mut file = files.start;
 	while file < files.end {
@@ -60,11 +59,6 @@ pub fn children<'a>(files: Range<u32>, path_below: impl Fn(u32) -> &'a str) -> V
 		rows.push(row);
 	}
 	rows
-}
-
-/// The folder a path begins with, if it names one.
-fn first_folder(path: &str) -> Option<&str> {
-	path.split_once(SEPARATOR).map(|(folder, _)| folder)
 }
 
 /// The end of the run of files that `is_in_run` holds for, which starts with the
@@ -102,10 +96,14 @@ impl RunningSums {
 
 #[cfg(test)]
 mod tests {
-	use super::{Row, RunningSums, children};
+	use super::{Row, RunningSums, SEPARATOR, children};
 
 	fn children_of(paths: &[&'static str]) -> Vec<Row> {
-		children(0..paths.len() as u32, |file| paths[file as usize])
+		let first_folder =
+			|path: &'static str| path.split_once(SEPARATOR).map(|(folder, _)| folder);
+		children(0..paths.len() as u32, |file| {
+			first_folder(paths[file as usize])
+		})
 	}
 
 	#[test]

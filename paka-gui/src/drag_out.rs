@@ -88,17 +88,21 @@ fn items(
 		.map(|&file| (file, archive.entry(file)))
 		.filter(|(_, entry)| entry.is_stored)
 		.collect();
-	let path_start = path_start
-		.unwrap_or_else(|| common_directory(entries.iter().map(|(_, entry)| entry.path)).len());
+	let path_start = path_start.unwrap_or_else(|| {
+		let directories = entries.iter().map(|(_, entry)| entry.path.directory());
+		match common_directory(directories).len() {
+			0 => 0,
+			len => len + SEPARATOR.len_utf8(),
+		}
+	});
 	let mut items = Vec::new();
 	let mut directories_listed = HashSet::new();
 	for (file, entry) in &entries {
-		let relative = &entry.path[path_start..];
-		let mut directory_end = 0;
-		while let Some(found) = relative[directory_end..].find(SEPARATOR) {
-			directory_end += found;
-			let directory = &relative[..directory_end];
-			if directories_listed.insert(directory) {
+		let relative = entry.path.part_from(path_start);
+		let ends = relative.directory().match_indices(SEPARATOR);
+		let ends = ends.map(|(end, _)| end).chain([relative.directory().len()]);
+		for directory in ends.map(|end| &relative.directory()[..end]) {
+			if !directory.is_empty() && directories_listed.insert(directory) {
 				items.push(Item {
 					name: utf16_name(directory)?,
 					file: None,
@@ -108,10 +112,9 @@ fn items(
 					attributes: FILE_ATTRIBUTE_DIRECTORY.0,
 				});
 			}
-			directory_end += 1;
 		}
 		items.push(Item {
-			name: utf16_name(relative)?,
+			name: utf16_name(&relative.to_string())?,
 			file: Some(*file),
 			size: entry.size,
 			created: entry.created,
@@ -122,20 +125,25 @@ fn items(
 	Ok(items)
 }
 
-/// The deepest directory, with its trailing separator, that holds all the paths;
-/// empty when they have none in common.
-fn common_directory<'a>(mut paths: impl Iterator<Item = &'a str>) -> &'a str {
-	let Some(first) = paths.next() else {
-		return "";
-	};
-	let mut common = first.rfind(SEPARATOR).map_or("", |end| &first[..=end]);
-	for path in paths {
-		while !path.starts_with(common) {
-			let shorter = common[..common.len() - 1].rfind(SEPARATOR);
-			common = shorter.map_or("", |end| &common[..=end]);
+/// The deepest directory that all the directories are or lie below; empty when
+/// there is none.
+fn common_directory<'a>(mut directories: impl Iterator<Item = &'a str>) -> &'a str {
+	let mut common = directories.next().unwrap_or_default();
+	for directory in directories {
+		while !is_at_or_below(directory, common) {
+			common = common
+				.rsplit_once(SEPARATOR)
+				.map_or("", |(parent, _)| parent);
 		}
 	}
 	common
+}
+
+/// Whether the directory is the other one or lies below it; the empty one is
+/// the top, which holds them all.
+fn is_at_or_below(directory: &str, other: &str) -> bool {
+	let below = directory.strip_prefix(other);
+	other.is_empty() || below.is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
 }
 
 fn utf16_name(name: &str) -> std::result::Result<Vec<u16>, String> {
@@ -552,19 +560,19 @@ mod tests {
 
 	#[test]
 	fn common_directory_is_the_deepest_one_holding_all_paths() {
-		let paths = [r"a\b\c\one.txt", r"a\b\two.txt", r"a\b\d\three.txt"];
-		assert_eq!(common_directory(paths.into_iter()), r"a\b\");
+		let directories = [r"a\b\c", r"a\b", r"a\b\d"];
+		assert_eq!(common_directory(directories.into_iter()), r"a\b");
 	}
 
 	#[test]
 	fn common_directory_is_empty_for_paths_in_different_top_directories() {
-		let paths = [r"first\a.txt", r"second\b.txt"];
-		assert_eq!(common_directory(paths.into_iter()), "");
+		let directories = ["first", "second"];
+		assert_eq!(common_directory(directories.into_iter()), "");
 	}
 
 	#[test]
 	fn common_directory_does_not_end_inside_a_name() {
-		let paths = [r"data\a.txt", r"database\b.txt"];
-		assert_eq!(common_directory(paths.into_iter()), "");
+		let directories = ["data", "database"];
+		assert_eq!(common_directory(directories.into_iter()), "");
 	}
 }

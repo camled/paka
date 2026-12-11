@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
+use crate::archive_path::ArchivePath;
 use crate::codec::CodecSetting;
 use crate::pack::{PackOptions, PackSummary};
 use crate::progress::{Counters, SettingUse, Stage};
@@ -45,7 +46,7 @@ impl Row {
 /// What the live statistics show besides the counters.
 pub struct LiveFacts<'a> {
 	/// The file being processed.
-	pub current_path: &'a str,
+	pub current_path: ArchivePath<'a>,
 	/// The settings the blocks were compressed with so far.
 	pub settings: &'a [SettingUse],
 	/// What the automatic choice prices the codec's time by, once packing measured
@@ -217,7 +218,7 @@ impl Snapshot {
 		rows.extend(choices(counters));
 		rows.push(processors(facts.busy_processors));
 		rows.extend(facts.tuning.map(tuning_lines).into_iter().flatten());
-		rows.push(Row::new("Current file", facts.current_path.to_owned()));
+		rows.push(Row::new("Current file", facts.current_path.to_string()));
 		rows
 	}
 

@@ -9,6 +9,7 @@
 //! A front end runs whole operations as a [`Task`] and shows them with [`report`].
 
 mod archive;
+mod archive_path;
 mod block;
 mod choice;
 mod codec;
@@ -45,6 +46,7 @@ mod workers;
 use std::thread;
 
 pub use archive::{Archive, DirectoryStamp, Entry, Link, Selection};
+pub use archive_path::ArchivePath;
 pub use choice::Preference;
 pub use codec::{CodecSetting, Lzma2Level, ZSTD_LEVELS};
 pub use contents::ContentReader;

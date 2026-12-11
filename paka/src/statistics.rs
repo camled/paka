@@ -3,9 +3,8 @@
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
-use crate::format::{Codec, Index, NO_BLOCK, PathPool};
-
-const SEPARATOR: char = '\\';
+use crate::archive_path::SEPARATOR;
+use crate::format::{Codec, Index, NO_BLOCK};
 
 /// Figures about a whole archive, as [`crate::Archive::statistics`] gives them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +62,7 @@ pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statist
 		});
 	Statistics {
 		files: u64::from(index.file_count()),
-		directories: directory_count(&index.paths, &index.directories.paths),
+		directories: directory_count(index),
 		links: index.links.len() as u64,
 		size: index.stored_bytes(),
 		packed: index.block_packed.iter().copied().map(u64::from).sum(),
@@ -109,11 +108,11 @@ fn codec_uses(index: &Index) -> Vec<CodecUse> {
 }
 
 /// The directories that hold the files and the directories stored, at any depth.
-fn directory_count(files: &PathPool, stored: &PathPool) -> u64 {
+fn directory_count(index: &Index) -> u64 {
 	let mut directories = HashSet::new();
-	let parents = files.iter().filter_map(|path| path.rsplit_once(SEPARATOR));
-	for parent in parents.map(|(parent, _)| parent).chain(stored.iter()) {
-		insert_with_ancestors(&mut directories, parent);
+	let stored = index.directories.paths.iter();
+	for directory in index.unlisted_directories().chain(stored) {
+		insert_with_ancestors(&mut directories, directory);
 	}
 	directories.len() as u64
 }
