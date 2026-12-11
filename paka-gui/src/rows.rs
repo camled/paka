@@ -18,13 +18,18 @@ pub enum Row {
 		end: u32,
 	},
 	File(u32),
+	/// A folder of the one shown that no file lies below, by its number among
+	/// such folders.
+	EmptyFolder(u32),
+	/// A link in the folder shown, by its number among the links there.
+	Link(u32),
 }
 
 impl Row {
 	/// The archive's numbers of the files the row stands for.
 	pub fn files(self) -> Range<u32> {
 		match self {
-			Row::Parent => 0..0,
+			Row::Parent | Row::EmptyFolder(_) | Row::Link(_) => 0..0,
 			Row::Folder { first, end } => first..end,
 			Row::File(file) => file..file + 1,
 		}
@@ -35,8 +40,8 @@ impl Row {
 	pub fn rank(self) -> u8 {
 		match self {
 			Row::Parent => 0,
-			Row::Folder { .. } => 1,
-			Row::File(_) => 2,
+			Row::Folder { .. } | Row::EmptyFolder(_) => 1,
+			Row::File(_) | Row::Link(_) => 2,
 		}
 	}
 }

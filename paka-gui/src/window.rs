@@ -482,18 +482,21 @@ impl MainWindow {
 		{
 			self.show_archive(archive)?;
 		}
-		let has_folder = self
+		// A whole path of the file system that leads through no file names
+		// nothing in the open archive.
+		if place.archive.is_none() && Path::new(&place.folder).is_absolute() {
+			return Err(Text::NoArchiveAtPath.format(&[&typed]).into());
+		}
+		let folder = self
 			.listing
 			.borrow()
 			.as_ref()
-			.map(|listing| listing.has_folder(&place.folder))
+			.map(|listing| listing.folder_named(&place.folder))
 			.ok_or_else(|| Text::OpenArchiveFirst.load())?;
-		if !has_folder {
-			return Err(Text::NoSuchFolder.format(&[&typed]).into());
-		}
+		let folder = folder.ok_or_else(|| Text::NoSuchFolder.format(&[&typed]))?;
 		// The search box tells of its new text as if the user typed it.
 		self.search.set_text("");
-		self.show_folder(Some(place.folder));
+		self.show_folder(Some(folder));
 		self.files.focus();
 		Ok(())
 	}
@@ -759,6 +762,7 @@ impl MainWindow {
 				Some(Row::File(file)) => self
 					.icons
 					.of_file(listing.archive().entry(file).path.name()),
+				Some(Row::Link(_)) => self.icons.link(),
 				_ => self.icons.folder(),
 			};
 		}

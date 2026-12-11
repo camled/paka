@@ -167,6 +167,8 @@ BEGIN
 	168, "system"
 	169, "Name"
 	170, "The archive has no folder %1."
+	171, "No archive is at %1."
+	172, "%1 → %2"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -318,4 +320,6 @@ BEGIN
 	168, "systemowy"
 	169, "Nazwa"
 	170, "W archiwum nie ma folderu %1."
+	171, "W %1 nie ma archiwum."
+	172, "%1 → %2"
 END

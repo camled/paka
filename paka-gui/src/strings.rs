@@ -215,6 +215,10 @@ pub enum Text {
 	NameColumn = 169,
 	/// %1 is what the user typed where the window tells the folder it shows.
 	NoSuchFolder = 170,
+	/// %1 is the path the user typed where the window tells the folder it shows.
+	NoArchiveAtPath = 171,
+	/// The name of a link in the list: %1 is its name, %2 where it leads.
+	LinkName = 172,
 }
 
 impl Text {

@@ -39,6 +39,11 @@ impl FileIcons {
 		self.folder
 	}
 
+	/// The icon of a link: that of the shortcuts of the Explorer.
+	pub fn link(&self) -> i32 {
+		self.of_file("link.lnk")
+	}
+
 	/// The icon of files with the name, by its extension alone: the file is in
 	/// the archive, not on the disk.
 	pub fn of_file(&self, name: &str) -> i32 {

@@ -1,14 +1,14 @@
 //! The files of the open archive, as the main window shows them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::mem;
-use std::ops::{Range, RangeInclusive};
+use std::ops::RangeInclusive;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{Archive, Error, Statistics, default_threads, report};
+use paka::{Archive, ArchivePath, Error, Statistics, default_threads, report};
 use windows::Win32::Storage::FileSystem::{
 	FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
 	FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES,
@@ -115,6 +115,13 @@ pub fn stretch_name_column(list: Control, scale: Scale) {
 /// Starts a searched text that is the end of the paths to list, as in `*.txt`.
 pub const ENDING_MARK: char = '*';
 
+/// A link of the archive that the list shows.
+struct ShownLink {
+	path: String,
+	/// Where it leads.
+	target: String,
+}
+
 /// An open archive and the rows of its list: the folders and files of one of its
 /// folders, or the files of the whole of it that a search found.
 pub struct Listing {
@@ -133,6 +140,10 @@ pub struct Listing {
 	/// The folder shown while nothing is searched for; empty for the top one.
 	folder: String,
 	searched: String,
+	/// The paths of the folders directly in the folder shown that no file lies
+	/// below.
+	empty_folders: Vec<String>,
+	links: Vec<ShownLink>,
 	rows: Vec<Row>,
 }
 
@@ -155,6 +166,8 @@ impl Listing {
 			sorting,
 			folder: String::new(),
 			searched: String::new(),
+			empty_folders: Vec::new(),
+			links: Vec::new(),
 			rows: Vec::new(),
 		})
 	}
@@ -225,8 +238,13 @@ impl Listing {
 	}
 
 	fn list(&mut self) {
+		// A search finds files only.
+		(self.empty_folders, self.links) = match self.is_searched() {
+			true => Default::default(),
+			false => (self.empty_folders_shown(), self.links_shown()),
+		};
 		self.rows = match self.searched.strip_prefix(ENDING_MARK) {
-			_ if self.searched.is_empty() => self.folder_rows(),
+			_ if !self.is_searched() => self.folder_rows(),
 			Some(ending) => self.archive.find_ending(ending).map(Row::File).collect(),
 			None => self.archive.find(&self.searched).map(Row::File).collect(),
 		};
@@ -241,7 +259,41 @@ impl Listing {
 			false => (self.archive.directory(&self.folder), Some(Row::Parent)),
 		};
 		let children = rows::children(files, |file| self.child_folder(file));
-		parent.into_iter().chain(children).collect()
+		let empty_folders = (0..self.empty_folders.len() as u32).map(Row::EmptyFolder);
+		let links = (0..self.links.len() as u32).map(Row::Link);
+		let rows = parent.into_iter().chain(children);
+		rows.chain(empty_folders).chain(links).collect()
+	}
+
+	/// The folders directly in the folder shown that no file lies below: the
+	/// archive lists them or folders below them, or links lie below them.
+	fn empty_folders_shown(&self) -> Vec<String> {
+		let archive = &self.archive;
+		let of_links = archive
+			.links(&self.folder)
+			.map(|link| ArchivePath::from(link.path).directory());
+		let listed = archive.listed_directories(&self.folder);
+		// Folders of one folder do not follow one another among those below it.
+		let children: BTreeSet<&str> = listed
+			.chain(of_links)
+			.filter_map(|directory| self.child_at(directory))
+			.collect();
+		let empty = children
+			.into_iter()
+			.filter(|child| archive.directory(child).is_empty());
+		empty.map(str::to_owned).collect()
+	}
+
+	/// The links directly in the folder shown.
+	fn links_shown(&self) -> Vec<ShownLink> {
+		let links = self.archive.links(&self.folder);
+		links
+			.filter(|link| ArchivePath::from(link.path).directory() == self.folder)
+			.map(|link| ShownLink {
+				path: link.path.to_owned(),
+				target: link.target.to_owned(),
+			})
+			.collect()
 	}
 
 	/// Where in the path of a file below the folder shown the part below that
@@ -256,24 +308,32 @@ impl Listing {
 	/// The path of the folder directly in the folder shown that a file below the
 	/// folder shown lies in or below; nothing for a file directly in it.
 	fn child_folder(&self, file: u32) -> Option<&str> {
-		let directory = self.archive.entry(file).path.directory();
+		self.child_at(self.archive.entry(file).path.directory())
+	}
+
+	/// The path of the folder directly in the folder shown that is a directory
+	/// below the folder shown or holds it; nothing for the folder shown itself.
+	fn child_at<'a>(&self, directory: &'a str) -> Option<&'a str> {
 		let name_start = self.name_start();
 		let name = directory.get(name_start..)?.split(SEPARATOR).next()?;
 		(!name.is_empty()).then(|| &directory[..name_start + name.len()])
 	}
 
-	/// The path of the folder a row shows, whose first file is `first`.
-	fn folder_path(&self, first: u32) -> &str {
-		self.child_folder(first).unwrap_or_default()
+	/// The path of the folder a row shows; nothing for a row that shows none.
+	fn folder_of(&self, row: Row) -> Option<&str> {
+		match row {
+			Row::Folder { first, .. } => self.child_folder(first),
+			Row::EmptyFolder(folder) => Some(&self.empty_folders[folder as usize]),
+			Row::Parent | Row::File(_) | Row::Link(_) => None,
+		}
 	}
 
 	/// The folder a row leads to: the one it shows, or for the way out the one
-	/// that holds the folder shown. A file leads nowhere.
+	/// that holds the folder shown. A file and a link lead nowhere.
 	pub fn folder_behind(&self, row: usize) -> Option<&str> {
-		match self.rows.get(row)? {
+		match *self.rows.get(row)? {
 			Row::Parent => self.parent_folder(),
-			Row::Folder { first, .. } => Some(self.folder_path(*first)),
-			Row::File(_) => None,
+			row => self.folder_of(row),
 		}
 	}
 
@@ -298,16 +358,31 @@ impl Listing {
 		}
 	}
 
-	/// Whether the archive has files in a folder; it has the top one.
-	pub fn has_folder(&self, folder: &str) -> bool {
-		folder.is_empty() || !self.archive.directory(folder).is_empty()
+	/// The folder of the archive that a typed path names, whatever the case of
+	/// its letters; the top one for an empty path.
+	pub fn folder_named(&self, typed: &str) -> Option<String> {
+		if self.has_folder(typed) {
+			return Some(typed.to_owned());
+		}
+		let archive = &self.archive;
+		let of_files = (0..archive.file_count()).map(|file| archive.entry(file).path.directory());
+		let mut directories = of_files.chain(archive.listed_directories(""));
+		let folder = directories.find_map(|directory| folder_ignoring_case(directory, typed));
+		folder.map(str::to_owned)
+	}
+
+	/// Whether the archive has files in a folder or lists it; it has the top one.
+	fn has_folder(&self, folder: &str) -> bool {
+		folder.is_empty()
+			|| !self.archive.directory(folder).is_empty()
+			|| self.archive.directory_stamp(folder).is_some()
 	}
 
 	/// The row that shows a folder.
 	pub fn row_of_folder(&self, folder: &str) -> Option<usize> {
-		self.rows.iter().position(
-			|row| matches!(row, Row::Folder { first, .. } if self.folder_path(*first) == folder),
-		)
+		self.rows
+			.iter()
+			.position(|&row| self.folder_of(row) == Some(folder))
 	}
 
 	pub fn sorting(&self) -> Sorting {
@@ -322,9 +397,17 @@ impl Listing {
 
 	fn order_rows(&mut self) {
 		let mut rows = mem::take(&mut self.rows);
-		// Files are numbered in path order, so the first file of a row tells where
-		// its name goes.
-		rows.sort_by_cached_key(|&row| (row.rank(), self.sorting_key(row), row.files().start));
+		// What a search found are files, which are numbered in path order.
+		let name = |row| (!self.is_searched()).then(|| self.name_of(row));
+		let key = |&row: &Row| {
+			(
+				row.rank(),
+				self.sorting_key(row),
+				name(row),
+				row.files().start,
+			)
+		};
+		rows.sort_by_cached_key(key);
 		if self.sorting.is_descending {
 			rows.chunk_by_mut(|one, other| one.rank() == other.rank())
 				.for_each(<[Row]>::reverse);
@@ -351,14 +434,28 @@ impl Listing {
 	/// archive tells nothing of.
 	fn stamp(&self, row: Row) -> Option<(u64, u32)> {
 		match row {
-			Row::Parent => None,
-			Row::Folder { first, .. } => {
-				let stamp = self.archive.directory_stamp(self.folder_path(first))?;
+			Row::Parent | Row::Link(_) => None,
+			Row::Folder { .. } | Row::EmptyFolder(_) => {
+				let stamp = self.archive.directory_stamp(self.folder_of(row)?)?;
 				Some((stamp.modified, stamp.attributes))
 			}
 			Row::File(file) => {
 				let entry = self.archive.entry(file);
 				Some((entry.modified, entry.attributes))
+			}
+		}
+	}
+
+	/// The name of what a row shows in the folder shown, by which the rows of a
+	/// folder are ordered; empty for the way out.
+	fn name_of(&self, row: Row) -> &str {
+		match row {
+			Row::Parent => "",
+			Row::File(file) => self.archive.entry(file).path.name(),
+			Row::Link(link) => &self.links[link as usize].path[self.name_start()..],
+			folder => {
+				let path = self.folder_of(folder).unwrap_or_default();
+				&path[self.name_start()..]
 			}
 		}
 	}
@@ -386,8 +483,12 @@ impl Listing {
 			(_, ATTRIBUTES_COLUMN) => {
 				stamp().map_or_else(String::new, |(_, attributes)| attribute_letters(attributes))
 			}
-			(Row::Folder { first, end }, _) => self.folder_cell(first..end, column),
+			(Row::Folder { .. } | Row::EmptyFolder(_), _) => self.folder_cell(row, column),
 			(Row::File(file), _) => self.file_cell(file, column),
+			(Row::Link(link), NAME_COLUMN) => {
+				let target = &self.links[link as usize].target;
+				Text::LinkName.format(&[self.name_of(row), target])
+			}
 			_ => String::new(),
 		}
 	}
@@ -402,13 +503,11 @@ impl Listing {
 		}
 	}
 
-	fn folder_cell(&self, files: Range<u32>, column: usize) -> String {
+	fn folder_cell(&self, folder: Row, column: usize) -> String {
 		let format = user_format();
+		let files = folder.files();
 		match column {
-			NAME_COLUMN => {
-				let path = self.folder_path(files.start);
-				path[self.name_start()..].to_owned()
-			}
+			NAME_COLUMN => self.name_of(folder).to_owned(),
 			SIZE_COLUMN => format.bytes(self.sizes.over(files)),
 			PACKED_COLUMN => format.bytes(self.packed_sizes.over(files)),
 			FILES_COLUMN => format.count(files.len() as u64),
@@ -554,6 +653,23 @@ impl Place {
 	}
 }
 
+/// The folder that is the directory or holds it and whose path is the typed
+/// one but for the case of its letters.
+fn folder_ignoring_case<'a>(directory: &'a str, typed: &str) -> Option<&'a str> {
+	let mut rest = directory.char_indices();
+	for typed in typed.chars() {
+		let (_, actual) = rest.next()?;
+		if !actual.to_lowercase().eq(typed.to_lowercase()) {
+			return None;
+		}
+	}
+	match rest.next() {
+		None => Some(directory),
+		Some((end, SEPARATOR)) => Some(&directory[..end]),
+		Some(_) => None,
+	}
+}
+
 /// The dates of the earliest and the latest time; one date when they fall on it.
 pub fn date_range(times: &RangeInclusive<u64>) -> String {
 	let (earliest, latest) = (report::date(*times.start()), report::date(*times.end()));
@@ -598,7 +714,22 @@ mod tests {
 
 	use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
 
-	use super::{MODIFIED_COLUMN, Place, SIZE_COLUMN, Sorting, attribute_letters};
+	use super::{
+		MODIFIED_COLUMN, Place, SIZE_COLUMN, Sorting, attribute_letters, folder_ignoring_case,
+	};
+
+	#[test]
+	fn a_typed_folder_is_found_whatever_the_case_of_its_letters() {
+		let found = folder_ignoring_case("Dev\\Android\\app", "dev\\ANDROID");
+
+		assert_eq!(found, Some("Dev\\Android"));
+	}
+
+	#[test]
+	fn a_typed_folder_is_not_the_start_of_a_longer_name() {
+		assert_eq!(folder_ignoring_case("Dev\\Android", "dev\\and"), None);
+		assert_eq!(folder_ignoring_case("Dev", "dev\\android"), None);
+	}
 
 	#[test]
 	fn a_typed_path_through_a_file_names_that_archive_and_the_folder_in_it() {
