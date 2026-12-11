@@ -377,6 +377,7 @@ fn an_unknown_choice_for_existing_files_gives_exit_code_two() {
 	let output = paka(["extract", "archive.paka", "extracted", "--existing", "ask"]);
 
 	assert_eq!(output.status.code(), Some(2));
+	assert!(stderr(&output).contains("Unknown choice for existing files: ask"));
 }
 
 #[test]
@@ -411,6 +412,7 @@ fn an_option_of_another_command_gives_exit_code_two() {
 	let run = paka(["list", "archive.paka", "--level", "3"]);
 
 	assert_eq!(run.status.code(), Some(2));
+	assert!(stderr(&run).contains("invalid option '--level'"));
 }
 
 #[test]

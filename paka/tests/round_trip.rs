@@ -3,7 +3,8 @@
 mod common;
 
 use std::fs::{self, File};
-use std::os::windows::fs::{MetadataExt, symlink_file};
+use std::io;
+use std::os::windows::fs::{MetadataExt, symlink_dir, symlink_file};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -305,9 +306,7 @@ fn a_junction_to_a_directory_that_is_not_packed_keeps_its_target() {
 fn a_symbolic_link_to_a_file_is_restored() {
 	let fixture = Fixture::new();
 	fixture.write("source\\target.txt", b"contents");
-	let made = symlink_file("target.txt", fixture.path("source\\link.txt"));
-	// Windows lets only an administrator or a machine in Developer Mode make one.
-	if made.is_err() {
+	if !is_made(symlink_file("target.txt", fixture.path("source\\link.txt"))) {
 		return;
 	}
 
@@ -318,6 +317,33 @@ fn a_symbolic_link_to_a_file_is_restored() {
 	assert!(failures.is_empty(), "{failures:?}");
 	assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("target.txt"));
 	assert_eq!(fs::read(&link).unwrap(), b"contents");
+}
+
+#[test]
+fn a_symbolic_link_to_a_directory_is_restored() {
+	let fixture = Fixture::new();
+	fixture.write("source\\target\\file.txt", b"contents");
+	if !is_made(symlink_dir("target", fixture.path("source\\link"))) {
+		return;
+	}
+
+	fixture.pack();
+	let failures = fixture.extract_all();
+
+	let link = fixture.path("extracted\\source\\link");
+	assert!(failures.is_empty(), "{failures:?}");
+	assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("target"));
+	assert_eq!(fs::read(link.join("file.txt")).unwrap(), b"contents");
+}
+
+/// Whether the symbolic link was made. Windows lets only an administrator or a
+/// machine in Developer Mode make one: elsewhere the test says that it checks
+/// nothing.
+fn is_made(link: io::Result<()>) -> bool {
+	if let Err(error) = &link {
+		eprintln!("No symbolic link can be made here, nothing is checked: {error}");
+	}
+	link.is_ok()
 }
 
 #[test]
