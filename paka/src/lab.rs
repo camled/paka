@@ -15,7 +15,7 @@ use zstd::bulk::Compressor;
 
 use crate::choice::Preference;
 use crate::codec::{Encoder, packed_bound};
-use crate::disk_gauge::{DiskGauge, DiskSpeed, Moment};
+use crate::disk_gauge::{DiskGauge, DiskSpeed, RoundRead};
 use crate::ladder::{LADDER, Rung};
 use crate::lanes::{Lanes, even_starts};
 use crate::positional::read_exact_at;
@@ -628,11 +628,7 @@ impl Lab {
 			(picker.learns_disk() && self.threads > 1).then(|| DiskGauge::new(self.threads));
 		let mut first_reads = vec![true; self.threads];
 		let started = Instant::now();
-		// Reading takes the processors no time.
-		let at = |seconds: f64| Moment {
-			instant: started + Duration::from_secs_f64(seconds),
-			cpu_time: Duration::ZERO,
-		};
+		let at = |seconds: f64| started + Duration::from_secs_f64(seconds);
 		loop {
 			let (lane, &free) = lanes
 				.iter()
@@ -661,8 +657,17 @@ impl Lab {
 					gauge.read_alone(row.len as u64, read_time);
 					gauge.open(at(ready));
 					lanes[1..].fill(ready);
-				} else if let Some(disk) = gauge.read_in_round(row.len as u64, at(ready)) {
-					picker.learn_disk(disk);
+				} else {
+					// Reading takes the processors no time.
+					let read = RoundRead {
+						bytes: row.len as u64,
+						end: at(ready),
+						time: Duration::from_secs_f64(ready - handed_out),
+						cpu_time: Duration::ZERO,
+					};
+					if let Some(disk) = gauge.read_in_round(Some(read)) {
+						picker.learn_disk(disk);
+					}
 				}
 			}
 			pending.sort_by(|a, b| a.0.total_cmp(&b.0));

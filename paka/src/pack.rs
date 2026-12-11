@@ -20,7 +20,7 @@ use zstd::zstd_safe::CParameter;
 use crate::archive::Archive;
 use crate::choice::{Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, packed_bound};
-use crate::disk_gauge::{DiskGauge, Moment};
+use crate::disk_gauge::{DiskGauge, RoundRead};
 use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
@@ -837,7 +837,7 @@ impl<'a> Packer<'a> {
 		if let Ok((_, Some((block, read_time)))) = &read {
 			gauge.read_alone(u64::from(block.raw_len), *read_time);
 		}
-		gauge.open(Moment::now());
+		gauge.open(Instant::now());
 		drop(gauge);
 		gate.barrier.wait();
 		read
@@ -847,13 +847,19 @@ impl<'a> Packer<'a> {
 	/// with the others; the last of them tells the policy what the disks gave.
 	fn read_in_round<'p>(&'p self, gate: &Gate, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
 		gate.barrier.wait();
+		let cpu_time_before = win32::thread_cpu_time();
 		let read = self.read_first_block(packer);
-		let bytes = match &read {
-			Ok((_, Some((block, _)))) => u64::from(block.raw_len),
-			_ => 0,
+		let first = match &read {
+			Ok((_, Some((block, read_time)))) => Some(RoundRead {
+				bytes: u64::from(block.raw_len),
+				end: Instant::now(),
+				time: *read_time,
+				cpu_time: win32::thread_cpu_time().saturating_sub(cpu_time_before),
+			}),
+			_ => None,
 		};
 		let mut gauge = gate.gauge.lock().expect(POISONED);
-		let disk = gauge.read_in_round(bytes, Moment::now());
+		let disk = gauge.read_in_round(first);
 		let is_round_over = gauge.is_round_over();
 		drop(gauge);
 		if let Some(disk) = disk {

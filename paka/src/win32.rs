@@ -34,8 +34,8 @@ use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-	BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetProcessTimes, NORMAL_PRIORITY_CLASS,
-	SetPriorityClass,
+	BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, GetProcessTimes,
+	GetThreadTimes, NORMAL_PRIORITY_CLASS, SetPriorityClass,
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::core::BOOL;
@@ -225,6 +225,20 @@ pub fn process_cpu_time() -> Duration {
 	// SAFETY: every pointer refers to a valid, live structure on the stack.
 	let read = unsafe { GetProcessTimes(GetCurrentProcess(), creation, exit, kernel, user) };
 	assert_ne!(read, 0, "the process may always read its own times");
+	cpu_time(kernel, user)
+}
+
+/// The processor time this thread took so far, in the system and in its own code.
+pub(crate) fn thread_cpu_time() -> Duration {
+	let mut times = [FILETIME::default(); 4];
+	let [creation, exit, kernel, user] = &mut times;
+	// SAFETY: every pointer refers to a valid, live structure on the stack.
+	let read = unsafe { GetThreadTimes(GetCurrentThread(), creation, exit, kernel, user) };
+	assert_ne!(read, 0, "a thread may always read its own times");
+	cpu_time(kernel, user)
+}
+
+fn cpu_time(kernel: &FILETIME, user: &FILETIME) -> Duration {
 	let hundreds_of_nanos =
 		|time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
 	Duration::from_nanos(100 * (hundreds_of_nanos(kernel) + hundreds_of_nanos(user)))
