@@ -272,6 +272,19 @@ fn a_directory_that_is_not_archived_tells_nothing() {
 	assert_eq!(fixture.open().directory_stamp("source\\a.txt"), None);
 }
 
+#[test]
+fn the_directories_below_a_path_are_listed_with_the_empty_ones() {
+	let fixture = Fixture::new();
+	fixture.write("source\\full\\file.txt", b"contents");
+	fixture.create_directory("source\\empty\\inner");
+	fixture.pack();
+
+	let archive = fixture.open();
+	let listed: Vec<&str> = archive.listed_directories("source/empty/").collect();
+
+	assert_eq!(listed, ["source\\empty", "source\\empty\\inner"]);
+}
+
 /// Packs two files of the same length that share a block; returns the packed bytes
 /// that extracting the paths counts.
 fn packed_bytes_of_extracting(paths: &[&str]) -> u64 {

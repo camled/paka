@@ -201,6 +201,15 @@ impl Archive {
 		start..end
 	}
 
+	/// The directories the archive lists at a path or below it, in path order;
+	/// all of them for an empty path. A directory that holds files may be listed
+	/// or not; an empty one is there only by being listed.
+	pub fn listed_directories(&self, path: &str) -> impl Iterator<Item = &str> {
+		let path = normalized(path);
+		let directories = self.index.directories.paths.iter();
+		directories.filter(move |directory| path.is_empty() || is_at_or_below(directory, &path))
+	}
+
 	/// When the directory at a path was modified, and its attributes;
 	/// `None` where the archive lists no directory.
 	pub fn directory_stamp(&self, directory: &str) -> Option<DirectoryStamp> {
