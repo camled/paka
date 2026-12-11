@@ -21,8 +21,6 @@ const INCOMPRESSIBLE_RUNG: usize = 1;
 /// Data that the strongest rung packs within this many seconds is packed with it:
 /// there is no time worth saving.
 const SMALL_DATA_SECONDS: f64 = 0.5;
-/// The bounds of the classes of blocks by what the probe found: the blocks of a
-/// class compress alike, whichever file they come from.
 /// The bytes a second of packing has to save for the fast choice, and for the
 /// strong one.
 pub(crate) const FAST_RATE: f64 = 300e6;
@@ -31,7 +29,10 @@ const END_RATES: [f64; 2] = [FAST_RATE, STRONG_RATE];
 /// The places of the fast choice and of the strong one where the two are kept.
 const FAST: usize = 0;
 const STRONG: usize = 1;
+/// The bounds of the classes of blocks by what the probe found: the blocks of a
+/// class compress alike, whichever file they come from.
 const CLASS_BOUNDS: [f64; 9] = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7, INCOMPRESSIBLE];
+pub(crate) const CLASS_COUNT: usize = CLASS_BOUNDS.len() + 1;
 /// A class moves to a stronger rung once that promises to cost less, in size and
 /// time together, by this share of what its rung costs, and to a faster rung by
 /// the other share: less is within what is learned, and stronger rungs take longer
@@ -46,9 +47,8 @@ const TRIALS: u32 = 2;
 /// is shorter: a longer one would hold up the end of packing.
 const TRIAL_SHARE: f64 = 0.25;
 /// How many pairs of blocks weigh as much as the ladder in what is expected of
-/// two neighbouring rungs: sizes differ from block to block less than times.
-const SIZE_SHRINKAGE: f64 = 16.0;
-const TIME_SHRINKAGE: f64 = 16.0;
+/// two neighbouring rungs, in size and in time.
+const SHRINKAGE: f64 = 16.0;
 /// Blocks shorter than this tell too little of the rungs to learn from: the
 /// time of starting the codec weighs in them.
 const SHORTEST_LEARNED: u64 = 1 << 20;
@@ -144,8 +144,6 @@ struct Learning {
 	levels: Vec<Mean>,
 	/// Between every rung and the one above it.
 	steps: Vec<Mean>,
-	/// How many pairs weigh as much as what a step is drawn toward.
-	shrinkage: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -174,9 +172,7 @@ impl Tuner {
 			blocks: 0,
 			wanted: Wanted::default(),
 			has_learned: false,
-			classes: (0..=CLASS_BOUNDS.len())
-				.map(|_| Class::new(rungs.len()))
-				.collect(),
+			classes: (0..CLASS_COUNT).map(|_| Class::new(rungs.len())).collect(),
 			all: Class::new(rungs.len()),
 			regulator: PriceRegulator::new(threads, min_speed),
 		}
@@ -471,8 +467,8 @@ pub(crate) struct Learned {
 impl Class {
 	fn new(rung_count: usize) -> Self {
 		Class {
-			sizes: Learning::new(rung_count, SIZE_SHRINKAGE),
-			times: Learning::new(rung_count, TIME_SHRINKAGE),
+			sizes: Learning::new(rung_count),
+			times: Learning::new(rung_count),
 			ends: [None; 2],
 			owed: 0.0,
 		}
@@ -498,11 +494,10 @@ impl Class {
 }
 
 impl Learning {
-	fn new(rung_count: usize, shrinkage: f64) -> Self {
+	fn new(rung_count: usize) -> Self {
 		Learning {
 			levels: vec![Mean::default(); rung_count],
 			steps: vec![Mean::default(); rung_count.saturating_sub(1)],
-			shrinkage,
 		}
 	}
 
@@ -538,7 +533,7 @@ impl Learning {
 	fn expected(&self, rung: usize, wider: Option<&Learning>) -> f64 {
 		let step = |edge: usize| {
 			let prior = wider.map_or(0.0, |wider| wider.step(edge));
-			self.steps[edge].drawn_toward(prior, self.shrinkage)
+			self.steps[edge].drawn_toward(prior, SHRINKAGE)
 		};
 		let carried = |anchor: usize, level: f64| {
 			if rung > anchor {
@@ -566,7 +561,7 @@ impl Learning {
 	/// The logarithm of the ratio expected between a rung and the one above it,
 	/// drawn toward the ladder's.
 	fn step(&self, edge: usize) -> f64 {
-		self.steps[edge].drawn_toward(0.0, self.shrinkage)
+		self.steps[edge].drawn_toward(0.0, SHRINKAGE)
 	}
 }
 
@@ -619,7 +614,8 @@ fn efficient_rungs(fast: usize, strong: usize, estimates: &[Estimate]) -> Vec<us
 	efficient
 }
 
-fn class_of(compressibility: f64) -> usize {
+/// The class of the blocks the probe finds this compressible.
+pub(crate) fn class_of(compressibility: f64) -> usize {
 	CLASS_BOUNDS.partition_point(|&bound| bound < compressibility)
 }
 
@@ -915,7 +911,7 @@ mod tests {
 
 	/// Learning on three rungs, with as many pairs as make a step all but certain.
 	fn learning() -> Learning {
-		Learning::new(3, SIZE_SHRINKAGE)
+		Learning::new(3)
 	}
 
 	fn learn_steps(learning: &mut Learning, first: usize, second: usize, ratio: f64) {

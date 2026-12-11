@@ -21,7 +21,9 @@ use crate::lanes::{Lanes, even_starts};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
-use crate::tuner::{Advice, FAST_RATE, Learned, Measurement, STRONG_RATE, Tuner};
+use crate::tuner::{
+	Advice, CLASS_COUNT, FAST_RATE, Learned, Measurement, STRONG_RATE, Tuner, class_of,
+};
 
 const BLOCK_LEN: usize = 64 << 20;
 /// The ways of probing a block compared: how many slices of how many bytes.
@@ -32,8 +34,8 @@ const PROBES: [(usize, usize); 3] = [(4, 64 << 10), (64, 16 << 10), (256, 16 << 
 struct Row {
 	len: usize,
 	probes: [f64; PROBES.len()],
-	/// The size and the seconds of one thread of every rung; none where not measured.
-	rungs: Vec<Option<(usize, f64)>>,
+	/// The size and the seconds of one thread of every rung.
+	rungs: Vec<(usize, f64)>,
 }
 
 fn variable(name: &str) -> String {
@@ -92,7 +94,7 @@ fn measure_blocks(source: &Source, threads: usize) -> Vec<Row> {
 		.map(|_| Row {
 			len: 0,
 			probes: [0.0; PROBES.len()],
-			rungs: vec![None; LADDER.len()],
+			rungs: vec![(0, 0.0); LADDER.len()],
 		})
 		.collect();
 	for (block, (len, found)) in on_every_block(source, &blocks, threads, || {
@@ -117,7 +119,7 @@ fn measure_blocks(source: &Source, threads: usize) -> Vec<Row> {
 			}
 		});
 		for (block, measurement) in measured {
-			rows[block].rungs[rung] = Some(measurement);
+			rows[block].rungs[rung] = measurement;
 		}
 		eprintln!(
 			"{}, {:.0} s",
@@ -186,11 +188,8 @@ fn write_row(table: &mut impl Write, row: &Row) {
 	for probe in row.probes {
 		write!(table, ",{probe:.5}").unwrap();
 	}
-	for rung in &row.rungs {
-		match rung {
-			Some((size, seconds)) => write!(table, ",{size},{seconds:.4}").unwrap(),
-			None => write!(table, ",,").unwrap(),
-		}
+	for (size, seconds) in &row.rungs {
+		write!(table, ",{size},{seconds:.4}").unwrap();
 	}
 	writeln!(table).unwrap();
 }
@@ -219,11 +218,9 @@ fn read_table() -> Vec<Row> {
 			let probes = std::array::from_fn(|probe| fields[1 + probe].parse().unwrap());
 			let rungs = columns
 				.iter()
-				.map(|&column| match &fields[column..column + 2] {
-					[size, seconds] if !size.is_empty() => {
-						Some((size.parse().unwrap(), seconds.parse().unwrap()))
-					}
-					_ => None,
+				.map(|&column| {
+					let (size, seconds) = (fields[column], fields[column + 1]);
+					(size.parse().unwrap(), seconds.parse().unwrap())
 				})
 				.collect();
 			Row {
@@ -240,9 +237,6 @@ const DISK_SPEED: f64 = 5e9;
 /// The bytes a second one thread reads at, however fast the disk, unless
 /// `PAKA_LAB_THREAD_READ` says.
 const THREAD_READ_SPEED: f64 = 330e6;
-/// The bounds of the classes of blocks by what the probe found, for the best a
-/// choice from the probe alone could do.
-const PROBE_CLASSES: [f64; 9] = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7, 0.95];
 /// The percent by which the automatic choice may cost more than the best fixed
 /// rung: less is within what repeated packing of the same data differs by.
 const COST_TOLERANCE: f64 = 1.0;
@@ -357,10 +351,9 @@ impl Lab {
 	/// For every class of blocks, what the tuner learned of the rungs beside what
 	/// the table holds: the geometric means of the size and time ratios.
 	fn print_learned(&self, tuner: &Tuner) {
-		let mut classes: Vec<Vec<&Row>> = vec![Vec::new(); PROBE_CLASSES.len() + 1];
+		let mut classes: Vec<Vec<&Row>> = vec![Vec::new(); CLASS_COUNT];
 		for row in &self.rows {
-			let compressibility = row.probes[self.probe];
-			classes[PROBE_CLASSES.partition_point(|&bound| bound < compressibility)].push(row);
+			classes[class_of(row.probes[self.probe])].push(row);
 		}
 		for rows in classes.iter().filter(|rows| !rows.is_empty()) {
 			let mean_c =
@@ -378,10 +371,9 @@ impl Lab {
 				let truth = |pick: fn(&Rung, &Row, f64, (usize, f64)) -> f64| {
 					let logs: Vec<f64> = rows
 						.iter()
-						.filter_map(|row| {
+						.map(|row| {
 							let c = row.probes[self.probe];
-							row.rungs[index]
-								.map(|measured| pick(&LADDER[index], row, c, measured).ln())
+							pick(&LADDER[index], row, c, row.rungs[index]).ln()
 						})
 						.collect();
 					(logs.iter().sum::<f64>() / logs.len().max(1) as f64).exp()
@@ -590,7 +582,7 @@ impl Outcome {
 	}
 
 	fn add(&mut self, row: &Row, rung: usize, threads: usize) {
-		let (size, seconds) = row.rungs[rung].unwrap();
+		let (size, seconds) = row.rungs[rung];
 		self.packed += size as f64;
 		self.pack_seconds += seconds / threads as f64;
 		self.decode_seconds += row.len as f64 / LADDER[rung].decode_speed / threads as f64;
@@ -680,7 +672,7 @@ impl Lab {
 			}
 			let advice = picker.pick(index, row.len as u64, row.probes[self.probe]);
 			let measure = |rung: usize| {
-				let (size, seconds) = row.rungs[rung].unwrap();
+				let (size, seconds) = row.rungs[rung];
 				Measurement {
 					packed_bytes: size as u64,
 					codec_time: Duration::from_secs_f64(seconds),
@@ -735,7 +727,7 @@ impl Lab {
 	/// The cost of a block packed with a rung, as the choice weighs it, but for its
 	/// writing.
 	fn block_cost(&self, row: &Row, rung: usize, rate: f64) -> f64 {
-		let (size, seconds) = row.rungs[rung].unwrap();
+		let (size, seconds) = row.rungs[rung];
 		let decode = row.len as f64 / LADDER[rung].decode_speed;
 		size as f64 + rate * (seconds + decode) / self.threads as f64
 	}
@@ -758,9 +750,8 @@ impl Lab {
 	/// Every class of blocks by the probe with the rung best for the class: the best
 	/// a choice from the probe alone could do.
 	fn probe_oracle(&self, rate: f64) -> Vec<usize> {
-		let class =
-			|row: &Row| PROBE_CLASSES.partition_point(|&bound| bound < row.probes[self.probe]);
-		let best: Vec<usize> = (0..=PROBE_CLASSES.len())
+		let class = |row: &Row| class_of(row.probes[self.probe]);
+		let best: Vec<usize> = (0..CLASS_COUNT)
 			.map(|which| {
 				let cost = |rung: usize| -> f64 {
 					self.rows
@@ -785,9 +776,9 @@ impl Lab {
 					let points: Vec<(f64, f64)> = self
 						.rows
 						.iter()
-						.filter_map(|row| {
-							let (size, _) = row.rungs[rung]?;
-							Some((row.probes[probe].ln(), (size as f64 / row.len as f64).ln()))
+						.map(|row| {
+							let (size, _) = row.rungs[rung];
+							(row.probes[probe].ln(), (size as f64 / row.len as f64).ln())
 						})
 						.collect();
 					format!("{:.3}", determination(&points))
