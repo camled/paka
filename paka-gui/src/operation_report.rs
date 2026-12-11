@@ -5,10 +5,12 @@
 use std::iter;
 use std::time::Duration;
 
-use paka::report::{Mark, Snapshot, average_speed, busy_processors, most_used_first};
+use paka::report::{
+	Mark, Snapshot, UNKNOWN, average_speed, busy_processors, clock, most_used_first,
+};
 use paka::{Counters, Failure, SettingUse, Stage, Tuning};
 
-use crate::figures::{NumberFormat, UNKNOWN, clock};
+use crate::figures::user_format;
 use crate::job::Job;
 use crate::messages;
 use crate::preset;
@@ -136,7 +138,7 @@ impl Findings {
 	/// The rows of the data that hardly compresses and of the trials, where packing
 	/// found or tried any.
 	fn compression_rows(&self) -> Vec<Row> {
-		let format = NumberFormat::user();
+		let format = user_format();
 		let mut rows = Vec::new();
 		if self.incompressible_bytes > 0 {
 			rows.push((
@@ -184,7 +186,7 @@ impl WorkerTimes {
 
 	/// The share of each, the codec's named by `codec_share`.
 	fn shares(&self, codec_share: Text) -> String {
-		let format = NumberFormat::user();
+		let format = user_format();
 		let total = (self.read + self.codec + self.write).as_nanos() as u64;
 		let share = |text: Text, time: Duration| {
 			text.format(&[&format.percent(time.as_nanos() as u64, total)])
@@ -219,7 +221,7 @@ pub const LABELS: &[Text] = &[
 
 /// The live statistics of a running job, which compressed with `settings` so far.
 pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Figure> {
-	let format = NumberFormat::user();
+	let format = user_format();
 	let counters = &snapshot.counters;
 	let progress = job.progress();
 	let stage = match progress.is_cancelled() {
@@ -303,7 +305,7 @@ pub fn live(snapshot: &Snapshot, job: &Job, settings: &[SettingUse]) -> Vec<Figu
 /// The summary of the finished operations, which skipped `skipped` files and
 /// folders; the codecs, one a row, when they packed anything.
 pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Figure> {
-	let format = NumberFormat::user();
+	let format = user_format();
 	let (source, target) = match totals.is_extraction {
 		true => (totals.packed, totals.unpacked()),
 		false => (totals.unpacked(), totals.packed),
@@ -346,7 +348,7 @@ pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Figure> 
 /// block read alone, and how much of the threads' time the codec may take at no
 /// cost.
 fn tuning_rows(tuning: Tuning) -> Vec<Row> {
-	let format = NumberFormat::user();
+	let format = user_format();
 	let disk = tuning.disk;
 	lines(
 		Text::DiskLabel,
@@ -361,7 +363,7 @@ fn tuning_rows(tuning: Tuning) -> Vec<Row> {
 /// How many logical processors the process kept busy on average while it took
 /// `cpu_time` in `time`.
 fn processors_row(cpu_time: Duration, time: Duration) -> Row {
-	let format = NumberFormat::user();
+	let format = user_format();
 	(
 		Text::ProcessorsLabel.load(),
 		Text::ProcessorsValue.format(&[
@@ -415,7 +417,7 @@ fn share_value(share: &CodecShare) -> String {
 
 /// The bytes packed, what to, and what part of them that is.
 pub fn size_change(bytes: u64, packed_bytes: u64) -> String {
-	let format = NumberFormat::user();
+	let format = user_format();
 	Text::SizeChange.format(&[
 		&format.bytes(bytes),
 		&format.bytes(packed_bytes),
@@ -425,7 +427,7 @@ pub fn size_change(bytes: u64, packed_bytes: u64) -> String {
 
 /// How many duplicates there are and how many bytes they take.
 pub fn duplicates(count: u64, bytes: u64) -> String {
-	let format = NumberFormat::user();
+	let format = user_format();
 	format!("{} ({})", format.count(count), format.bytes(bytes))
 }
 
@@ -445,7 +447,7 @@ fn result(ending: &Ending, skipped: usize) -> String {
 	match ending {
 		Ending::Whole => Text::Done.load(),
 		Ending::Partial => {
-			let skipped = NumberFormat::user().count(skipped as u64);
+			let skipped = user_format().count(skipped as u64);
 			Text::DoneWithSkipped.format(&[&skipped])
 		}
 		Ending::Cancelled => Text::Cancelled.load(),

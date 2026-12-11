@@ -11,7 +11,7 @@ use paka::{Archive, Error, Statistics, default_threads, report};
 use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
 use crate::controls::{Column, Control, Scale};
-use crate::figures::{NumberFormat, UNKNOWN};
+use crate::figures::user_format;
 use crate::operation_report::{self, CodecShare};
 use crate::preset;
 use crate::strings::Text;
@@ -201,12 +201,12 @@ impl Listing {
 		let Some(&file) = self.rows.get(row) else {
 			return String::new();
 		};
-		let format = NumberFormat::user();
+		let format = user_format();
 		let entry = self.archive.entry(file);
 		match column {
 			PATH_COLUMN => entry.path.to_owned(),
 			SIZE_COLUMN => format.bytes(entry.size),
-			PACKED_COLUMN if !entry.is_stored => UNKNOWN.to_owned(),
+			PACKED_COLUMN if !entry.is_stored => report::UNKNOWN.to_owned(),
 			PACKED_COLUMN if self.archive.original(file).is_some() => Text::DuplicateMark.load(),
 			PACKED_COLUMN => format.bytes(self.archive.packed_size(file)),
 			_ => report::timestamp(entry.modified),
@@ -215,7 +215,7 @@ impl Listing {
 
 	/// What the window says about the files listed.
 	pub fn status(&self) -> String {
-		let format = NumberFormat::user();
+		let format = user_format();
 		let (mut size, mut packed) = (0, 0);
 		for &file in &self.rows {
 			size += self.archive.entry(file).size;
@@ -242,7 +242,7 @@ impl Listing {
 	/// The files and folders, when the files were modified, their copies and the
 	/// files left out.
 	fn contents_figures(&self) -> Vec<Row> {
-		let format = NumberFormat::user();
+		let format = user_format();
 		let statistics = &self.statistics;
 		let duplicates = match statistics.duplicates {
 			0 => format.count(0),
@@ -274,7 +274,7 @@ impl Listing {
 	/// What the data was packed to, with a row for every codec, the blocks and
 	/// the memory extracting them takes.
 	fn compression_figures(&self) -> Vec<Row> {
-		let format = NumberFormat::user();
+		let format = user_format();
 		let statistics = &self.statistics;
 		let codecs: Vec<CodecShare> = statistics
 			.codecs
@@ -313,7 +313,7 @@ impl Listing {
 	/// The size of the archive file with that of its index, when it was last
 	/// written, and whether a later version of Paka wrote it.
 	fn archive_file_figures(&self) -> Vec<Row> {
-		let format = NumberFormat::user();
+		let format = user_format();
 		let statistics = &self.statistics;
 		let index = statistics.archive_size.saturating_sub(statistics.packed);
 		let mut rows = vec![(

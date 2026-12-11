@@ -1,6 +1,7 @@
 //! What the command line and the window both show about an operation: live
 //! statistics while it runs and a summary when it ends.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::iter;
 use std::time::{Duration, Instant};
@@ -56,7 +57,15 @@ pub struct LiveFacts<'a> {
 }
 
 const LABEL_WIDTH: usize = 17;
-const UNKNOWN: &str = "—";
+/// Stands for a figure that cannot be told.
+pub const UNKNOWN: &str = "—";
+const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+const UNIT_STEP: f64 = 1024.0;
+/// Sizes in units above bytes show tenths.
+const TENTHS: f64 = 10.0;
+const DIGITS_PER_GROUP: usize = 3;
+const SECONDS_PER_MINUTE: u64 = 60;
+const SECONDS_PER_HOUR: u64 = 3600;
 /// Weight of the newest sample in the displayed speed; the rest smooths the jitter
 /// of short sampling intervals.
 const SPEED_SMOOTHING: f64 = 0.3;
@@ -435,32 +444,90 @@ pub fn most_used_first(settings: &[SettingUse]) -> Vec<&SettingUse> {
 	sorted
 }
 
-/// A size with a binary unit, such as `12.4 GB`.
-pub fn bytes(size: u64) -> String {
-	const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-	let mut value = size as f64;
-	let mut unit = 0;
-	while value >= 1024.0 && unit < UNITS.len() - 1 {
-		value /= 1024.0;
-		unit += 1;
+/// The separators numbers are written with.
+pub struct NumberFormat {
+	decimal: Cow<'static, str>,
+	thousands: Cow<'static, str>,
+}
+
+impl NumberFormat {
+	/// The format of the command line, the same on every computer.
+	const PLAIN: NumberFormat = NumberFormat {
+		decimal: Cow::Borrowed("."),
+		thousands: Cow::Borrowed(","),
+	};
+
+	pub fn new(decimal: String, thousands: String) -> Self {
+		NumberFormat {
+			decimal: Cow::Owned(decimal),
+			thousands: Cow::Owned(thousands),
+		}
 	}
-	match unit {
-		0 => format!("{size} B"),
-		_ => format!("{value:.1} {}", UNITS[unit]),
+
+	/// A whole number with the digits grouped, such as `1 234 567`.
+	pub fn count(&self, number: u64) -> String {
+		let digits = number.to_string();
+		let mut grouped = String::with_capacity(digits.len() * 2);
+		for (position, digit) in digits.chars().enumerate() {
+			if position != 0 && (digits.len() - position).is_multiple_of(DIGITS_PER_GROUP) {
+				grouped.push_str(&self.thousands);
+			}
+			grouped.push(digit);
+		}
+		grouped
+	}
+
+	/// A size with a binary unit, such as `12,4 GB`.
+	pub fn bytes(&self, size: u64) -> String {
+		let mut value = size as f64;
+		let mut unit = 0;
+		while rounded_to_tenths(value) >= UNIT_STEP && unit < UNITS.len() - 1 {
+			value /= UNIT_STEP;
+			unit += 1;
+		}
+		match unit {
+			0 => format!("{} B", self.count(size)),
+			_ => format!("{} {}", self.tenths(value), UNITS[unit]),
+		}
+	}
+
+	/// A speed with the unit [`NumberFormat::bytes`] picks, such as `5,2 GB/s`.
+	pub fn speed(&self, bytes_per_second: f64) -> String {
+		format!("{}/s", self.bytes(bytes_per_second.round() as u64))
+	}
+
+	/// A part of a whole in whole percents, such as `98%`.
+	pub fn percent(&self, part: u64, whole: u64) -> String {
+		match whole {
+			0 => UNKNOWN.to_owned(),
+			_ => self.share(part as f64 / whole as f64),
+		}
+	}
+
+	/// A share, from 0 to 1, in whole percents, such as `98%`.
+	pub fn share(&self, share: f64) -> String {
+		format!("{:.0}%", share * 100.0)
+	}
+
+	/// A number with tenths, such as `12,4`.
+	pub fn tenths(&self, value: f64) -> String {
+		format!("{value:.1}").replace('.', &self.decimal)
 	}
 }
 
-/// A number with thousands separators, such as `1,234,567`.
+/// The value as [`NumberFormat::bytes`] shows it.
+fn rounded_to_tenths(value: f64) -> f64 {
+	(value * TENTHS).round() / TENTHS
+}
+
+/// A size as the command line writes it, such as `12.4 GB`.
+pub fn bytes(size: u64) -> String {
+	NumberFormat::PLAIN.bytes(size)
+}
+
+/// A whole number as the command line writes it, such as `1,234,567`.
 pub fn count(number: u64) -> String {
-	let digits = number.to_string();
-	let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-	for (position, digit) in digits.chars().enumerate() {
-		if position != 0 && (digits.len() - position).is_multiple_of(3) {
-			grouped.push(',');
-		}
-		grouped.push(digit);
-	}
-	grouped
+	NumberFormat::PLAIN.count(number)
 }
 
 /// A duration in seconds, such as `14.25 s`.
@@ -486,9 +553,18 @@ fn calendar_date(time: &SYSTEMTIME) -> String {
 	format!("{:04}-{:02}-{:02}", time.wYear, time.wMonth, time.wDay)
 }
 
-fn clock(duration: Duration) -> String {
+/// A duration as a clock shows it, such as `4:05` or `1:04:05`.
+pub fn clock(duration: Duration) -> String {
 	let total = duration.as_secs();
-	format!("{}:{:02}", total / 60, total % 60)
+	let (hours, minutes, seconds) = (
+		total / SECONDS_PER_HOUR,
+		total % SECONDS_PER_HOUR / SECONDS_PER_MINUTE,
+		total % SECONDS_PER_MINUTE,
+	);
+	match hours {
+		0 => format!("{minutes}:{seconds:02}"),
+		_ => format!("{hours}:{minutes:02}:{seconds:02}"),
+	}
 }
 
 /// What `original` bytes were packed to, and how much of them that is, such as
@@ -502,17 +578,12 @@ fn size_change(original: u64, packed: u64) -> String {
 	)
 }
 
-/// `part` of `whole` in whole percents, such as `98%`.
 fn percent(part: u64, whole: u64) -> String {
-	match whole {
-		0 => UNKNOWN.to_owned(),
-		_ => format!("{:.0}%", part as f64 * 100.0 / whole as f64),
-	}
+	NumberFormat::PLAIN.percent(part, whole)
 }
 
-/// A speed with the unit [`bytes`] picks, such as `5.2 GB/s`.
 fn speed(bytes_per_second: f64) -> String {
-	format!("{}/s", bytes(bytes_per_second.round() as u64))
+	NumberFormat::PLAIN.speed(bytes_per_second)
 }
 
 /// How many bytes a second went through on average when `bytes` took `time`.
@@ -566,10 +637,51 @@ fn labelled(label: &'static str, rows: impl IntoIterator<Item = Row>) -> Vec<Row
 mod tests {
 	use super::*;
 
+	fn polish() -> NumberFormat {
+		NumberFormat::new(",".to_owned(), "\u{A0}".to_owned())
+	}
+
+	#[test]
+	fn a_count_groups_its_digits_with_the_thousands_separator() {
+		assert_eq!(polish().count(1_234_567), "1\u{A0}234\u{A0}567");
+	}
+
+	#[test]
+	fn a_size_takes_the_largest_unit_below_it_and_the_decimal_separator() {
+		assert_eq!(polish().bytes(1536 * 1024), "1,5 MB");
+	}
+
+	#[test]
+	fn a_size_that_rounds_up_to_the_next_unit_takes_that_unit() {
+		assert_eq!(polish().bytes(1024 * 1024 - 1), "1,0 MB");
+	}
+
+	#[test]
+	fn a_size_below_a_kilobyte_is_in_bytes() {
+		assert_eq!(polish().bytes(512), "512 B");
+	}
+
 	#[test]
 	fn a_speed_takes_the_unit_that_suits_it() {
 		let bytes_per_second = 5_358.0 * 1024.0 * 1024.0;
-		assert_eq!(speed(bytes_per_second), "5.2 GB/s");
+		assert_eq!(polish().speed(bytes_per_second), "5,2 GB/s");
+	}
+
+	#[test]
+	fn a_part_of_nothing_is_unknown() {
+		assert_eq!(polish().percent(1, 0), UNKNOWN);
+	}
+
+	#[test]
+	fn the_command_line_writes_numbers_the_same_everywhere() {
+		assert_eq!(bytes(1536 * 1024), "1.5 MB");
+		assert_eq!(count(1_234_567), "1,234,567");
+	}
+
+	#[test]
+	fn a_clock_shows_hours_only_when_there_are_any() {
+		assert_eq!(clock(Duration::from_secs(245)), "4:05");
+		assert_eq!(clock(Duration::from_secs(3845)), "1:04:05");
 	}
 
 	#[test]

@@ -20,7 +20,7 @@ use crate::controls::{Control, Fonts};
 use crate::debug_log;
 use crate::dialogs::{self, Handled};
 use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
-use crate::figures::NumberFormat;
+use crate::figures::user_format;
 use crate::layout::{Frame, ROW_HEIGHT, SECTION_GAP};
 use crate::naming;
 use crate::placement::Memory;
@@ -354,7 +354,7 @@ impl Form for AddForm {
 /// The memory packing takes, and what it leaves out of the `threads` picked and
 /// of the settings so as to fit in the memory.
 fn memory_text(memory: &PackMemory, threads: usize) -> String {
-	let format = NumberFormat::user();
+	let format = user_format();
 	let mut parts = vec![Text::MemoryValue.format(&[&format.bytes(memory.bytes)])];
 	if memory.threads < threads {
 		let [fitting, picked] = [memory.threads, threads].map(|count| format.count(count as u64));

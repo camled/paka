@@ -39,7 +39,7 @@ use crate::command_bar::{COMMAND_PADDING, ICON_GAP, ICON_SIZE};
 use crate::controls::{
 	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, MUTED_LABEL_ID, Scale, TIP_MARK_GAP, TIP_MARK_SIZE,
 };
-use crate::figures::NumberFormat;
+use crate::figures::user_format;
 use crate::speed_chart::SpeedChart;
 
 /// What WM_SETTINGCHANGE carries when the user switches between light and dark.
@@ -401,7 +401,7 @@ impl Theme {
 				painter.horizontal_line(&plot, y(speed), PS_DOT, palette.muted_text);
 			}
 		});
-		let label = NumberFormat::user().speed(top_speed);
+		let label = user_format().speed(top_speed);
 		painter.text_at_top_left(&plot, &label, font, palette.muted_text);
 	}
 

@@ -15,7 +15,7 @@ use crate::controls::{Control, Fonts};
 use crate::debug_log;
 use crate::dialogs::{self, Handled};
 use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
-use crate::figures::NumberFormat;
+use crate::figures::user_format;
 use crate::layout::{Frame, ROW_HEIGHT, SECTION_GAP};
 use crate::naming;
 use crate::placement::Memory;
@@ -247,7 +247,7 @@ impl<E: Extraction> ExtractForm<E> {
 	fn show_memory(&self) {
 		let memory = self.extraction.memory(self.threads.value());
 		let text = memory.map(|bytes| {
-			let bytes = NumberFormat::user().bytes(bytes);
+			let bytes = user_format().bytes(bytes);
 			Text::MemoryValue.format(&[&bytes])
 		});
 		self.memory.set_text(&text.unwrap_or_default());
