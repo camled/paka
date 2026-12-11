@@ -253,10 +253,15 @@ impl MainWindow {
 	fn reload_changed_archive(&self) -> Handled {
 		let changed = self
 			.listing
-			.borrow()
-			.as_ref()
+			.borrow_mut()
+			.as_mut()
 			.filter(|listing| listing.is_outdated())
-			.map(|listing| listing.path().to_owned());
+			.map(|listing| {
+				// Whether or not the archive can be listed again: closing the message
+				// of a failure activates the window, which would tell it over and over.
+				listing.note_file();
+				listing.path().to_owned()
+			});
 		match changed {
 			Some(path) => self.show_archive(&path),
 			None => Ok(()),

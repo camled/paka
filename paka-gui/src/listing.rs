@@ -101,7 +101,7 @@ pub const STATISTICS_LABELS: &[Text] = &[
 pub struct Listing {
 	path: PathBuf,
 	/// The size of the archive file and when it was last written, before it was
-	/// opened.
+	/// opened or when it was last noted.
 	stamp: Option<FileStamp>,
 	archive: Arc<Archive>,
 	statistics: Statistics,
@@ -130,6 +130,12 @@ impl Listing {
 	/// files writes it.
 	pub fn is_outdated(&self) -> bool {
 		file_stamp(&self.path) != self.stamp
+	}
+
+	/// Takes the archive file as it is now for the one listed: the listing is not
+	/// outdated until the file is written again.
+	pub fn note_file(&mut self) {
+		self.stamp = file_stamp(&self.path);
 	}
 
 	pub fn path(&self) -> &Path {
