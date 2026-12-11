@@ -21,6 +21,9 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Shell::{
+	SHACF_AUTOAPPEND_FORCE_OFF, SHACF_AUTOSUGGEST_FORCE_OFF, SHAutoComplete,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
 	BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
 	CB_DELETESTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN,
@@ -331,7 +334,14 @@ impl Control {
 			id,
 			..Recipe::new(w!("EDIT"), text)
 		};
-		Self::create(parent, &recipe)
+		let edit = Self::create(parent, &recipe);
+		// An edit control deletes a word on Ctrl+Backspace only once the shell
+		// completes what is typed in it, even when it is told to suggest nothing.
+		let no_suggestions = SHACF_AUTOAPPEND_FORCE_OFF | SHACF_AUTOSUGGEST_FORCE_OFF;
+		// SAFETY: the control is live and the thread has initialised COM.
+		// Without the shell's help the control still works, as it did before.
+		let _helped = unsafe { SHAutoComplete(edit.0, no_suggestions) };
+		edit
 	}
 
 	/// An empty edit box that shows `cue` until the user types.
