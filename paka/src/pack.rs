@@ -424,6 +424,9 @@ impl Written {
 		let (gone, failures): (Vec<Failure>, Vec<Failure>) =
 			self.failures.into_iter().partition(is_gone);
 		progress.files_gone(gone.len() as u64);
+		if gone.is_empty() {
+			return Ok(Written { failures, ..self });
+		}
 		let gone: HashSet<&str> = gone.iter().map(|failure| failure.path.as_str()).collect();
 		Ok(Written {
 			index: self.index.without_files(|path| gone.contains(path))?,
