@@ -17,8 +17,12 @@ const BUSY_SHARE: f64 = 0.5;
 /// How many such epochs in a row halve the share of the waiting the codec may fill:
 /// one may be the data.
 const SLOW_EPOCHS: u32 = 3;
-/// How the price rises while packing is slower than the minimum speed.
-const RAISING_STEP: f64 = 1.5;
+/// What the price rises by after an epoch slower than the minimum speed, and
+/// falls by after one faster than the minimum by as much.
+const URGENCY_STEP: f64 = 1.5;
+/// The most the price is raised: rising on while packing stays slow would only
+/// put off its fall once packing keeps up.
+const MOST_URGENCY: f64 = 1e3;
 
 /// What the automatic choice prices the codec's time by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,8 +83,8 @@ pub(crate) struct PriceRegulator {
 	/// The epochs in a row slower than the disks, with the threads busy in the
 	/// codec.
 	slow_epochs: u32,
-	/// What every price is multiplied by while packing is slower than the minimum
-	/// speed.
+	/// What every price is multiplied by, raised while packing is slower than the
+	/// minimum speed.
 	urgency: f64,
 }
 
@@ -233,11 +237,22 @@ impl PriceRegulator {
 		}
 	}
 
+	/// Raises the price after an epoch slower than the minimum speed and lowers
+	/// it again after one that leaves a step to spare, given the speed of the
+	/// epoch relative to the minimum.
+	fn follow_min_speed(&mut self, relative_speed: f64) {
+		if relative_speed < 1.0 {
+			self.urgency = (self.urgency * URGENCY_STEP).min(MOST_URGENCY);
+		} else if relative_speed > URGENCY_STEP {
+			self.urgency = (self.urgency / URGENCY_STEP).max(1.0);
+		}
+	}
+
 	fn close(&mut self, epoch: Epoch) {
 		let busy_seconds = epoch.codec_seconds + epoch.io_seconds;
 		let speed = self.threads * epoch.bytes / busy_seconds;
-		if self.min_speed.is_some_and(|min_speed| speed < min_speed) {
-			self.urgency *= RAISING_STEP;
+		if let Some(min_speed) = self.min_speed {
+			self.follow_min_speed(speed / min_speed);
 		}
 		self.follow_archive();
 		self.planning_budget = epoch.planning_seconds / epoch.bytes;
@@ -629,5 +644,27 @@ mod tests {
 		run(&mut regulator, 3, report(0.0, 1e-8));
 
 		assert!(priced(&regulator, 1e-8) > 1e-8);
+	}
+
+	#[test]
+	fn packing_well_above_the_minimum_speed_again_lowers_the_raised_price() {
+		let mut regulator = PriceRegulator::new(THREADS, Some(1 << 30));
+		run(&mut regulator, 3, report(0.0, 1e-8));
+		let raised = priced(&regulator, 1e-8);
+
+		run(&mut regulator, 1, report(0.0, 1e-9));
+
+		assert!(priced(&regulator, 1e-8) < raised);
+	}
+
+	#[test]
+	fn the_price_stops_rising_while_packing_stays_slower_than_the_minimum_speed() {
+		let mut regulator = PriceRegulator::new(THREADS, Some(1 << 30));
+		run(&mut regulator, 100, report(0.0, 1e-8));
+		let raised = priced(&regulator, 1e-8);
+
+		run(&mut regulator, 1, report(0.0, 1e-8));
+
+		assert_eq!(priced(&regulator, 1e-8), raised);
 	}
 }
