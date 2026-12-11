@@ -15,9 +15,9 @@ use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HGDIOBJ, ScreenToClient};
 use windows::Win32::UI::Controls::{
-	DRAWITEMSTRUCT, LVIF_IMAGE, LVIF_TEXT, LVITEMW, LVM_GETNEXTITEM, LVM_SETITEMCOUNT,
-	LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_KEYDOWN,
-	LVN_ODSTATECHANGED, LVNI_FOCUSED, LVNI_SELECTED, NM_DBLCLK, NMCUSTOMDRAW, NMHDR,
+	DRAWITEMSTRUCT, LVIF_IMAGE, LVIF_TEXT, LVITEMW, LVM_GETCOLUMNWIDTH, LVM_GETNEXTITEM,
+	LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED,
+	LVN_KEYDOWN, LVN_ODSTATECHANGED, LVNI_FOCUSED, LVNI_SELECTED, NM_DBLCLK, NMCUSTOMDRAW, NMHDR,
 	NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_BACK, VK_CONTROL};
@@ -27,13 +27,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 	KillTimer, LoadCursorW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
 	SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SCROLLBAR_COMMAND, SM_CXVSCROLL, SetCursor,
 	SetCursorPos, SetTimer, WA_INACTIVE, WHEEL_DELTA, WM_ACTIVATE, WM_COMMAND, WM_CONTEXTMENU,
-	WM_DROPFILES, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY, WM_SETCURSOR, WM_SIZE, WM_TIMER,
-	WM_VSCROLL,
+	WM_DESTROY, WM_DROPFILES, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY, WM_SETCURSOR, WM_SIZE,
+	WM_TIMER, WM_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::add_window;
 use crate::archive_chart::ArchiveChart;
+use crate::column_widths::ColumnWidths;
 use crate::command_bar::{COMMAND_BAR_HEIGHT, Command, CommandBar};
 use crate::controls::{Column, Control, Fonts, Rectangle, Scale, Scroll};
 use crate::debug_log;
@@ -167,6 +168,7 @@ struct MainWindow {
 	location: Control,
 	files: Control,
 	columns: RefCell<ShownColumns>,
+	column_widths: RefCell<ColumnWidths>,
 	icons: FileIcons,
 	chart_picture: Control,
 	chart: RefCell<ArchiveChart>,
@@ -195,6 +197,10 @@ impl Handler for MainWindow {
 			}
 			WM_FILE_COPIED => dialogs::show_failure(self.window, self.open_copied(lparam)),
 			WM_SIZE => self.lay_out(),
+			WM_DESTROY => {
+				self.remember_column_widths();
+				return false;
+			}
 			WM_SETCURSOR => return self.show_copying() || self.point_at_type(),
 			WM_TIMER if wparam.0 == SELECTION_TIMER => self.show_selected_part(),
 			WM_VSCROLL => self.scroll_panel_to(self.scroll_target(wparam)),
@@ -241,7 +247,9 @@ impl MainWindow {
 		let commands = CommandBar::new(window, &[ARCHIVE_COMMANDS, EXTRACT_COMMANDS]);
 		let location = Control::edit(window, "", ID_LOCATION);
 		let shown = remembered_columns();
-		let files = Control::virtual_list(window, ID_FILES, &shown_columns(&shown));
+		let widths = remembered_column_widths();
+		let columns = shown_columns(&shown, &widths);
+		let files = Control::virtual_list(window, ID_FILES, &columns);
 		let main_window = MainWindow {
 			window,
 			scale,
@@ -250,6 +258,7 @@ impl MainWindow {
 			location,
 			files,
 			columns: RefCell::new(shown),
+			column_widths: RefCell::new(widths),
 			icons: FileIcons::attach_to(files),
 			chart_picture: Control::owner_drawn(window),
 			chart: RefCell::default(),
@@ -379,6 +388,7 @@ impl MainWindow {
 		let Some(column) = popup_menu::choose(self.window, at, &choices)? else {
 			return Ok(());
 		};
+		self.note_column_widths();
 		// The columns are not borrowed while the list is told about them: it may
 		// ask for the text of a row at once.
 		let shown = {
@@ -386,13 +396,34 @@ impl MainWindow {
 			shown.toggle(column);
 			shown.clone()
 		};
-		self.files
-			.set_columns_after_first(&shown_columns(&shown)[1..]);
+		let columns = shown_columns(&shown, &self.column_widths.borrow());
+		self.files.set_columns_after_first(&columns[1..]);
 		let sorting = self.listing.borrow().as_ref().map(Listing::sorting);
 		self.mark_sorting(sorting.unwrap_or_default());
 		listing::stretch_name_column(self.files, self.scale);
 		shown.remember()?;
 		Ok(())
+	}
+
+	/// Takes from the list how wide the user left the columns it shows after the
+	/// first, which takes the room they leave.
+	fn note_column_widths(&self) {
+		let shown = self.columns.borrow();
+		let mut widths = self.column_widths.borrow_mut();
+		for place in 1..self.files.column_count() {
+			if let Some(column) = shown.column_at(place) {
+				let pixels = self.files.send(LVM_GETCOLUMNWIDTH, place, 0) as i32;
+				widths.set(column, self.scale.design_size(pixels));
+			}
+		}
+	}
+
+	/// Keeps the widths of the columns for the next time.
+	fn remember_column_widths(&self) {
+		self.note_column_widths();
+		if let Err(error) = self.column_widths.borrow().remember() {
+			debug_log::write(&format!("the widths of the columns were not kept: {error}"));
+		}
 	}
 
 	/// Orders the list by the column shown at a place among its columns, or the
@@ -920,11 +951,26 @@ fn remembered_columns() -> ShownColumns {
 	})
 }
 
-/// Those of the columns of the list that are shown, in display order.
-fn shown_columns(shown: &ShownColumns) -> Vec<Column> {
+/// The widths of the columns of the list as the user left them; their own
+/// before the first time, and when that cannot be told.
+fn remembered_column_widths() -> ColumnWidths {
+	let defaults = || columns().iter().map(|column| column.width).collect();
+	ColumnWidths::remembered(defaults()).unwrap_or_else(|error| {
+		debug_log::write(&format!("the widths of the columns were not read: {error}"));
+		ColumnWidths::new(defaults())
+	})
+}
+
+/// Those of the columns of the list that are shown, in display order, as wide
+/// as the user left them.
+fn shown_columns(shown: &ShownColumns, widths: &ColumnWidths) -> Vec<Column> {
 	let is_shown = |(column, _): &(usize, Column)| shown.is_shown(*column);
 	let columns = columns().into_iter().enumerate().filter(is_shown);
-	columns.map(|(_, column)| column).collect()
+	let sized = |(column, described): (usize, Column)| Column {
+		width: widths.of(column),
+		..described
+	};
+	columns.map(sized).collect()
 }
 
 /// The width of a vertical scroll bar, in pixels.

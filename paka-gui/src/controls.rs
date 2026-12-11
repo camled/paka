@@ -116,6 +116,12 @@ impl Scale {
 		size * self.dpi / DESIGN_DPI
 	}
 
+	/// The size at the design resolution that takes so many pixels, to the
+	/// nearest.
+	pub fn design_size(self, pixels: i32) -> i32 {
+		(pixels * DESIGN_DPI + self.dpi / 2) / self.dpi
+	}
+
 	fn dpi(self) -> u32 {
 		self.dpi as u32
 	}

@@ -4,6 +4,7 @@
 
 mod add_window;
 mod archive_chart;
+mod column_widths;
 mod command_bar;
 mod compression_choice;
 mod controls;
