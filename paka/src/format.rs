@@ -28,8 +28,10 @@
 //!   not know; it adds no files to such an archive, as the new index would lose
 //!   them.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::mem;
+use std::ops::Range;
 
 use crate::error::{Error, InvalidInput};
 use crate::path_key::{Entry, PathKey, first_clash};
@@ -47,13 +49,17 @@ const VERSION: u32 = 1;
 /// Stands for the owner of a block that no file has claimed.
 const NO_FILE: u32 = u32::MAX;
 const FOOTER_MAGIC: [u8; 8] = *b"\0\0\0\x01AKAP";
+/// Separates the components of an archive path.
+const SEPARATOR: char = '\\';
+/// Stands for the directory of a path that lies in no listed directory.
+const UNLISTED: u32 = 0;
 /// The longest block an archive may have, before compression.
 pub(crate) const MAX_BLOCK_LEN: u32 = 1 << 30;
 /// Encoded sizes of the fixed-width parts of the index.
 const COUNTS_LEN: usize = 10 * 4;
-const FILE_RECORD_LEN: usize = 4 + 8 + 8 + 8 + 4 + 4 + 4;
+const FILE_RECORD_LEN: usize = 4 + 4 + 8 + 8 + 8 + 4 + 4 + 4;
 const BLOCK_RECORD_LEN: usize = 8 + 4 + 4 + 1;
-const DIRECTORY_RECORD_LEN: usize = 4 + 8 + 8 + 4;
+const DIRECTORY_RECORD_LEN: usize = 4 + 4 + 8 + 8 + 4;
 const LINK_RECORD_LEN: usize = 4 + 4 + 1 + 1;
 
 /// The header of an archive of `len` bytes that this version writes.
@@ -157,11 +163,45 @@ impl PathPool {
 	}
 
 	pub fn get(&self, index: usize) -> &str {
+		&self.text[self.range(index)]
+	}
+
+	fn range(&self, index: usize) -> Range<usize> {
 		let start = match index {
 			0 => 0,
 			_ => self.ends[index - 1] as usize,
 		};
-		&self.text[start..self.ends[index] as usize]
+		start..self.ends[index] as usize
+	}
+
+	/// The number of the path among the first `limit` paths, found when those are
+	/// sorted.
+	fn position_before(&self, limit: usize, path: &str) -> Option<usize> {
+		let (mut low, mut high) = (0, limit);
+		while low < high {
+			let middle = low + (high - low) / 2;
+			match self.get(middle).cmp(path) {
+				Ordering::Less => low = middle + 1,
+				Ordering::Greater => high = middle,
+				Ordering::Equal => return Some(middle),
+			}
+		}
+		None
+	}
+
+	/// Appends the path of the name in the directory.
+	fn push_below(&mut self, directory: &str, name: &str) -> Result<(), Error> {
+		self.text.push_str(directory);
+		self.text.push(SEPARATOR);
+		self.push(name)
+	}
+
+	/// Appends the path of the name in the directory that is the path numbered
+	/// `directory` here.
+	fn push_below_own(&mut self, directory: usize, name: &str) -> Result<(), Error> {
+		self.text.extend_from_within(self.range(directory));
+		self.text.push(SEPARATOR);
+		self.push(name)
 	}
 
 	pub fn iter(&self) -> impl Iterator<Item = &str> {
@@ -189,6 +229,92 @@ impl PathPool {
 		self.iter().zip(self.iter().skip(1)).all(|(a, b)| a < b)
 	}
 }
+
+/// Paths as an archive stores them: each as its name and the number, counted from
+/// one, of the listed directory it lies in, since whole paths would repeat the
+/// paths of the directories. A path that lies in no listed directory is its own
+/// name, with [`UNLISTED`] for the directory.
+struct Placed {
+	parents: Vec<u32>,
+	names: PathPool,
+}
+
+impl Placed {
+	/// Places every path among the first directories of `listed`, as many of them
+	/// as `limit` gives for the number of the path.
+	fn of(paths: &PathPool, listed: &PathPool, limit: impl Fn(usize) -> usize) -> Self {
+		let mut placed = Placed {
+			parents: Vec::with_capacity(paths.len()),
+			names: PathPool::default(),
+		};
+		// Paths of one directory follow one another, so the last answer serves most.
+		let mut last = (None, None);
+		for (at, path) in paths.iter().enumerate() {
+			let parts = path.rsplit_once(SEPARATOR);
+			let directory = parts.map(|(directory, _)| directory);
+			if directory != last.0 {
+				let found = directory.and_then(|it| listed.position_before(limit(at), it));
+				last = (directory, found);
+			}
+			let (parent, name) = match (last.1, parts) {
+				(Some(found), Some((_, name))) => (found as u32 + 1, name),
+				_ => (UNLISTED, path),
+			};
+			placed.parents.push(parent);
+			let fits = placed.names.push(name);
+			fits.expect("names are no longer than the paths they are parts of");
+		}
+		placed
+	}
+
+	fn decode(parents: Vec<u32>, name_ends: Vec<u32>, text: String) -> Result<Self, Error> {
+		let names = PathPool {
+			text,
+			ends: name_ends,
+		};
+		names.validate_offsets()?;
+		Ok(Placed { parents, names })
+	}
+
+	/// The paths, which lie in the directories of `listed`.
+	fn paths_below(&self, listed: &PathPool) -> Result<PathPool, Error> {
+		self.restored(|paths, directory, name| {
+			ensure(directory < listed.len(), NO_SUCH_DIRECTORY)?;
+			paths.push_below(listed.get(directory), name)
+		})
+	}
+
+	/// The paths, which are the listed directories themselves: each lies in one
+	/// that comes before it.
+	fn listed(&self) -> Result<PathPool, Error> {
+		self.restored(|paths, directory, name| {
+			ensure(directory < paths.len(), NO_SUCH_DIRECTORY)?;
+			paths.push_below_own(directory, name)
+		})
+	}
+
+	/// The paths, where `push_below` appends the path of a name in the directory
+	/// of the given number.
+	fn restored(
+		&self,
+		push_below: impl Fn(&mut PathPool, usize, &str) -> Result<(), Error>,
+	) -> Result<PathPool, Error> {
+		let mut paths = PathPool::default();
+		for (&parent, name) in self.parents.iter().zip(self.names.iter()) {
+			let pushed = match parent {
+				UNLISTED => paths.push(name),
+				_ => push_below(&mut paths, parent as usize - 1, name),
+			};
+			pushed.map_err(|error| match error {
+				Error::Invalid(_) => Error::Corrupt("paths are too long".into()),
+				other => other,
+			})?;
+		}
+		Ok(paths)
+	}
+}
+
+const NO_SUCH_DIRECTORY: &str = "a path lies in a directory that is not listed";
 
 /// Whether a name can be one component of an archive path. Names that Win32 would
 /// normalize into something else (`.`, `..`, trailing dots and spaces) are refused,
@@ -538,7 +664,23 @@ impl Index {
 	}
 
 	pub fn encode(&self) -> Vec<u8> {
-		let mut out = Vec::with_capacity(self.encoded_len());
+		let listed = &self.directories.paths;
+		let files = Placed::of(&self.paths, listed, |_| listed.len());
+		let directories = Placed::of(listed, listed, |directory| directory);
+		let texts = [
+			&files.names.text,
+			&directories.names.text,
+			&self.links.paths.text,
+			&self.links.targets.text,
+		];
+		let mut out = Vec::with_capacity(
+			COUNTS_LEN
+				+ self.lengths.len() * FILE_RECORD_LEN
+				+ self.block_raw.len() * BLOCK_RECORD_LEN
+				+ self.directories.len() * DIRECTORY_RECORD_LEN
+				+ self.links.len() * LINK_RECORD_LEN
+				+ texts.iter().map(|text| text.len()).sum::<usize>(),
+		);
 		put(
 			&mut out,
 			&[
@@ -547,52 +689,53 @@ impl Index {
 				self.file_count(),
 				self.block_count(),
 				self.directories.len() as u32,
-				self.paths.text.len() as u32,
-				self.directories.paths.text.len() as u32,
+				files.names.text.len() as u32,
+				directories.names.text.len() as u32,
 				self.links.len() as u32,
 				self.links.paths.text.len() as u32,
 				self.links.targets.text.len() as u32,
 			],
 			u32::to_le_bytes,
 		);
-		put(&mut out, &self.paths.ends, u32::to_le_bytes);
+		put_steps(&mut out, &files.parents);
+		put_steps(&mut out, &files.names.ends);
 		put(&mut out, &self.lengths, u64::to_le_bytes);
 		self.stamps.encode_into(&mut out);
 		put(&mut out, &self.file_block, u32::to_le_bytes);
-		put(&mut out, &self.file_offset, u32::to_le_bytes);
+		for (file, offset) in self.file_offset.iter().enumerate() {
+			let gap = offset.wrapping_sub(self.offset_after_previous(file));
+			out.extend_from_slice(&gap.to_le_bytes());
+		}
 		put(&mut out, &self.block_position, u64::to_le_bytes);
 		put(&mut out, &self.block_packed, u32::to_le_bytes);
 		put(&mut out, &self.block_raw, u32::to_le_bytes);
 		put(&mut out, &self.block_codec, |codec| [codec as u8]);
-		put(&mut out, &self.directories.paths.ends, u32::to_le_bytes);
+		put_steps(&mut out, &directories.parents);
+		put_steps(&mut out, &directories.names.ends);
 		self.directories.stamps.encode_into(&mut out);
-		put(&mut out, &self.links.paths.ends, u32::to_le_bytes);
-		put(&mut out, &self.links.targets.ends, u32::to_le_bytes);
+		put_steps(&mut out, &self.links.paths.ends);
+		put_steps(&mut out, &self.links.targets.ends);
 		put(&mut out, &self.links.kinds, |kind| [kind as u8]);
 		put(&mut out, &self.links.is_inside, |is_inside| {
 			[u8::from(is_inside)]
 		});
-		for text in [
-			&self.paths.text,
-			&self.directories.paths.text,
-			&self.links.paths.text,
-			&self.links.targets.text,
-		] {
+		for text in texts {
 			out.extend_from_slice(text.as_bytes());
 		}
 		out
 	}
 
-	fn encoded_len(&self) -> usize {
-		COUNTS_LEN
-			+ self.lengths.len() * FILE_RECORD_LEN
-			+ self.block_raw.len() * BLOCK_RECORD_LEN
-			+ self.directories.len() * DIRECTORY_RECORD_LEN
-			+ self.links.len() * LINK_RECORD_LEN
-			+ self.paths.text.len()
-			+ self.directories.paths.text.len()
-			+ self.links.paths.text.len()
-			+ self.links.targets.text.len()
+	/// Where the data of the file would begin if it followed the data of the file
+	/// before it in the same block, as it does for small files packed in the order
+	/// of their paths. The archive stores how far from there it begins, which is
+	/// then zero.
+	fn offset_after_previous(&self, file: usize) -> u32 {
+		match file.checked_sub(1) {
+			Some(previous) if self.file_block[previous] == self.file_block[file] => {
+				self.file_offset[previous].wrapping_add(self.lengths[previous] as u32)
+			}
+			_ => 0,
+		}
 	}
 
 	/// Decodes and fully validates an index; `data_end` is where block data ends in
@@ -609,7 +752,8 @@ impl Index {
 		let links = reader.number(u32::from_le_bytes)?;
 		let link_paths_len = reader.number(u32::from_le_bytes)?;
 		let link_targets_len = reader.number(u32::from_le_bytes)?;
-		let path_ends = reader.numbers(files, u32::from_le_bytes)?;
+		let file_parents = reader.steps(files)?;
+		let name_ends = reader.steps(files)?;
 		let lengths = reader.numbers(files, u64::from_le_bytes)?;
 		let stamps = Stamps::decode(&mut reader, files)?;
 		let file_block = reader.numbers(files, u32::from_le_bytes)?;
@@ -618,19 +762,24 @@ impl Index {
 		let block_packed = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_raw = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_codec = reader.numbers(blocks, u8::from_le_bytes)?;
-		let directory_ends = reader.numbers(directories, u32::from_le_bytes)?;
+		let directory_parents = reader.steps(directories)?;
+		let directory_name_ends = reader.steps(directories)?;
 		let directory_stamps = Stamps::decode(&mut reader, directories)?;
-		let link_path_ends = reader.numbers(links, u32::from_le_bytes)?;
-		let link_target_ends = reader.numbers(links, u32::from_le_bytes)?;
+		let link_path_ends = reader.steps(links)?;
+		let link_target_ends = reader.steps(links)?;
 		let link_kinds = reader.numbers(links, u8::from_le_bytes)?;
 		let link_is_inside = reader.numbers(links, u8::from_le_bytes)?;
+		let files = Placed::decode(file_parents, name_ends, reader.text(paths_len)?)?;
+		let directories = Placed::decode(
+			directory_parents,
+			directory_name_ends,
+			reader.text(directories_len)?,
+		)?;
+		let directory_paths = directories.listed()?;
 		let mut index = Index {
 			shared_limit,
 			chunk_len,
-			paths: PathPool {
-				text: reader.text(paths_len)?,
-				ends: path_ends,
-			},
+			paths: files.paths_below(&directory_paths)?,
 			lengths,
 			stamps,
 			file_block,
@@ -643,10 +792,7 @@ impl Index {
 				.map(Codec::decode)
 				.collect::<Result<_, _>>()?,
 			directories: Directories {
-				paths: PathPool {
-					text: reader.text(directories_len)?,
-					ends: directory_ends,
-				},
+				paths: directory_paths,
 				stamps: directory_stamps,
 			},
 			links: Links {
@@ -666,6 +812,10 @@ impl Index {
 			},
 			has_unknown_sections: false,
 		};
+		for file in 0..index.file_offset.len() {
+			index.file_offset[file] =
+				index.file_offset[file].wrapping_add(index.offset_after_previous(file));
+		}
 		index.has_unknown_sections = skip_sections(&mut reader)?;
 		index.validate(data_end)?;
 		Ok(index)
@@ -794,6 +944,16 @@ fn put<T: Copy, const N: usize>(out: &mut Vec<u8>, values: &[T], encode: fn(T) -
 	}
 }
 
+/// Writes every number as its distance from the one before it, the first from
+/// zero: numbers that grow evenly or repeat compress far better so.
+fn put_steps(out: &mut Vec<u8>, values: &[u32]) {
+	let mut previous = 0;
+	for &value in values {
+		out.extend_from_slice(&value.wrapping_sub(previous).to_le_bytes());
+		previous = value;
+	}
+}
+
 struct Reader<'a> {
 	bytes: &'a [u8],
 }
@@ -818,6 +978,17 @@ impl<'a> Reader<'a> {
 	) -> Result<Vec<T>, Error> {
 		let (values, _) = self.take(count as usize * N)?.as_chunks::<N>();
 		Ok(values.iter().map(|&value| decode(value)).collect())
+	}
+
+	/// Reads numbers written by [`put_steps`].
+	fn steps(&mut self, count: u32) -> Result<Vec<u32>, Error> {
+		let mut values = self.numbers(count, u32::from_le_bytes)?;
+		let mut previous = 0_u32;
+		for value in &mut values {
+			*value = value.wrapping_add(previous);
+			previous = *value;
+		}
+		Ok(values)
 	}
 
 	fn text(&mut self, len: u32) -> Result<String, Error> {
@@ -984,6 +1155,72 @@ mod tests {
 			(decoded.links.kinds[0], decoded.links.is_inside[0]),
 			(LinkKind::Directory, true)
 		);
+	}
+
+	/// An index of files that share one block of a hundred bytes, each given by
+	/// its path, its length and its place in the block.
+	fn index_with_shared_files(files: &[(&str, u64, u32)]) -> Index {
+		let mut index = Index::new(1 << 20, 4 << 20);
+		for &(path, len, offset) in files {
+			index.paths.push(path).unwrap();
+			index.lengths.push(len);
+			index.stamps.push(Stamp::default());
+			index.file_block.push(0);
+			index.file_offset.push(offset);
+		}
+		index.block_raw.push(100);
+		index.block_position.push(HEADER_LEN as u64);
+		index.block_packed.push(12);
+		index.block_codec.push(Codec::Zstd);
+		index
+	}
+
+	#[test]
+	fn paths_in_and_outside_listed_directories_survive_encoding() {
+		let paths = [
+			"a\\b\\deep.txt",
+			"a\\near.txt",
+			"top.txt",
+			"unlisted\\file.txt",
+		];
+		let mut index = index_with_shared_files(&paths.map(|path| (path, 1, 0)));
+		for directory in ["a", "a\\b", "lone\\below"] {
+			index.directories.push(directory, Stamp::default()).unwrap();
+		}
+
+		let decoded = decode(&index).unwrap();
+
+		assert_eq!(decoded.paths.iter().collect::<Vec<_>>(), paths);
+		assert_eq!(
+			decoded.directories.paths.iter().collect::<Vec<_>>(),
+			["a", "a\\b", "lone\\below"]
+		);
+	}
+
+	#[test]
+	fn the_places_of_files_in_a_block_survive_encoding() {
+		let files = [
+			("after.txt", 5, 10),
+			("before.txt", 10, 0),
+			("gap.txt", 3, 40),
+		];
+		let index = index_with_shared_files(&files);
+
+		let decoded = decode(&index).unwrap();
+
+		assert_eq!(decoded.file_offset, [10, 0, 40]);
+	}
+
+	#[test]
+	fn decoding_rejects_a_directory_placed_in_one_that_follows_it() {
+		let mut index = Index::new(1 << 20, 4 << 20);
+		index.directories.push("a", Stamp::default()).unwrap();
+		let mut encoded = index.encode();
+		encoded[COUNTS_LEN] = 1;
+
+		let result = Index::decode(&encoded, DATA_END);
+
+		assert!(matches!(result, Err(Error::Corrupt(_))));
 	}
 
 	#[test]
