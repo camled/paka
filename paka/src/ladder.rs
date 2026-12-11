@@ -62,6 +62,14 @@ pub(crate) const LADDER: [Rung; 6] = [
 		decode_speed: 845.0 * MIB,
 	},
 	Rung {
+		setting: CodecSetting::Lzma2(Lzma2Level::Fast),
+		size_exponent: 1.857,
+		size_curvature: 0.085,
+		encode_speed: 17.8 * MIB,
+		time_exponent: 1.49,
+		decode_speed: 229.0 * MIB,
+	},
+	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Normal),
 		size_exponent: 1.923,
 		size_curvature: 0.094,
@@ -76,15 +84,6 @@ pub(crate) const LADDER: [Rung; 6] = [
 		encode_speed: 5.5 * MIB,
 		time_exponent: 1.02,
 		decode_speed: 261.0 * MIB,
-	},
-	Rung {
-		setting: CodecSetting::Lzma2(Lzma2Level::Maximum),
-		// Measured on a quarter of the blocks: fitted as a share of the rung below.
-		size_exponent: 1.971,
-		size_curvature: 0.064,
-		encode_speed: 5.28 * MIB,
-		time_exponent: 1.02,
-		decode_speed: 253.0 * MIB,
 	},
 ];
 

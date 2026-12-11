@@ -1,29 +1,24 @@
 //! Prices the time the codec takes by how much of it shows in the time packing
 //! takes: while the threads wait for the disks, the codec may take the time of the
-//! waiting at next to no cost. While the archive holds packing up, the bytes the
-//! codec saves shorten it.
+//! waiting at no cost. While the archive holds packing up, the bytes the
+//! codec saves shorten it. While the threads wait for planning, which waits for
+//! comparing, the codec may take the time of that waiting too.
 
 use std::time::Duration;
 
 use crate::disk_gauge::DiskSpeed;
 use crate::progress::BlockReport;
 
-/// The share of the codec's time that is priced within the budget: however much
-/// the disks hold packing up, a little of it shows.
-const WITHIN_BUDGET_SHARE: f64 = 0.05;
 /// Packing slower than this share of what the disks gave, while the threads spend
-/// most of their time in the codec, shows that the codec takes longer than the
-/// waiting it was given.
+/// most of their time in the codec, waiting for planning included, shows that the
+/// codec takes longer than the waiting it was given.
 const SLOW_SHARE: f64 = 0.7;
 const BUSY_SHARE: f64 = 0.5;
-/// How many such epochs in a row halve the budget: one may be the data.
+/// How many such epochs in a row halve the share of the waiting the codec may fill:
+/// one may be the data.
 const SLOW_EPOCHS: u32 = 3;
 /// How the price rises while packing is slower than the minimum speed.
 const RAISING_STEP: f64 = 1.5;
-/// Recent reads slower than this share of what the disks gave show that the disks
-/// give less now: the first reads came from the system's cache, or from larger
-/// files than the rest.
-const FALLING_SHARE: f64 = 0.5;
 
 /// What the automatic choice prices the codec's time by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +29,7 @@ pub struct Tuning {
 	/// The bytes a second the archive took of the latest blocks, one block at a
 	/// time; none until it took one in a time that shows.
 	pub archive_speed: Option<f64>,
-	/// The share of the time of the threads the codec may take at next to no cost:
+	/// The share of the time of the threads the codec may take at no cost:
 	/// the waiting for the disks and the archive it fills, while packing keeps up
 	/// with them.
 	pub free_codec_share: f64,
@@ -53,7 +48,7 @@ pub(crate) struct Compression {
 /// and from the reports of the blocks packed: it reads no clock. While every
 /// thread reads, a byte comes in each `threads / speed` seconds of a thread's
 /// time; of that, reading takes at least the time it takes alone, and the codec
-/// may take the rest at next to no cost.
+/// may take the rest at no cost.
 #[derive(Debug)]
 pub(crate) struct PriceRegulator {
 	threads: f64,
@@ -64,19 +59,23 @@ pub(crate) struct PriceRegulator {
 	/// to the end of the last of their reads.
 	read_bytes: f64,
 	read_end: f64,
-	/// The reads of the latest blocks, and their writes to the archive, the older
-	/// weighing less.
-	recent_reads: Recent,
+	/// The bytes read of the latest blocks, and their writes to the archive, the
+	/// older weighing less.
+	recent_read_bytes: f64,
 	recent_writes: Recent,
 	/// What the archive took of the latest blocks: from the first block it took in a
 	/// time that shows, renewed at the end of every epoch.
 	archive: Option<Archive>,
-	/// What the disks gave, once measured; the speed grows with what packing keeps
-	/// up, but not with a slower epoch, which may be the codec's doing: it falls only
-	/// with the reads themselves.
+	/// What the disks gave, once measured; the speed only grows with what packing
+	/// keeps up: a slower epoch may be the codec's doing.
 	disk: Option<DiskSpeed>,
-	/// The codec's seconds a byte that the waiting leaves room for.
-	budget: f64,
+	/// The threads' seconds a byte of the last epoch spent waiting for planning to
+	/// hand the blocks out: measured, not foreseen, as planning waits for comparing,
+	/// which reads the disks on threads of its own.
+	planning_budget: f64,
+	/// The share of the waiting for the disks and the archive the codec may fill;
+	/// halved while the codec holds packing up, whichever of them it waits for.
+	waiting_share: f64,
 	/// The epochs in a row slower than the disks, with the threads busy in the
 	/// codec.
 	slow_epochs: u32,
@@ -85,8 +84,8 @@ pub(crate) struct PriceRegulator {
 	urgency: f64,
 }
 
-/// The bytes of the latest blocks and the seconds the threads took to read or to
-/// write them; each block weighs less by a block's share of the threads.
+/// The bytes of the latest blocks and the seconds the threads took to write them;
+/// each block weighs less by a block's share of the threads.
 #[derive(Clone, Copy, Debug, Default)]
 struct Recent {
 	bytes: f64,
@@ -108,6 +107,7 @@ struct Epoch {
 	bytes: f64,
 	codec_seconds: f64,
 	io_seconds: f64,
+	planning_seconds: f64,
 }
 
 impl PriceRegulator {
@@ -119,11 +119,12 @@ impl PriceRegulator {
 			epoch: Epoch::default(),
 			read_bytes: 0.0,
 			read_end: 0.0,
-			recent_reads: Recent::default(),
+			recent_read_bytes: 0.0,
 			recent_writes: Recent::default(),
 			archive: None,
 			disk: None,
-			budget: 0.0,
+			planning_budget: 0.0,
+			waiting_share: 1.0,
 			slow_epochs: 0,
 			urgency: 1.0,
 		}
@@ -131,20 +132,41 @@ impl PriceRegulator {
 
 	/// The price of compressing a byte of a block of `len` bytes, read while
 	/// `unread` bytes are left to read, in seconds of a thread: of the codec's
-	/// time, what fits in the waiting for the disks and the archive costs a small
-	/// share, the rest costs in full; so does the time the archive takes the
+	/// time, what fits in the waiting for the disks and the archive costs nothing,
+	/// the rest costs in full; so does the time the archive takes the
 	/// packed byte in beyond the time the disks take to give the raw one. Near the
 	/// end the waiting shrinks to the time the reading and the writing have left:
 	/// what the codec takes beyond it lengthens packing.
 	pub fn priced(&self, compression: Compression, len: f64, unread: f64) -> f64 {
 		let Compression { seconds, size } = compression;
-		let waiting = self.budget.max(self.writing_budget(size));
+		let waiting = self.waiting(size);
 		let left = self
 			.reading_seconds(unread)
 			.max(self.writing_seconds(size * unread));
 		let within = seconds.min(waiting.min(left / len));
 		let writing = (self.writing_seconds(size) - self.reading_seconds(1.0)).max(0.0);
-		self.urgency * (WITHIN_BUDGET_SHARE * within + (seconds - within) + self.threads * writing)
+		self.urgency * (seconds - within + self.threads * writing)
+	}
+
+	/// The seconds packing `bytes` more takes at the speed packing kept so far; none
+	/// until a block told when it was read.
+	pub fn seconds_left(&self, bytes: f64) -> Option<f64> {
+		(self.read_end > 0.0).then(|| bytes * self.read_end / self.read_bytes)
+	}
+
+	/// The codec's seconds a byte, compressed to `size`, that the waiting for the
+	/// disks and planning, or for the archive, leaves room for.
+	fn waiting(&self, size: f64) -> f64 {
+		let reading = self.reading_budget() + self.planning_budget;
+		self.waiting_share * reading.max(self.writing_budget(size))
+	}
+
+	/// The codec's seconds a byte that the waiting for the disks leaves room for:
+	/// the time of a thread a byte the waiting leaves the processors idle.
+	fn reading_budget(&self) -> f64 {
+		self.disk.map_or(0.0, |disk| {
+			disk.idle_share * (self.threads / disk.concurrent_speed - disk.solo_seconds).max(0.0)
+		})
 	}
 
 	/// The seconds reading `bytes` takes at what the disks gave; none until they
@@ -171,7 +193,7 @@ impl PriceRegulator {
 	pub fn tuning(&self) -> Option<Tuning> {
 		self.disk.map(|disk| {
 			let packed_share = self.archive.map_or(1.0, |archive| archive.packed_share);
-			let waiting = self.budget.max(self.writing_budget(packed_share));
+			let waiting = self.waiting(packed_share);
 			Tuning {
 				disk,
 				archive_speed: self.archive.map(|archive| archive.speed),
@@ -183,7 +205,7 @@ impl PriceRegulator {
 	/// Takes in what the disks gave on the first reads.
 	pub fn learn_disk(&mut self, disk: DiskSpeed) {
 		self.disk = Some(disk);
-		self.budget = self.waiting_seconds(disk);
+		self.waiting_share = 1.0;
 	}
 
 	/// Takes in the report of a block; closes the epoch once every thread may have
@@ -194,16 +216,14 @@ impl PriceRegulator {
 		self.epoch.bytes += report.bytes as f64;
 		self.epoch.codec_seconds += report.codec_time.as_secs_f64();
 		self.epoch.io_seconds += (report.read_time + report.write_time).as_secs_f64();
+		self.epoch.planning_seconds += report.planning_wait.as_secs_f64();
 		self.read_bytes += report.bytes as f64;
 		self.read_end = self.read_end.max(report.read_end.as_secs_f64());
 		let kept = 1.0 - 1.0 / self.threads;
-		self.recent_reads = self
-			.recent_reads
-			.after(kept, report.bytes, report.read_time);
+		self.recent_read_bytes = kept * self.recent_read_bytes + report.bytes as f64;
 		self.recent_writes =
 			self.recent_writes
 				.after(kept, report.packed_bytes, report.own_write_time);
-		self.follow_slower_reads();
 		if self.archive.is_none() {
 			self.follow_archive();
 		}
@@ -220,14 +240,13 @@ impl PriceRegulator {
 			self.urgency *= RAISING_STEP;
 		}
 		self.follow_archive();
+		self.planning_budget = epoch.planning_seconds / epoch.bytes;
 		let Some(disk) = self.disk else {
 			return;
 		};
 		// The bytes read in the time they took, not the speed of the epoch: while the
-		// threads start together, their reads take less than in turn. Not beyond what
-		// the recent reads keep up: the bytes read so far may have come faster.
-		let read_speed =
-			(self.read_bytes / self.read_end).min(self.recent_reads.speed(self.threads));
+		// threads start together, their reads take less than in turn.
+		let read_speed = self.read_bytes / self.read_end;
 		if read_speed > disk.concurrent_speed {
 			self.learn_disk(DiskSpeed {
 				concurrent_speed: read_speed,
@@ -235,38 +254,21 @@ impl PriceRegulator {
 			});
 		}
 		let is_slow = speed < SLOW_SHARE * self.io_speed(disk)
-			&& epoch.codec_seconds > BUSY_SHARE * busy_seconds;
+			&& epoch.codec_seconds > BUSY_SHARE * (busy_seconds + epoch.planning_seconds);
 		self.slow_epochs = if is_slow { self.slow_epochs + 1 } else { 0 };
 		if self.slow_epochs >= SLOW_EPOCHS {
-			self.budget /= 2.0;
+			self.waiting_share /= 2.0;
 			self.slow_epochs = 0;
-		}
-	}
-
-	/// Takes the disks to give what the recent reads show, once that is far less
-	/// than what they gave: the codec may take the longer waiting. A codec that holds
-	/// the threads up leaves the disks fewer reads at once, which take less, so it
-	/// does not lower the speed of the disks.
-	fn follow_slower_reads(&mut self) {
-		let Some(disk) = self.disk else {
-			return;
-		};
-		let speed = self.recent_reads.speed(self.threads);
-		if speed < FALLING_SHARE * disk.concurrent_speed {
-			self.learn_disk(DiskSpeed {
-				concurrent_speed: speed,
-				..disk
-			});
 		}
 	}
 
 	/// Takes the archive to take what the recent writes show; none while they took
 	/// no time that shows.
 	fn follow_archive(&mut self) {
-		let speed = self.recent_writes.speed(1.0);
+		let speed = self.recent_writes.speed();
 		self.archive = speed.is_finite().then(|| Archive {
 			speed,
-			packed_share: self.recent_writes.bytes / self.recent_reads.bytes,
+			packed_share: self.recent_writes.bytes / self.recent_read_bytes,
 		});
 	}
 
@@ -276,12 +278,6 @@ impl PriceRegulator {
 			archive.speed / archive.packed_share
 		});
 		disk.concurrent_speed.min(archive_speed)
-	}
-
-	/// The seconds of a thread a byte that waiting for the disks leaves the
-	/// processors idle.
-	fn waiting_seconds(&self, disk: DiskSpeed) -> f64 {
-		disk.idle_share * (self.threads / disk.concurrent_speed - disk.solo_seconds).max(0.0)
 	}
 }
 
@@ -294,21 +290,21 @@ impl Recent {
 		}
 	}
 
-	/// The bytes a second of the recent blocks, as if `at_once` of them went at a
-	/// time all along.
-	fn speed(&self, at_once: f64) -> f64 {
+	/// The bytes a second of the recent blocks.
+	fn speed(&self) -> f64 {
 		match self.seconds {
 			0.0 => f64::INFINITY,
-			seconds => at_once * self.bytes / seconds,
+			seconds => self.bytes / seconds,
 		}
 	}
 }
 
 #[cfg(test)]
 impl PriceRegulator {
-	/// The codec's seconds a byte that cost next to nothing.
+	/// The codec's seconds a byte that the waiting for the disks and planning leaves
+	/// at no cost.
 	pub fn budget(&self) -> f64 {
-		self.budget
+		self.waiting_share * (self.reading_budget() + self.planning_budget)
 	}
 }
 
@@ -427,14 +423,14 @@ mod tests {
 	}
 
 	#[test]
-	fn the_time_within_the_budget_costs_next_to_nothing_and_beyond_it_in_full() {
+	fn the_time_within_the_budget_costs_nothing_and_beyond_it_in_full() {
 		let mut regulator = PriceRegulator::new(THREADS, None);
 		regulator.learn_disk(serial_disk());
 		let budget = regulator.budget();
 
 		let beyond = priced(&regulator, 2.0 * budget) - priced(&regulator, budget);
 
-		assert!(priced(&regulator, budget) < 0.1 * budget);
+		assert_eq!(priced(&regulator, budget), 0.0);
 		assert!((beyond - budget).abs() < 1e-15);
 	}
 
@@ -465,7 +461,7 @@ mod tests {
 		};
 		let within = regulator.priced(compression, BLOCK as f64, BLOCK as f64);
 
-		assert!(within < 0.1 * reading_left);
+		assert_eq!(within, 0.0);
 		assert!(regulator.budget() > reading_left);
 	}
 
@@ -482,57 +478,6 @@ mod tests {
 		assert!(regulator.budget() < budget);
 	}
 
-	/// Reports `blocks` blocks read at `speed` bytes a second with every thread
-	/// reading at once, from `start` seconds into packing; tells when the last read
-	/// ended.
-	fn read_at(regulator: &mut PriceRegulator, blocks: usize, speed: f64, start: f64) -> f64 {
-		let seconds = BLOCK as f64 / speed;
-		for index in 1..=blocks {
-			regulator.observe(&BlockReport {
-				bytes: BLOCK,
-				read_time: Duration::from_secs_f64(THREADS as f64 * seconds),
-				read_end: Duration::from_secs_f64(start + index as f64 * seconds),
-				..BlockReport::default()
-			});
-		}
-		start + blocks as f64 * seconds
-	}
-
-	fn concurrent_speed(regulator: &PriceRegulator) -> f64 {
-		regulator
-			.tuning()
-			.expect("the disks are measured")
-			.disk
-			.concurrent_speed
-	}
-
-	#[test]
-	fn reads_far_slower_than_the_disks_gave_widen_the_budget() {
-		let mut regulator = PriceRegulator::new(THREADS, None);
-		regulator.learn_disk(serial_disk());
-		let budget = regulator.budget();
-
-		read_at(&mut regulator, THREADS, DISK / 10.0, 0.0);
-
-		assert!(concurrent_speed(&regulator) < DISK / 2.0);
-		assert!(regulator.budget() > budget);
-	}
-
-	#[test]
-	fn a_fast_start_raises_the_disks_no_faster_than_the_recent_reads() {
-		let mut regulator = PriceRegulator::new(THREADS, None);
-		regulator.learn_disk(DiskSpeed {
-			solo_seconds: 1.0 / (100.0 * DISK),
-			concurrent_speed: 100.0 * DISK,
-			idle_share: 1.0,
-		});
-
-		let cached_end = read_at(&mut regulator, 10 * THREADS, 100.0 * DISK, 0.0);
-		read_at(&mut regulator, 3 * THREADS, DISK / 10.0, cached_end);
-
-		assert!(concurrent_speed(&regulator) < DISK / 5.0);
-	}
-
 	#[test]
 	fn packing_held_up_by_the_codec_halves_the_budget() {
 		let mut regulator = PriceRegulator::new(THREADS, None);
@@ -547,6 +492,45 @@ mod tests {
 		);
 
 		assert!((regulator.budget() - budget / 2.0).abs() < 1e-15);
+	}
+
+	#[test]
+	fn packing_held_up_by_planning_keeps_the_share_of_the_waiting() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+
+		// The codec takes long, the waiting for planning longer still.
+		let codec = 10.0 * THREADS as f64 / DISK;
+		let waiting = Duration::from_secs_f64(2.0 * codec * BLOCK as f64);
+		run(
+			&mut regulator,
+			SLOW_EPOCHS as usize,
+			BlockReport {
+				planning_wait: waiting,
+				..report(0.0, codec)
+			},
+		);
+
+		assert_eq!(regulator.waiting_share, 1.0);
+	}
+
+	#[test]
+	fn the_waiting_for_planning_widens_the_budget_by_its_seconds_a_byte() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+		let budget = regulator.budget();
+
+		let waiting = 3.0 * THREADS as f64 / DISK;
+		run(
+			&mut regulator,
+			1,
+			BlockReport {
+				planning_wait: Duration::from_secs_f64(waiting * BLOCK as f64),
+				..report(0.0, 2.0 * THREADS as f64 / DISK)
+			},
+		);
+
+		assert!((regulator.budget() - (budget + waiting)).abs() < 1e-6 * waiting);
 	}
 
 	/// Disks that give every thread its block at once.
@@ -580,8 +564,25 @@ mod tests {
 		let within = priced(&regulator, waiting) - priced(&regulator, 0.0);
 		let beyond = priced(&regulator, 2.0 * waiting) - priced(&regulator, waiting);
 
-		assert!(within < 0.1 * waiting);
+		assert_eq!(within, 0.0);
 		assert!((beyond - waiting).abs() < 1e-12);
+	}
+
+	#[test]
+	fn packing_held_up_by_the_codec_halves_the_waiting_for_the_archive() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(instant_disk());
+		written_at(&mut regulator, DISK);
+		let waiting = (THREADS - 1) as f64 * SIZE / DISK;
+
+		run(
+			&mut regulator,
+			SLOW_EPOCHS as usize,
+			report(0.0, 10.0 * THREADS as f64 / DISK),
+		);
+
+		let beyond = priced(&regulator, waiting) - priced(&regulator, 0.0);
+		assert!((beyond - waiting / 2.0).abs() < 1e-12);
 	}
 
 	#[test]

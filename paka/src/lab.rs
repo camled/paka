@@ -21,11 +21,9 @@ use crate::lanes::{Lanes, even_starts};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
-use crate::tuner::{Advice, Learned, Measurement, Tuner};
+use crate::tuner::{Advice, FAST_RATE, Learned, Measurement, STRONG_RATE, Tuner};
 
 const BLOCK_LEN: usize = 64 << 20;
-/// The strongest rung is measured on every this many blocks: it takes the longest.
-const STRONGEST_EVERY: usize = 4;
 /// The ways of probing a block compared: how many slices of how many bytes.
 const PROBES: [(usize, usize); 3] = [(4, 64 << 10), (64, 16 << 10), (256, 16 << 10)];
 
@@ -105,12 +103,7 @@ fn measure_blocks(source: &Source, threads: usize) -> Vec<Row> {
 	}
 	let progress = Progress::new();
 	for (rung, ladder) in LADDER.iter().enumerate() {
-		let chosen: Vec<usize> = blocks
-			.iter()
-			.copied()
-			.filter(|block| rung + 1 < LADDER.len() || block.is_multiple_of(STRONGEST_EVERY))
-			.collect();
-		let measured = on_every_block(source, &chosen, threads, || {
+		let measured = on_every_block(source, &blocks, threads, || {
 			let mut probe = Probe::new().unwrap();
 			let mut encoder = Encoder::new(BLOCK_LEN, &progress).unwrap();
 			let mut packed = vec![0; packed_bound(BLOCK_LEN)];
@@ -250,6 +243,12 @@ const THREAD_READ_SPEED: f64 = 330e6;
 /// The bounds of the classes of blocks by what the probe found, for the best a
 /// choice from the probe alone could do.
 const PROBE_CLASSES: [f64; 9] = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7, 0.95];
+/// The percent by which the automatic choice may cost more than the best fixed
+/// rung: less is within what repeated packing of the same data differs by.
+const COST_TOLERANCE: f64 = 1.0;
+/// The percent by which the automatic choice may take longer than the fastest
+/// fixed rung under the fast preference.
+const TIME_TOLERANCE: f64 = 3.0;
 
 #[test]
 #[ignore = "replays a table measured by hand"]
@@ -274,43 +273,37 @@ fn replay() {
 			outcome.describe(raw, 0.0)
 		);
 	}
+	let mut autos = Vec::new();
 	for preference in Preference::ALL {
-		let rate = preference.rate();
-		let allowed = preference.rungs().len();
-		let best_fixed = (0..allowed)
-			.min_by(|&a, &b| fixed[a].cost(rate).total_cmp(&fixed[b].cost(rate)))
-			.unwrap();
-		let mut tuner = Tuner::new(
-			preference,
-			preference.rungs(),
-			lab.threads,
-			raw as u64,
-			None,
-		);
+		let mut tuner = Tuner::new(preference, &LADDER, lab.threads, raw as u64, None);
 		let auto = lab.run(&mut tuner);
 		println!("== {preference}");
-		println!(
-			"{:40} {}",
-			format!("best fixed: {}", LADDER[best_fixed].setting),
-			fixed[best_fixed].describe(raw, rate)
-		);
-		println!("{:40} {}", "auto", auto.describe(raw, rate));
+		println!("{:40} {}", "auto", auto.describe(raw, 0.0));
 		println!("{:40} {}", "", auto.shares(raw));
-		lab.print_learned(&tuner, allowed);
-		let probe_oracle = lab.run(&mut Planned(lab.probe_oracle(allowed, rate)));
+		lab.print_learned(&tuner);
+		if let Some(rate) = end_rate(preference) {
+			lab.print_verdict(preference, rate, &fixed, &auto);
+		}
+		autos.push(auto);
+	}
+	let [fast, .., strong] = &autos[..] else {
+		unreachable!("the fast preference and the strong one");
+	};
+	for (preference, auto) in Preference::ALL.iter().zip(&autos) {
 		println!(
-			"{:40} {}",
-			"oracle of the probe",
-			probe_oracle.describe(raw, rate)
+			"{preference:8} saves {:4.0}% of what strong saves over fast, in {:6.1} s",
+			100.0 * (fast.packed - auto.packed) / (fast.packed - strong.packed),
+			auto.pack_seconds
 		);
-		println!("{:40} {}", "", probe_oracle.shares(raw));
-		let block_oracle = lab.run(&mut Planned(lab.block_oracle(allowed, rate)));
-		println!(
-			"{:40} {}",
-			"oracle of every block",
-			block_oracle.describe(raw, rate)
-		);
-		println!("{:40} {}", "", block_oracle.shares(raw));
+	}
+}
+
+/// The bytes a second has to save under a preference that prices the second.
+fn end_rate(preference: Preference) -> Option<f64> {
+	match preference {
+		Preference::Fast => Some(FAST_RATE),
+		Preference::Strong => Some(STRONG_RATE),
+		Preference::Normal | Preference::Good => None,
 	}
 }
 
@@ -319,14 +312,13 @@ fn replay() {
 fn sweep() {
 	let lab = Lab::from_environment();
 	let raw: usize = lab.rows.iter().map(|row| row.len).sum();
-	let allowed = LADDER.len() - 1;
 	for megabytes in [
 		400.0, 200.0, 120.0, 80.0, 60.0, 40.0, 30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0, 2.0, 1.0,
 		0.5, 0.3,
 	] {
 		let rate = megabytes * 1e6;
-		let probe = lab.run(&mut Planned(lab.probe_oracle(allowed, rate)));
-		let block = lab.run(&mut Planned(lab.block_oracle(allowed, rate)));
+		let probe = lab.run(&mut Planned(lab.probe_oracle(rate)));
+		let block = lab.run(&mut Planned(lab.block_oracle(rate)));
 		println!("{megabytes:6.1} MB  probe {}", probe.describe(raw, rate));
 		println!("{:10}      {}", "", probe.shares(raw));
 		println!("{:10}  block {}", "", block.describe(raw, rate));
@@ -334,9 +326,37 @@ fn sweep() {
 }
 
 impl Lab {
+	/// The automatic choice of a preference that prices the second at `rate`
+	/// beside the best fixed rung and the choices that know the blocks beforehand.
+	fn print_verdict(&self, preference: Preference, rate: f64, fixed: &[Outcome], auto: &Outcome) {
+		let raw: usize = self.rows.iter().map(|row| row.len).sum();
+		let best_fixed = (0..LADDER.len())
+			.min_by(|&a, &b| fixed[a].cost(rate).total_cmp(&fixed[b].cost(rate)))
+			.unwrap();
+		println!(
+			"{:40} {}",
+			format!("best fixed: {}", LADDER[best_fixed].setting),
+			fixed[best_fixed].describe(raw, rate)
+		);
+		println!("{:40} {}", "auto at its price", auto.describe(raw, rate));
+		println!(
+			"{:40} {}",
+			"verdict",
+			verdict(preference, rate, fixed, auto)
+		);
+		for (name, plan) in [
+			("oracle of the probe", self.probe_oracle(rate)),
+			("oracle of every block", self.block_oracle(rate)),
+		] {
+			let oracle = self.run(&mut Planned(plan));
+			println!("{name:40} {}", oracle.describe(raw, rate));
+			println!("{:40} {}", "", oracle.shares(raw));
+		}
+	}
+
 	/// For every class of blocks, what the tuner learned of the rungs beside what
 	/// the table holds: the geometric means of the size and time ratios.
-	fn print_learned(&self, tuner: &Tuner, allowed: usize) {
+	fn print_learned(&self, tuner: &Tuner) {
 		let mut classes: Vec<Vec<&Row>> = vec![Vec::new(); PROBE_CLASSES.len() + 1];
 		for row in &self.rows {
 			let compressibility = row.probes[self.probe];
@@ -346,15 +366,15 @@ impl Lab {
 			let mean_c =
 				rows.iter().map(|row| row.probes[self.probe]).sum::<f64>() / rows.len() as f64;
 			let Learned {
-				rung,
+				ends,
 				budget,
 				ratios: learned,
 			} = tuner.learned(mean_c);
 			print!(
-				"c {mean_c:.2} x{:3} rung {rung:?} budget {budget:.1e}:",
+				"c {mean_c:.2} x{:3} ends {ends:?} budget {budget:.1e}:",
 				rows.len()
 			);
-			for (index, &(size, time)) in learned.iter().take(allowed).enumerate() {
+			for (index, &(size, time)) in learned.iter().enumerate() {
 				let truth = |pick: fn(&Rung, &Row, f64, (usize, f64)) -> f64| {
 					let logs: Vec<f64> = rows
 						.iter()
@@ -387,8 +407,27 @@ struct Lab {
 	cached: usize,
 	/// The bytes a second the archive takes, one block at a time.
 	write_speed: f64,
+	/// When planning hands the blocks out.
+	feed: Feed,
 	/// Which of the [`PROBES`] the choice sees.
 	probe: usize,
+}
+
+/// How planning hands the blocks out while comparing settles which files are
+/// copies of others: `PAKA_LAB_FEED_START` bytes at once, a block for every thread
+/// unless it says, then `PAKA_LAB_FEED` bytes a second, and the rest once comparing
+/// ends, `PAKA_LAB_FEED_END` seconds in. Unless they say, every block at once.
+struct Feed {
+	start: f64,
+	speed: f64,
+	end: f64,
+}
+
+impl Feed {
+	/// When the block that ends `bytes` into the data is handed out.
+	fn handed_out(&self, bytes: f64) -> f64 {
+		((bytes - self.start).max(0.0) / self.speed).min(self.end)
+	}
 }
 
 impl Lab {
@@ -397,13 +436,19 @@ impl Lab {
 		let setting = |name: &str, default: f64| {
 			std::env::var(name).map_or(default, |value| value.parse().unwrap())
 		};
+		let threads = crate::default_threads();
 		Lab {
-			rows: with_strongest_everywhere(read_table()),
-			threads: crate::default_threads(),
+			rows: read_table(),
+			threads,
 			disk_speed: setting("PAKA_LAB_DISK", DISK_SPEED),
 			thread_read_speed: setting("PAKA_LAB_THREAD_READ", THREAD_READ_SPEED),
 			cached: setting("PAKA_LAB_CACHED", 0.0) as usize,
 			write_speed: setting("PAKA_LAB_WRITE", f64::INFINITY),
+			feed: Feed {
+				start: setting("PAKA_LAB_FEED_START", (threads * BLOCK_LEN) as f64),
+				speed: setting("PAKA_LAB_FEED", f64::INFINITY),
+				end: setting("PAKA_LAB_FEED_END", f64::INFINITY),
+			},
 			probe: setting("PAKA_LAB_PROBE", 1.0) as usize,
 		}
 	}
@@ -492,6 +537,24 @@ struct Outcome {
 	trial_seconds: f64,
 	/// The seconds the last block finished after the one before.
 	tail_seconds: f64,
+	/// The seconds the threads read, compressed and wrote, without their waiting
+	/// for planning, the disk and the archive.
+	busy_seconds: f64,
+}
+
+/// Whether the automatic choice is as good as the best fixed rung it may take: by
+/// what the choice weighs, and under the fast preference by the time as well.
+fn verdict(preference: Preference, rate: f64, fixed: &[Outcome], auto: &Outcome) -> String {
+	let least = |of: &dyn Fn(&Outcome) -> f64| fixed.iter().map(of).fold(f64::INFINITY, f64::min);
+	let percent_over = |value: f64, least: f64| 100.0 * (value / least - 1.0);
+	let cost = percent_over(auto.cost(rate), least(&|outcome| outcome.cost(rate)));
+	let time = percent_over(auto.pack_seconds, least(&|outcome| outcome.pack_seconds));
+	let passes =
+		cost <= COST_TOLERANCE && (preference != Preference::Fast || time <= TIME_TOLERANCE);
+	format!(
+		"{}: cost {cost:+.1}% of the best fixed, time {time:+.1}% of the fastest fixed",
+		if passes { "PASS" } else { "FAIL" }
+	)
 }
 
 impl Outcome {
@@ -517,11 +580,12 @@ impl Outcome {
 			.map(|bytes| format!("{:3.0}", 100.0 * bytes / raw as f64))
 			.collect();
 		format!(
-			"{}  trials {} of {:.1} s a thread, tail {:.1} s",
+			"{}  trials {} of {:.1} s a thread, tail {:.1} s, {:.1} threads busy",
 			shares.join(" "),
 			self.trials,
 			self.trial_seconds,
-			self.tail_seconds
+			self.tail_seconds,
+			self.busy_seconds / self.pack_seconds
 		)
 	}
 
@@ -552,9 +616,10 @@ fn book_write(writes: &mut Vec<(f64, f64)>, ready: f64, seconds: f64) -> f64 {
 }
 
 impl Lab {
-	/// Packs the table as Paka does: every thread reads its next block from the one
-	/// disk, has the rung picked, compresses it and writes it to the archive, one
-	/// block at a time; the picker learns of every block once it is done.
+	/// Packs the table as Paka does: every thread waits for planning to hand its
+	/// next block out, reads it from the one disk, has the rung picked, compresses
+	/// it and writes it to the archive, one block at a time; the picker learns of
+	/// every block once it is done.
 	fn run(&self, picker: &mut dyn Picker) -> Outcome {
 		let mut lanes = vec![0.0_f64; self.threads];
 		let starts: Vec<usize> = even_starts(self.threads, self.rows.len()).collect();
@@ -562,6 +627,7 @@ impl Lab {
 		let mut disk = 0.0_f64;
 		let mut writes = Vec::new();
 		let mut claimed = 0;
+		let mut claimed_bytes = 0.0;
 		let mut pending: Vec<(f64, Advice, Trial)> = Vec::new();
 		let mut outcome = Outcome::default();
 		// The gate of packing: the first lane reads its first block alone, the others
@@ -585,18 +651,22 @@ impl Lab {
 				break;
 			};
 			let row = &self.rows[index];
-			let read_alone = free + row.len as f64 / self.thread_read_speed;
+			claimed_bytes += row.len as f64;
+			let handed_out = free.max(self.feed.handed_out(claimed_bytes));
+			let own_read_seconds = row.len as f64 / self.thread_read_speed;
+			let read_alone = handed_out + own_read_seconds;
 			let ready = if claimed < self.cached {
 				read_alone
 			} else {
-				disk = free.max(disk) + row.len as f64 / self.disk_speed;
+				disk = handed_out.max(disk) + row.len as f64 / self.disk_speed;
 				disk.max(read_alone)
 			};
 			claimed += 1;
 			if let Some(gauge) = gauge.as_mut().filter(|_| first_reads[lane]) {
 				first_reads[lane] = false;
 				if lane == 0 {
-					gauge.read_alone(row.len as u64, Duration::from_secs_f64(ready - free));
+					let read_time = Duration::from_secs_f64(ready - handed_out);
+					gauge.read_alone(row.len as u64, read_time);
 					gauge.open(at(ready));
 					lanes[1..].fill(ready);
 				} else if let Some(disk) = gauge.read_in_round(row.len as u64, at(ready)) {
@@ -635,6 +705,7 @@ impl Lab {
 			let finish = book_write(&mut writes, compressed, own_write_time);
 			lanes[lane] = finish;
 			outcome.add(row, kept_rung, self.threads);
+			outcome.busy_seconds += own_read_seconds + codec_time.as_secs_f64() + own_write_time;
 			pending.push((
 				finish,
 				advice,
@@ -644,11 +715,12 @@ impl Lab {
 					report: BlockReport {
 						bytes: row.len as u64,
 						packed_bytes: kept.packed_bytes,
-						read_time: Duration::from_secs_f64(ready - free),
+						read_time: Duration::from_secs_f64(ready - handed_out),
 						codec_time,
 						write_time: Duration::from_secs_f64(finish - compressed),
 						own_write_time: Duration::from_secs_f64(own_write_time),
 						read_end: Duration::from_secs_f64(ready),
+						planning_wait: Duration::from_secs_f64(handed_out - free),
 						..BlockReport::default()
 					},
 				},
@@ -668,12 +740,12 @@ impl Lab {
 		size as f64 + rate * (seconds + decode) / self.threads as f64
 	}
 
-	/// The rung best for every block, of the first `allowed`.
-	fn block_oracle(&self, allowed: usize, rate: f64) -> Vec<usize> {
+	/// The rung best for every block.
+	fn block_oracle(&self, rate: f64) -> Vec<usize> {
 		self.rows
 			.iter()
 			.map(|row| {
-				(0..allowed)
+				(0..LADDER.len())
 					.min_by(|&a, &b| {
 						self.block_cost(row, a, rate)
 							.total_cmp(&self.block_cost(row, b, rate))
@@ -685,7 +757,7 @@ impl Lab {
 
 	/// Every class of blocks by the probe with the rung best for the class: the best
 	/// a choice from the probe alone could do.
-	fn probe_oracle(&self, allowed: usize, rate: f64) -> Vec<usize> {
+	fn probe_oracle(&self, rate: f64) -> Vec<usize> {
 		let class =
 			|row: &Row| PROBE_CLASSES.partition_point(|&bound| bound < row.probes[self.probe]);
 		let best: Vec<usize> = (0..=PROBE_CLASSES.len())
@@ -697,7 +769,7 @@ impl Lab {
 						.map(|row| self.block_cost(row, rung, rate))
 						.sum()
 				};
-				(0..allowed)
+				(0..LADDER.len())
 					.min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
 					.unwrap()
 			})
@@ -738,29 +810,4 @@ fn determination(points: &[(f64, f64)]) -> f64 {
 		yy += (y - mean_y).powi(2);
 	}
 	xy * xy / (xx * yy)
-}
-
-/// Fills in the strongest rung where it was not measured, from the rung below it
-/// scaled as the two compare where both were.
-fn with_strongest_everywhere(mut rows: Vec<Row>) -> Vec<Row> {
-	let strongest = LADDER.len() - 1;
-	let (mut sizes, mut times) = ((0.0, 0.0), (0.0, 0.0));
-	for row in &rows {
-		if let (Some((size, seconds)), Some((below_size, below_seconds))) =
-			(row.rungs[strongest], row.rungs[strongest - 1])
-		{
-			sizes = (sizes.0 + size as f64, sizes.1 + below_size as f64);
-			times = (times.0 + seconds, times.1 + below_seconds);
-		}
-	}
-	for row in &mut rows {
-		if row.rungs[strongest].is_none() {
-			let (size, seconds) = row.rungs[strongest - 1].unwrap();
-			row.rungs[strongest] = Some((
-				(size as f64 * sizes.0 / sizes.1) as usize,
-				seconds * times.0 / times.1,
-			));
-		}
-	}
-	rows
 }

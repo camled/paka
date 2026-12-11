@@ -9,7 +9,7 @@ single file do not touch the rest of the archive.
 
 ## Features
 
-- **Fast packing and extracting** on every core. The presets Fast, Normal, Strong and Maximum choose zstd or
+- **Fast packing and extracting** on every core. The presets Fast, Normal, Good and Strong choose zstd or
   LZMA2 and their setting for each block from its data and from how fast the disk reads it; the Custom preset
   packs every block with one codec, level and block size the user picks. The window offers the preset and the
   settings picked last. While packing and after, the window shows
@@ -31,22 +31,24 @@ single file do not touch the rest of the archive.
 
 ## How the presets choose the codec
 
-The presets do not compress every block with one setting. They choose for each block from six settings, from
-zstd level 3 to LZMA2 at its strongest:
+The presets do not compress every block with one setting. They choose for each block from five settings, from
+zstd level 3 to strong LZMA2:
 
 - **A quick probe** compresses slices spread over the block before it is packed, and tells how well it compresses.
   Blocks that compress alike, whichever file they come from, form a class.
 - **Learning as it packs**: for each class Paka learns, block by block, how small and how fast every setting packs
   it, and now and then tries a block with the setting above and the one below to see whether a move pays off.
-- **Time weighed against size**: Fast spends little time for a smaller archive, Maximum much; `--min-speed` keeps
-  packing at a speed at least.
+- **Time weighed against size**: Fast spends little time for a smaller archive, Strong much, and Normal
+  and Good save a third and two thirds of what Strong saves over Fast, on any kind of data, by sharing its blocks
+  between two settings; none goes on where a second of packing saves too little, which the Custom preset is
+  for. `--min-speed` keeps packing at a speed at least.
 - **The disk's waiting is free**: Paka measures the disk on the first reads, and shows what it measured. While the
-  threads would wait for a slow disk anyway, the codec takes that time for a smaller archive at next to no cost; on
+  threads would wait for a slow disk anyway, the codec takes that time for a smaller archive at no cost; on
   a fast disk, or on data the system has in its cache, it chooses faster settings.
 - **Data that does not compress**, such as photos, videos or archives, is packed with zstd level 5: as fast as
   the fastest setting, yet it finds the same files packed twice.
 - **Block size** follows the data and the threads: from 4 MB to 64 MB, so that every thread has a few blocks, and
-  larger for Strong and Maximum, which compress better in large blocks.
+  larger for Strong, which compresses better in large blocks.
 
 ## Download
 
@@ -77,7 +79,7 @@ paka extract <archive> <destination> [path]... [options]
 |--------------------|-------------------------------------------------------------------------------|
 | `-t, --threads N`  | worker threads; default: one per logical processor                            |
 | `-p, --priority P` | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
-| `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `strong` or `max`, from the fastest packing to the smallest archive; default `normal`. Blocks are sized to the data and the threads, from 4M to 64M |
+| `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `good` or `strong`, from the fastest packing to the smallest archive; default `normal`. Blocks are sized to the data and the threads, from 4M to 64M |
 | `--min-speed SIZE` | with the choice above: keep packing at SIZE a second at least, at the cost of the size of the archive |
 | `-c, --codec C`    | fixed compression, the same for every block, as with `-l` and `-b`, which do not go with `--prefer` and `--min-speed`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
 | `-l, --level L`    | zstd: from -7 (fastest) to 22 (strongest), default 5; lzma: `fast`, `normal`, `strong` or `max`, default `normal` |

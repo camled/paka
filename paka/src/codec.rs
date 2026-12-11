@@ -40,10 +40,11 @@ pub enum CodecSetting {
 /// The settings of LZMA2 worth having, from fastest to strongest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lzma2Level {
-	/// Picks the first match that will do: as fast as Zstandard at level 9, and
-	/// smaller.
+	/// Weighs against each other the matches it finds at the first try: on
+	/// databases most of what normal gains over Zstandard at level 9, in little
+	/// more than half the time.
 	Fast,
-	/// Weighs the matches against each other.
+	/// Looks further for longer matches to weigh.
 	Normal,
 	/// Searches a binary tree for the longest matches: half as fast again.
 	Strong,
@@ -134,7 +135,7 @@ impl Lzma2Level {
 	fn parameters(&self) -> LzmaParameters {
 		match self {
 			Lzma2Level::Fast => LzmaParameters {
-				mode: Mode::Fast,
+				mode: Mode::Normal,
 				finder: MatchFinder::HashChain3,
 				dictionary: 16 * MIB,
 				nice_len: 16,

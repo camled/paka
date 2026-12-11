@@ -24,7 +24,7 @@ use crate::disk_gauge::{DiskGauge, Moment};
 use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
-use crate::ladder::Rung;
+use crate::ladder::{LADDER, Rung};
 use crate::layout::{Piece, Plan, PlannedBlock};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
@@ -136,8 +136,8 @@ impl PackOptions {
 				let largest_block = fixed.block_size as usize;
 				fit_fixed(fixed.codec, self.threads, largest_block, budget).memory(Vec::new())
 			}
-			Compression::Auto(auto) => {
-				let rungs = auto.preference.rungs();
+			Compression::Auto(_) => {
+				let rungs = &LADDER;
 				let fit = fit_auto(rungs, self.threads, LARGEST_AUTO_BLOCK, budget);
 				let left_out = rungs[fit.settings.len()..].iter();
 				fit.memory(left_out.map(|rung| rung.setting).collect())
@@ -454,7 +454,7 @@ fn plan_compression(
 			(Policy::Fixed(fit.settings), fit.workers)
 		}
 		Compression::Auto(auto) => {
-			let rungs = auto.preference.rungs();
+			let rungs = &LADDER;
 			let fit = fit_auto(rungs, threads, largest_block, budget);
 			let tuner = Tuner::new(
 				auto.preference,
@@ -743,12 +743,15 @@ impl<'a> Packer<'a> {
 				None => packer.map(|packer| (packer, None)),
 			}?;
 			if let Some((block, read_time)) = first {
-				packer.compress(&block, read_time)?;
+				packer.compress(&block, read_time, Duration::ZERO)?;
 			}
-			while let Some(block) = self.claim_block() {
-				packer.pack(&block)?;
+			loop {
+				let claimed = Instant::now();
+				let Some(block) = self.claim_block() else {
+					return Ok(());
+				};
+				packer.pack(&block, claimed.elapsed())?;
 			}
-			Ok(())
 		};
 		pack_blocks().inspect_err(|_| {
 			self.has_failed.store(true, Relaxed);
@@ -979,9 +982,10 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		})
 	}
 
-	fn pack(&mut self, block: &PlannedBlock) -> Result<(), Error> {
+	/// Packs a block that planning handed out after `planning_wait`.
+	fn pack(&mut self, block: &PlannedBlock, planning_wait: Duration) -> Result<(), Error> {
 		let read_time = self.read_timed(block);
-		self.compress(block, read_time)
+		self.compress(block, read_time, planning_wait)
 	}
 
 	/// Reads a block into the raw buffer; tells how long that took.
@@ -993,7 +997,12 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 
 	/// Compresses a block read into the raw buffer, in `read_time`, and appends it
 	/// to the archive.
-	fn compress(&mut self, block: &PlannedBlock, read_time: Duration) -> Result<(), Error> {
+	fn compress(
+		&mut self,
+		block: &PlannedBlock,
+		read_time: Duration,
+		planning_wait: Duration,
+	) -> Result<(), Error> {
 		let packer = self.packer;
 		let raw_len = block.raw_len as usize;
 		let compress_started = Instant::now();
@@ -1027,6 +1036,7 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			write_time: write_started.elapsed(),
 			own_write_time,
 			read_end: compress_started - packer.started,
+			planning_wait,
 			is_incompressible: choice.is_incompressible(),
 			is_trial: trial.is_some(),
 			won_trial: setting != choice.setting,
@@ -1069,7 +1079,7 @@ mod tests {
 
 	#[test]
 	fn automatic_compression_leaves_out_strong_settings_before_threads() {
-		let rungs = Preference::Maximum.rungs();
+		let rungs = &LADDER[..];
 		let fastest = fit_auto(&rungs[..1], 1, BLOCK, u64::MAX).per_worker;
 
 		let fit = fit_auto(rungs, 8, BLOCK, 8 * fastest);

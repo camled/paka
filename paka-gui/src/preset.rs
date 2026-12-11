@@ -17,8 +17,8 @@ pub const CUSTOM: FixedCompression = FixedCompression {
 pub enum Preset {
 	Fast,
 	Normal,
+	Good,
 	Strong,
-	Maximum,
 	/// Settings the user chooses, the same for every block.
 	Custom,
 }
@@ -28,8 +28,8 @@ impl Preset {
 	pub const ALL: [Preset; 5] = [
 		Preset::Fast,
 		Preset::Normal,
+		Preset::Good,
 		Preset::Strong,
-		Preset::Maximum,
 		Preset::Custom,
 	];
 
@@ -37,8 +37,8 @@ impl Preset {
 		match self {
 			Preset::Fast => Text::PresetFast,
 			Preset::Normal => Text::PresetNormal,
+			Preset::Good => Text::PresetGood,
 			Preset::Strong => Text::PresetStrong,
-			Preset::Maximum => Text::PresetMaximum,
 			Preset::Custom => Text::PresetCustom,
 		}
 		.load()
@@ -50,8 +50,8 @@ impl Preset {
 		match self {
 			Preset::Fast => Some(Preference::Fast),
 			Preset::Normal => Some(Preference::Normal),
+			Preset::Good => Some(Preference::Good),
 			Preset::Strong => Some(Preference::Strong),
-			Preset::Maximum => Some(Preference::Maximum),
 			Preset::Custom => None,
 		}
 	}

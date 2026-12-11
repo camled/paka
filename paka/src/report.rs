@@ -1,6 +1,7 @@
 //! What the command line and the window both show about an operation: live
 //! statistics while it runs and a summary when it ends.
 
+use std::cmp::Reverse;
 use std::iter;
 use std::time::{Duration, Instant};
 
@@ -340,16 +341,13 @@ fn choices(counters: &Counters) -> Vec<Row> {
 
 /// How fast the disks gave the blocks of every thread reading at once and one
 /// block read alone, how fast the archive took the blocks once it took one, and
-/// how much of the threads' time is spent waiting for them.
+/// how much of the threads' time the codec may take at no cost.
 fn tuning_lines(tuning: Tuning) -> Vec<Row> {
 	let disk = tuning.disk;
 	let archive = tuning
 		.archive_speed
 		.map(|archive_speed| format!("archive: {}", speed(archive_speed)));
-	let waiting = format!(
-		"waiting for the disk: {:.0}%",
-		tuning.free_codec_share * 100.0
-	);
+	let free_codec = format!("free codec time: {:.0}%", tuning.free_codec_share * 100.0);
 	lines(
 		"Disk",
 		[
@@ -358,14 +356,13 @@ fn tuning_lines(tuning: Tuning) -> Vec<Row> {
 		]
 		.into_iter()
 		.chain(archive)
-		.chain([waiting]),
+		.chain([free_codec]),
 	)
 }
 
-/// A row for every setting the blocks were compressed with, but for those that
-/// packed only a trace of the bytes: the bytes it packed and what to.
+/// A row for every setting the blocks were compressed with, from the one that
+/// compressed the most blocks: the bytes it packed and what to.
 fn setting_shares(settings: &[SettingUse]) -> Vec<Row> {
-	let total = settings.iter().map(|used| used.bytes).sum();
 	let share = |used: &SettingUse| Row {
 		mark: Some(Mark::Setting(used.setting)),
 		..Row::new(
@@ -377,10 +374,10 @@ fn setting_shares(settings: &[SettingUse]) -> Vec<Row> {
 			),
 		)
 	};
-	let shown = settings
-		.iter()
-		.filter(|used| is_noticeable(used.bytes, total));
-	labelled("Compression", shown.map(share))
+	labelled(
+		"Compression",
+		most_used_first(settings).into_iter().map(share),
+	)
 }
 
 /// The figures of a finished extraction.
@@ -430,10 +427,12 @@ pub fn line(row: &Row) -> String {
 	format!("{:<LABEL_WIDTH$}{}", row.label, row.value)
 }
 
-/// Whether `bytes` of `total` are more than a trace worth showing: more than half
-/// a percent.
-pub fn is_noticeable(bytes: u64, total: u64) -> bool {
-	bytes > total / 200
+/// The settings from the one that compressed the most blocks; those that compressed
+/// as many keep their order.
+pub fn most_used_first(settings: &[SettingUse]) -> Vec<&SettingUse> {
+	let mut sorted: Vec<_> = settings.iter().collect();
+	sorted.sort_by_key(|used| Reverse(used.blocks));
+	sorted
 }
 
 /// A size with a binary unit, such as `12.4 GB`.
@@ -571,5 +570,24 @@ mod tests {
 	fn a_speed_takes_the_unit_that_suits_it() {
 		let bytes_per_second = 5_358.0 * 1024.0 * 1024.0;
 		assert_eq!(speed(bytes_per_second), "5.2 GB/s");
+	}
+
+	#[test]
+	fn settings_go_from_the_most_blocks_and_ties_keep_their_order() {
+		let used = |level, blocks| SettingUse {
+			setting: CodecSetting::Zstd { level },
+			blocks,
+			bytes: 0,
+			packed_bytes: 0,
+		};
+		let settings = [used(3, 2), used(5, 7), used(9, 2)];
+		let levels: Vec<_> = most_used_first(&settings)
+			.into_iter()
+			.map(|used| used.setting)
+			.collect();
+		assert_eq!(
+			levels,
+			[settings[1], settings[0], settings[2]].map(|used| used.setting)
+		);
 	}
 }

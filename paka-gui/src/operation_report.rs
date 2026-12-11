@@ -5,7 +5,7 @@
 use std::iter;
 use std::time::Duration;
 
-use paka::report::{Mark, Snapshot, average_speed, busy_processors, is_noticeable};
+use paka::report::{Mark, Snapshot, average_speed, busy_processors, most_used_first};
 use paka::{Counters, Failure, SettingUse, Stage, Tuning};
 
 use crate::figures::{NumberFormat, UNKNOWN, clock};
@@ -343,7 +343,8 @@ pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Figure> 
 }
 
 /// How fast the disks gave the blocks of every thread reading at once and one
-/// block read alone, and how much of the threads' time is spent waiting for them.
+/// block read alone, and how much of the threads' time the codec may take at no
+/// cost.
 fn tuning_rows(tuning: Tuning) -> Vec<Row> {
 	let format = NumberFormat::user();
 	let disk = tuning.disk;
@@ -352,7 +353,7 @@ fn tuning_rows(tuning: Tuning) -> Vec<Row> {
 		[
 			Text::AllThreadsValue.format(&[&format.speed(disk.concurrent_speed)]),
 			Text::OneThreadValue.format(&[&format.speed(1.0 / disk.solo_seconds)]),
-			Text::WaitingValue.format(&[&format.share(tuning.free_codec_share)]),
+			Text::FreeCodecValue.format(&[&format.share(tuning.free_codec_share)]),
 		],
 	)
 }
@@ -370,14 +371,10 @@ fn processors_row(cpu_time: Duration, time: Duration) -> Row {
 	)
 }
 
-/// A figure for every setting the blocks were compressed with, marked with its
-/// colour, with the bytes it packed and what to, but for those that packed only a
-/// trace of the bytes; the label of the codecs on the first.
+/// A figure for every setting the blocks were compressed with, from the one that
+/// compressed the most blocks, marked with its colour, with the bytes it packed and
+/// what to; the label of the codecs on the first.
 fn setting_shares(settings: &[SettingUse]) -> Vec<Figure> {
-	let total = settings.iter().map(|used| used.bytes).sum();
-	let shown = settings
-		.iter()
-		.filter(|used| is_noticeable(used.bytes, total));
 	let labels = iter::once(Text::CodecsLabel.load()).chain(iter::repeat(String::new()));
 	let figure = |(label, used): (String, &SettingUse)| Figure {
 		label,
@@ -388,7 +385,7 @@ fn setting_shares(settings: &[SettingUse]) -> Vec<Figure> {
 		}),
 		mark: Some(Mark::Setting(used.setting)),
 	};
-	labels.zip(shown).map(figure).collect()
+	labels.zip(most_used_first(settings)).map(figure).collect()
 }
 
 /// The data a codec, or a setting of one, packed.
@@ -401,18 +398,13 @@ pub struct CodecShare {
 }
 
 /// A row for every codec of `shares`, under its name, with the bytes it packed and
-/// what to, but for those that packed only a trace of the bytes.
+/// what to.
 pub fn codec_shares(shares: &[CodecShare]) -> Vec<Row> {
-	let total: u64 = shares.iter().map(|share| share.bytes).sum();
 	let row = |share: &CodecShare| {
 		let change = size_change(share.bytes, share.packed_bytes);
 		(share.name.clone(), change)
 	};
-	shares
-		.iter()
-		.filter(|share| is_noticeable(share.bytes, total))
-		.map(row)
-		.collect()
+	shares.iter().map(row).collect()
 }
 
 /// The name of the codec of the share, the bytes it packed and what to.

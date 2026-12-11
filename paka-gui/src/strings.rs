@@ -92,7 +92,7 @@ pub enum Text {
 	PresetNormal = 86,
 	PresetStrong = 87,
 	PresetCustom = 88,
-	PresetMaximum = 89,
+	PresetGood = 89,
 	Lzma2Fast = 92,
 	Lzma2Normal = 93,
 	Lzma2Strong = 94,
@@ -116,9 +116,9 @@ pub enum Text {
 	MethodChangesValue = 106,
 	/// `%1` is how fast the disks gave a block read alone.
 	OneThreadValue = 107,
-	/// `%1` is the percent of the threads' time spent waiting for the disks, which
-	/// the codec may take at next to no cost.
-	WaitingValue = 108,
+	/// `%1` is the percent of the threads' time the codec may take at no cost, as
+	/// it hides in waiting for the disks or the archive.
+	FreeCodecValue = 108,
 	/// The stage of an operation asked to stop, until it stops.
 	StageCancelling = 109,
 	/// Why a file was skipped: it changed after it was listed.

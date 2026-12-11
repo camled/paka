@@ -54,7 +54,7 @@ Options of extract:
 
 Options of pack:
       --prefer P           how the codec of each block is chosen from its data:
-                           fast, normal, strong or max, from the fastest packing to
+                           fast, normal, good or strong, from the fastest packing to
                            the smallest archive; default normal
       --min-speed SIZE     keep packing at SIZE a second at least, at the cost of
                            the size of the archive

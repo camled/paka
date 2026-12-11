@@ -26,8 +26,8 @@ pub struct CompressionChoice {
 }
 
 impl CompressionChoice {
-	/// The choice kept last; `None` before the first, or for one this version
-	/// cannot read.
+	/// The choice kept last; `None` before the first, or when what is kept does
+	/// not read as one.
 	pub fn remembered() -> Result<Option<Self>> {
 		Ok(registry::text(VALUE)?.as_deref().and_then(parse))
 	}
@@ -55,12 +55,10 @@ impl fmt::Display for CompressionChoice {
 	}
 }
 
-/// Reads a choice as [`CompressionChoice`] writes it, or as earlier versions
-/// wrote it, with whether the user wanted long distance matching last.
+/// Reads a choice as [`CompressionChoice`] writes it.
 fn parse(text: &str) -> Option<CompressionChoice> {
 	let words: Vec<&str> = text.split(' ').collect();
-	let ([preset, codec, level, block_size] | [preset, codec, level, block_size, _]) = words[..]
-	else {
+	let [preset, codec, level, block_size] = words[..] else {
 		return None;
 	};
 	let codec = match codec {
@@ -106,23 +104,12 @@ mod tests {
 	#[test]
 	fn a_kept_choice_of_lzma2_reads_back_the_same() {
 		let choice = CompressionChoice {
-			preset: Preset::Maximum,
+			preset: Preset::Strong,
 			codec: CodecSetting::Lzma2(Lzma2Level::Strong),
 			block_size: 256 << 20,
 		};
 
 		assert_eq!(parse(&choice.to_string()), Some(choice));
-	}
-
-	#[test]
-	fn a_choice_kept_with_long_distance_matching_reads_without_it() {
-		let choice = CompressionChoice {
-			preset: Preset::Custom,
-			codec: CodecSetting::Zstd { level: 5 },
-			block_size: 64 << 20,
-		};
-
-		assert_eq!(parse("custom zstd 5 67108864 false"), Some(choice));
 	}
 
 	#[test]

@@ -161,6 +161,9 @@ pub(crate) struct BlockReport {
 	pub own_write_time: Duration,
 	/// When the read of the block ended, since packing began.
 	pub read_end: Duration,
+	/// The time the thread waited for planning to hand the block out: blocks are
+	/// planned as comparing settles which files are copies of others.
+	pub planning_wait: Duration,
 	/// Whether the block hardly compresses.
 	pub is_incompressible: bool,
 	/// Whether the block was compressed with a neighbouring setting as well.

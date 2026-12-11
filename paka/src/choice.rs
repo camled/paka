@@ -7,27 +7,29 @@ use std::sync::Mutex;
 use crate::codec::CodecSetting;
 use crate::disk_gauge::DiskSpeed;
 use crate::error::Error;
-use crate::ladder::{LADDER, Rung};
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
 use crate::tuner::{Advice, Measurement, Tuner};
 
 const POISONED: &str = "a packing thread panicked while holding the tuner";
-const MEGABYTE: f64 = 1e6;
 
 /// How the automatic choice weighs the time packing takes against the size of the
-/// archive.
+/// archive: the two in between are even steps from the fast choice to the strong
+/// one on any kind of data, which no price of a second gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preference {
 	/// A second of packing has to save 300 MB.
 	Fast,
-	/// A second of packing has to save 20 MB.
+	/// Saves a third of what the strong choice saves over the fast one, in the
+	/// least time that takes.
 	Normal,
-	/// A second of packing has to save 3 MB.
+	/// Saves two thirds of what the strong choice saves over the fast one, in the
+	/// least time that takes.
+	Good,
+	/// A second of packing has to save 3 MB. Past it a second saves too little on
+	/// any kind of data to be worth it; the smallest archive at any cost of time is
+	/// what the fixed settings are for.
 	Strong,
-	/// A second of packing has to save 0.3 MB; only this preference takes the
-	/// strongest setting, which takes the most memory.
-	Maximum,
 }
 
 impl Preference {
@@ -35,8 +37,8 @@ impl Preference {
 	pub const ALL: [Preference; 4] = [
 		Preference::Fast,
 		Preference::Normal,
+		Preference::Good,
 		Preference::Strong,
-		Preference::Maximum,
 	];
 
 	/// The name a preference goes by on the command line.
@@ -44,18 +46,19 @@ impl Preference {
 		match self {
 			Preference::Fast => "fast",
 			Preference::Normal => "normal",
+			Preference::Good => "good",
 			Preference::Strong => "strong",
-			Preference::Maximum => "max",
 		}
 	}
 
-	/// The bytes a second of packing has to save to be worth it.
-	pub(crate) fn rate(&self) -> f64 {
+	/// The share of what the strong choice saves over the fast one that the
+	/// preference goes for.
+	pub(crate) fn gain_share(&self) -> f64 {
 		match self {
-			Preference::Fast => 300.0 * MEGABYTE,
-			Preference::Normal => 20.0 * MEGABYTE,
-			Preference::Strong => 3.0 * MEGABYTE,
-			Preference::Maximum => 0.3 * MEGABYTE,
+			Preference::Fast => 0.0,
+			Preference::Normal => 1.0 / 3.0,
+			Preference::Good => 2.0 / 3.0,
+			Preference::Strong => 1.0,
 		}
 	}
 
@@ -64,16 +67,8 @@ impl Preference {
 	/// than the threads finishing apart costs them.
 	pub(crate) fn blocks_per_thread(&self) -> u64 {
 		match self {
-			Preference::Fast | Preference::Normal => 4,
-			Preference::Strong | Preference::Maximum => 2,
-		}
-	}
-
-	/// The rungs the choice may take, from the fastest.
-	pub(crate) fn rungs(&self) -> &'static [Rung] {
-		match self {
-			Preference::Maximum => &LADDER,
-			_ => &LADDER[..LADDER.len() - 1],
+			Preference::Fast | Preference::Normal | Preference::Good => 4,
+			Preference::Strong => 2,
 		}
 	}
 }
@@ -94,7 +89,7 @@ impl FromStr for Preference {
 			.find(|preference| preference.name() == text)
 			.ok_or_else(|| {
 				Error::argument(format!(
-					"Unknown preference: {text}; expected fast, normal, strong or max"
+					"Unknown preference: {text}; expected fast, normal, good or strong"
 				))
 			})
 	}
@@ -257,16 +252,6 @@ mod tests {
 	#[test]
 	fn of_equal_estimates_the_first_is_taken() {
 		assert_eq!(choose([FAST, FAST], 1e6), 0);
-	}
-
-	#[test]
-	fn only_the_maximum_preference_takes_the_strongest_rung() {
-		assert!(
-			Preference::ALL[..3]
-				.iter()
-				.all(|preference| preference.rungs().len() < LADDER.len())
-		);
-		assert_eq!(Preference::Maximum.rungs().len(), LADDER.len());
 	}
 
 	#[test]
