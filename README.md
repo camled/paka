@@ -31,7 +31,7 @@ single file do not touch the rest of the archive.
 
 ## How the presets choose the codec
 
-The presets do not compress every block with one setting. They choose for each block from five settings, from
+The presets do not compress every block with one setting. They choose for each block from six settings, from
 zstd level 3 to strong LZMA2:
 
 - **A quick probe** compresses slices spread over the block before it is packed, and tells how well it compresses.
