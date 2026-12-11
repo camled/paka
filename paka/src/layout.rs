@@ -272,13 +272,10 @@ fn describe(scan: &Scan, blocks: BlockSizes) -> Result<Index, Error> {
 	for source in scan.files() {
 		index.paths.push(source.path())?;
 		index.lengths.push(source.size());
-		index.modified.push(source.modified);
-		index.attributes.push(source.attributes);
+		index.stamps.push(source.stamp);
 	}
 	for directory in scan.directories() {
-		index
-			.directories
-			.push(&directory.path, directory.modified, directory.attributes)?;
+		index.directories.push(&directory.path, directory.stamp)?;
 	}
 	for link in scan.links() {
 		index

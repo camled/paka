@@ -9,7 +9,7 @@ use crate::error::{Error, Failure, FileChanged, InvalidInput, IoAction, SkipReas
 use crate::format::{Index, LinkKind, NO_BLOCK, is_safe_component, is_safe_path};
 use crate::path_key::{Entry, PathKey, first_clash};
 use crate::progress::{Progress, Stage};
-use crate::win32::{self, FILE_ATTRIBUTE_DIRECTORY};
+use crate::win32::{self, FILE_ATTRIBUTE_DIRECTORY, Stamp};
 use crate::workers;
 
 const POISONED: &str = "a scanning thread panicked while holding a lock";
@@ -19,8 +19,7 @@ pub struct SourceFile {
 	root: u32,
 	path: String,
 	size: u64,
-	pub(crate) modified: u64,
-	pub(crate) attributes: u32,
+	pub(crate) stamp: Stamp,
 }
 
 impl SourceFile {
@@ -40,8 +39,7 @@ impl SourceFile {
 			root: place.root,
 			path: place.archive_path,
 			size: metadata.len(),
-			modified: metadata.last_write_time(),
-			attributes: metadata.file_attributes(),
+			stamp: Stamp::of(metadata),
 		}
 	}
 
@@ -49,7 +47,7 @@ impl SourceFile {
 	/// found it.
 	fn unchanged(&self, source: File) -> io::Result<File> {
 		let metadata = source.metadata()?;
-		if metadata.len() != self.size || metadata.last_write_time() != self.modified {
+		if metadata.len() != self.size || metadata.last_write_time() != self.stamp.modified {
 			return Err(io::Error::other(FileChanged));
 		}
 		Ok(source)
@@ -59,8 +57,7 @@ impl SourceFile {
 /// A directory found by [`scan`].
 pub(crate) struct SourceDirectory {
 	pub path: String,
-	pub modified: u64,
-	pub attributes: u32,
+	pub stamp: Stamp,
 }
 
 /// A link found by [`scan`], which did not follow it.
@@ -503,8 +500,7 @@ impl<'a> Walker<'a> {
 			if !place.archive_path.is_empty() {
 				self.found.directories.push(SourceDirectory {
 					path: place.archive_path.clone(),
-					modified: metadata.last_write_time(),
-					attributes: metadata.file_attributes(),
+					stamp: Stamp::of(metadata),
 				});
 			}
 			self.subdirectories.push(PendingDirectory {

@@ -33,6 +33,7 @@ use std::mem;
 
 use crate::error::{Error, InvalidInput};
 use crate::path_key::{Entry, PathKey, first_clash};
+use crate::win32::Stamp;
 
 /// Length of the header: [`MAGIC`], [`VERSION`] as a 32-bit number and the length
 /// of the archive as a 64-bit number.
@@ -50,9 +51,9 @@ const FOOTER_MAGIC: [u8; 8] = *b"\0\0\0\x01AKAP";
 pub(crate) const MAX_BLOCK_LEN: u32 = 1 << 30;
 /// Encoded sizes of the fixed-width parts of the index.
 const COUNTS_LEN: usize = 10 * 4;
-const FILE_RECORD_LEN: usize = 4 + 8 + 8 + 4 + 4 + 4;
+const FILE_RECORD_LEN: usize = 4 + 8 + 8 + 8 + 4 + 4 + 4;
 const BLOCK_RECORD_LEN: usize = 8 + 4 + 4 + 1;
-const DIRECTORY_RECORD_LEN: usize = 4 + 8 + 4;
+const DIRECTORY_RECORD_LEN: usize = 4 + 8 + 8 + 4;
 const LINK_RECORD_LEN: usize = 4 + 4 + 1 + 1;
 
 /// The header of an archive of `len` bytes that this version writes.
@@ -200,21 +201,58 @@ pub(crate) fn is_safe_path(path: &str) -> bool {
 	path.split('\\').all(is_safe_component)
 }
 
-/// The directories that were packed, each with its time and attributes: those
-/// with nothing in them come back too.
+/// The times and the attributes of files or of directories, a column of each.
 #[derive(Default)]
-pub(crate) struct Directories {
-	pub paths: PathPool,
+pub(crate) struct Stamps {
+	/// Creation times in FILETIME units.
+	pub created: Vec<u64>,
 	/// Modification times in FILETIME units.
 	pub modified: Vec<u64>,
 	pub attributes: Vec<u32>,
 }
 
+impl Stamps {
+	pub fn push(&mut self, stamp: Stamp) {
+		self.created.push(stamp.created);
+		self.modified.push(stamp.modified);
+		self.attributes.push(stamp.attributes);
+	}
+
+	pub fn get(&self, at: usize) -> Stamp {
+		Stamp {
+			created: self.created[at],
+			modified: self.modified[at],
+			attributes: self.attributes[at],
+		}
+	}
+
+	fn encode_into(&self, out: &mut Vec<u8>) {
+		put(out, &self.created, u64::to_le_bytes);
+		put(out, &self.modified, u64::to_le_bytes);
+		put(out, &self.attributes, u32::to_le_bytes);
+	}
+
+	fn decode(reader: &mut Reader, count: u32) -> Result<Self, Error> {
+		Ok(Stamps {
+			created: reader.numbers(count, u64::from_le_bytes)?,
+			modified: reader.numbers(count, u64::from_le_bytes)?,
+			attributes: reader.numbers(count, u32::from_le_bytes)?,
+		})
+	}
+}
+
+/// The directories that were packed, each with its times and attributes: those
+/// with nothing in them come back too.
+#[derive(Default)]
+pub(crate) struct Directories {
+	pub paths: PathPool,
+	pub stamps: Stamps,
+}
+
 impl Directories {
-	pub fn push(&mut self, path: &str, modified: u64, attributes: u32) -> Result<(), Error> {
+	pub fn push(&mut self, path: &str, stamp: Stamp) -> Result<(), Error> {
 		self.paths.push(path)?;
-		self.modified.push(modified);
-		self.attributes.push(attributes);
+		self.stamps.push(stamp);
 		Ok(())
 	}
 
@@ -223,11 +261,7 @@ impl Directories {
 	}
 
 	fn push_from(&mut self, source: &Directories, at: usize) -> Result<(), Error> {
-		self.push(
-			source.paths.get(at),
-			source.modified[at],
-			source.attributes[at],
-		)
+		self.push(source.paths.get(at), source.stamps.get(at))
 	}
 }
 
@@ -345,9 +379,7 @@ pub(crate) struct Index {
 	pub chunk_len: u32,
 	pub paths: PathPool,
 	pub lengths: Vec<u64>,
-	/// Modification times in FILETIME units.
-	pub modified: Vec<u64>,
-	pub attributes: Vec<u32>,
+	pub stamps: Stamps,
 	/// First block of each file, or [`NO_BLOCK`].
 	pub file_block: Vec<u32>,
 	/// Position of each file's data within its shared block.
@@ -369,8 +401,7 @@ impl Index {
 			chunk_len,
 			paths: PathPool::default(),
 			lengths: Vec::new(),
-			modified: Vec::new(),
-			attributes: Vec::new(),
+			stamps: Stamps::default(),
 			file_block: Vec::new(),
 			file_offset: Vec::new(),
 			block_position: Vec::new(),
@@ -485,8 +516,7 @@ impl Index {
 		Ok(Index {
 			paths: kept.paths,
 			lengths: kept.lengths,
-			modified: kept.modified,
-			attributes: kept.attributes,
+			stamps: kept.stamps,
 			file_block: kept.file_block,
 			file_offset: kept.file_offset,
 			..self
@@ -498,8 +528,7 @@ impl Index {
 		let file = file as usize;
 		self.paths.push(source.paths.get(file))?;
 		self.lengths.push(source.lengths[file]);
-		self.modified.push(source.modified[file]);
-		self.attributes.push(source.attributes[file]);
+		self.stamps.push(source.stamps.get(file));
 		self.file_block.push(match source.file_block[file] {
 			NO_BLOCK => NO_BLOCK,
 			block => block + first_block,
@@ -528,8 +557,7 @@ impl Index {
 		);
 		put(&mut out, &self.paths.ends, u32::to_le_bytes);
 		put(&mut out, &self.lengths, u64::to_le_bytes);
-		put(&mut out, &self.modified, u64::to_le_bytes);
-		put(&mut out, &self.attributes, u32::to_le_bytes);
+		self.stamps.encode_into(&mut out);
 		put(&mut out, &self.file_block, u32::to_le_bytes);
 		put(&mut out, &self.file_offset, u32::to_le_bytes);
 		put(&mut out, &self.block_position, u64::to_le_bytes);
@@ -537,8 +565,7 @@ impl Index {
 		put(&mut out, &self.block_raw, u32::to_le_bytes);
 		put(&mut out, &self.block_codec, |codec| [codec as u8]);
 		put(&mut out, &self.directories.paths.ends, u32::to_le_bytes);
-		put(&mut out, &self.directories.modified, u64::to_le_bytes);
-		put(&mut out, &self.directories.attributes, u32::to_le_bytes);
+		self.directories.stamps.encode_into(&mut out);
 		put(&mut out, &self.links.paths.ends, u32::to_le_bytes);
 		put(&mut out, &self.links.targets.ends, u32::to_le_bytes);
 		put(&mut out, &self.links.kinds, |kind| [kind as u8]);
@@ -584,8 +611,7 @@ impl Index {
 		let link_targets_len = reader.number(u32::from_le_bytes)?;
 		let path_ends = reader.numbers(files, u32::from_le_bytes)?;
 		let lengths = reader.numbers(files, u64::from_le_bytes)?;
-		let modified = reader.numbers(files, u64::from_le_bytes)?;
-		let attributes = reader.numbers(files, u32::from_le_bytes)?;
+		let stamps = Stamps::decode(&mut reader, files)?;
 		let file_block = reader.numbers(files, u32::from_le_bytes)?;
 		let file_offset = reader.numbers(files, u32::from_le_bytes)?;
 		let block_position = reader.numbers(blocks, u64::from_le_bytes)?;
@@ -593,8 +619,7 @@ impl Index {
 		let block_raw = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_codec = reader.numbers(blocks, u8::from_le_bytes)?;
 		let directory_ends = reader.numbers(directories, u32::from_le_bytes)?;
-		let directory_modified = reader.numbers(directories, u64::from_le_bytes)?;
-		let directory_attributes = reader.numbers(directories, u32::from_le_bytes)?;
+		let directory_stamps = Stamps::decode(&mut reader, directories)?;
 		let link_path_ends = reader.numbers(links, u32::from_le_bytes)?;
 		let link_target_ends = reader.numbers(links, u32::from_le_bytes)?;
 		let link_kinds = reader.numbers(links, u8::from_le_bytes)?;
@@ -607,8 +632,7 @@ impl Index {
 				ends: path_ends,
 			},
 			lengths,
-			modified,
-			attributes,
+			stamps,
 			file_block,
 			file_offset,
 			block_position,
@@ -623,8 +647,7 @@ impl Index {
 					text: reader.text(directories_len)?,
 					ends: directory_ends,
 				},
-				modified: directory_modified,
-				attributes: directory_attributes,
+				stamps: directory_stamps,
 			},
 			links: Links {
 				paths: PathPool {
@@ -814,8 +837,7 @@ mod tests {
 		let mut index = Index::new(1 << 20, 4 << 20);
 		index.paths.push(path).unwrap();
 		index.lengths.push(3);
-		index.modified.push(0);
-		index.attributes.push(0);
+		index.stamps.push(Stamp::default());
 		index.file_block.push(0);
 		index.file_offset.push(0);
 		index.block_raw.push(3);
@@ -832,8 +854,7 @@ mod tests {
 		for (number, &(len, first_block)) in files.iter().enumerate() {
 			index.paths.push(&format!("file{number}")).unwrap();
 			index.lengths.push(len);
-			index.modified.push(0);
-			index.attributes.push(0);
+			index.stamps.push(Stamp::default());
 			index.file_block.push(first_block);
 			index.file_offset.push(0);
 		}
@@ -940,7 +961,12 @@ mod tests {
 	#[test]
 	fn directories_and_links_survive_encoding() {
 		let mut index = index_with_one_file("file.txt");
-		index.directories.push("hidden", 7, 2).unwrap();
+		let stamp = Stamp {
+			created: 5,
+			modified: 7,
+			attributes: 2,
+		};
+		index.directories.push("hidden", stamp).unwrap();
 		index
 			.links
 			.push("link", LinkKind::Directory, "hidden", true)
@@ -949,13 +975,7 @@ mod tests {
 		let decoded = decode(&index).unwrap();
 
 		assert_eq!(decoded.directories.paths.get(0), "hidden");
-		assert_eq!(
-			(
-				decoded.directories.modified[0],
-				decoded.directories.attributes[0]
-			),
-			(7, 2)
-		);
+		assert_eq!(decoded.directories.stamps.get(0), stamp);
 		assert_eq!(
 			(decoded.links.paths.get(0), decoded.links.target(0)),
 			("link", "hidden")

@@ -74,7 +74,7 @@ pub(crate) fn of(index: &Index, originals: &[u32], archive_size: u64) -> Statist
 		duplicate_size,
 		archive_size,
 		codecs: codec_uses(index),
-		modified: modified_range(&index.modified),
+		modified: modified_range(&index.stamps.modified),
 		has_unknown_sections: index.has_unknown_sections,
 	}
 }

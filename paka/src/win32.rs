@@ -1,11 +1,11 @@
 //! The only place in the library that calls Win32 directly.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::mem;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{self, Component, Path, PathBuf, Prefix};
 use std::ptr;
@@ -177,21 +177,49 @@ fn rename_over(file: &File, path: &Path) -> io::Result<()> {
 	}
 }
 
-/// Gives the file its modification time (in FILETIME units) and attributes in one call.
-pub(crate) fn stamp(file: &File, modified: u64, attributes: u32) -> io::Result<()> {
-	let restored = attributes & RESTORED_ATTRIBUTES;
-	let information = FILE_BASIC_INFO {
-		CreationTime: 0,
-		LastAccessTime: 0,
-		LastWriteTime: modified as i64,
-		ChangeTime: 0,
-		FileAttributes: if restored == 0 {
-			FILE_ATTRIBUTE_NORMAL
-		} else {
-			restored
-		},
-	};
-	set_information(file, FileBasicInfo, &information)
+/// What a file or a directory carries besides its contents: when it was created
+/// and modified, in FILETIME units, and its Windows attributes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stamp {
+	pub created: u64,
+	pub modified: u64,
+	pub attributes: u32,
+}
+
+impl Stamp {
+	pub fn of(metadata: &Metadata) -> Self {
+		Stamp {
+			created: metadata.creation_time(),
+			modified: metadata.last_write_time(),
+			attributes: metadata.file_attributes(),
+		}
+	}
+
+	/// Gives the file the times and the attributes in one call.
+	pub fn give_to(&self, file: &File) -> io::Result<()> {
+		let restored = self.attributes & RESTORED_ATTRIBUTES;
+		let information = FILE_BASIC_INFO {
+			CreationTime: self.created as i64,
+			LastAccessTime: 0,
+			LastWriteTime: self.modified as i64,
+			ChangeTime: 0,
+			FileAttributes: if restored == 0 {
+				FILE_ATTRIBUTE_NORMAL
+			} else {
+				restored
+			},
+		};
+		set_information(file, FileBasicInfo, &information)
+	}
+
+	/// Gives the directory at the path the times and the attributes.
+	pub fn give_to_directory(&self, path: &Path) -> io::Result<()> {
+		let directory = OpenOptions::new()
+			.access_mode(FILE_WRITE_ATTRIBUTES)
+			.custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+			.open(path)?;
+		self.give_to(&directory)
+	}
 }
 
 /// Gives the current process, all of its threads included, the priority class
@@ -428,15 +456,6 @@ fn open_link(path: &Path, access: u32) -> io::Result<File> {
 		.access_mode(access)
 		.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
 		.open(path)
-}
-
-/// Gives a directory its modification time (in FILETIME units) and attributes.
-pub(crate) fn stamp_directory(path: &Path, modified: u64, attributes: u32) -> io::Result<()> {
-	let directory = OpenOptions::new()
-		.access_mode(FILE_WRITE_ATTRIBUTES)
-		.custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-		.open(path)?;
-	stamp(&directory, modified, attributes)
 }
 
 /// Opens a directory so that files can be created in it with [`create_pending_in`].

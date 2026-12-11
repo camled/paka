@@ -38,6 +38,8 @@ pub struct Entry<'a> {
 	pub path: &'a str,
 	/// Size in bytes.
 	pub size: u64,
+	/// Creation time in FILETIME units.
+	pub created: u64,
 	/// Modification time in FILETIME units.
 	pub modified: u64,
 	/// Windows file attributes.
@@ -99,8 +101,9 @@ impl Archive {
 		Entry {
 			path: self.index.paths.get(position),
 			size: self.index.lengths[position],
-			modified: self.index.modified[position],
-			attributes: self.index.attributes[position],
+			created: self.index.stamps.created[position],
+			modified: self.index.stamps.modified[position],
+			attributes: self.index.stamps.attributes[position],
 			is_stored: self.index.file_block[position] != NO_BLOCK,
 		}
 	}

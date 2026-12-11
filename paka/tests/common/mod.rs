@@ -5,10 +5,11 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt;
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use paka::{
 	Archive, CodecSetting, Compression, ExistingFiles, ExtractOptions, Failure, FixedCompression,
@@ -79,6 +80,19 @@ impl Fixture {
 
 	pub fn create_directory(&self, relative: &str) {
 		fs::create_dir_all(self.path(relative)).expect("a directory can be created");
+	}
+
+	/// Says that the file or directory at `path` was created at the time.
+	pub fn set_created(&self, path: &str, created: SystemTime) {
+		const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+		// Lets a directory be opened too.
+		const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+		let entry = OpenOptions::new()
+			.access_mode(FILE_WRITE_ATTRIBUTES)
+			.custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+			.open(self.path(path));
+		let times = FileTimes::new().set_created(created);
+		entry.unwrap().set_times(times).unwrap();
 	}
 
 	/// Hides the file or directory at `path`.

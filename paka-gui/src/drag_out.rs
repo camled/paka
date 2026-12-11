@@ -31,9 +31,9 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{
-	CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, FD_ATTRIBUTES, FD_FILESIZE, FD_PROGRESSUI,
-	FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW, IDataObjectAsyncCapability,
-	IDataObjectAsyncCapability_Impl, SHCreateStdEnumFmtEtc,
+	CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, FD_ATTRIBUTES, FD_CREATETIME, FD_FILESIZE,
+	FD_PROGRESSUI, FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW,
+	IDataObjectAsyncCapability, IDataObjectAsyncCapability_Impl, SHCreateStdEnumFmtEtc,
 };
 use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
 
@@ -67,6 +67,7 @@ struct Item {
 	/// The archived file; `None` for a directory.
 	file: Option<u32>,
 	size: u64,
+	created: u64,
 	modified: u64,
 	attributes: u32,
 }
@@ -94,6 +95,7 @@ fn items(archive: &Archive, files: &[u32]) -> std::result::Result<Vec<Item>, Str
 					name: utf16_name(directory)?,
 					file: None,
 					size: 0,
+					created: entry.created,
 					modified: entry.modified,
 					attributes: FILE_ATTRIBUTE_DIRECTORY.0,
 				});
@@ -104,6 +106,7 @@ fn items(archive: &Archive, files: &[u32]) -> std::result::Result<Vec<Item>, Str
 			name: utf16_name(relative)?,
 			file: Some(*file),
 			size: entry.size,
+			created: entry.created,
 			modified: entry.modified,
 			attributes: entry.attributes,
 		});
@@ -213,6 +216,7 @@ impl VirtualFiles {
 		let Some(Item {
 			file: Some(file),
 			size,
+			created,
 			modified,
 			..
 		}) = item
@@ -223,6 +227,7 @@ impl VirtualFiles {
 			reader: Arc::clone(&self.reader),
 			file: *file,
 			size: *size,
+			created: *created,
 			modified: *modified,
 			position: AtomicU64::new(0),
 		}
@@ -244,6 +249,7 @@ fn describe(item: &Item) -> FILEDESCRIPTORW {
 		dwFlags: [
 			FD_ATTRIBUTES,
 			FD_FILESIZE,
+			FD_CREATETIME,
 			FD_WRITESTIME,
 			FD_PROGRESSUI,
 			FD_UNICODE,
@@ -251,6 +257,7 @@ fn describe(item: &Item) -> FILEDESCRIPTORW {
 		.iter()
 		.fold(0, |flags, flag| flags | flag.0 as u32),
 		dwFileAttributes: item.attributes,
+		ftCreationTime: filetime(item.created),
 		ftLastWriteTime: filetime(item.modified),
 		nFileSizeHigh: (item.size >> 32) as u32,
 		nFileSizeLow: item.size as u32,
@@ -373,6 +380,7 @@ struct FileStream {
 	reader: Arc<Mutex<ContentReader>>,
 	file: u32,
 	size: u64,
+	created: u64,
 	modified: u64,
 	position: AtomicU64,
 }
@@ -480,6 +488,7 @@ impl IStream_Impl for FileStream_Impl {
 				r#type: STGTY_STREAM.0 as u32,
 				cbSize: self.size,
 				mtime: filetime(self.modified),
+				ctime: filetime(self.created),
 				..Default::default()
 			};
 		}
@@ -513,7 +522,25 @@ impl IDropSource_Impl for DropSource_Impl {
 
 #[cfg(test)]
 mod tests {
-	use super::common_directory;
+	use super::*;
+
+	#[test]
+	fn a_described_file_carries_its_creation_time() {
+		let item = Item {
+			name: Vec::new(),
+			file: Some(0),
+			size: 0,
+			created: 5 << 32 | 7,
+			modified: 0,
+			attributes: 0,
+		};
+
+		let descriptor = describe(&item);
+
+		let created = descriptor.ftCreationTime;
+		assert_ne!(descriptor.dwFlags & FD_CREATETIME.0 as u32, 0);
+		assert_eq!((created.dwHighDateTime, created.dwLowDateTime), (5, 7));
+	}
 
 	#[test]
 	fn common_directory_is_the_deepest_one_holding_all_paths() {

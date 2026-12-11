@@ -43,6 +43,23 @@ fn files_are_numbered_in_path_order() {
 }
 
 #[test]
+fn an_entry_tells_the_creation_time() {
+	let fixture = Fixture::new();
+	let seconds = 1_400_000_000;
+	let created = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+	fixture.write("source\\file.bin", b"contents");
+	fixture.set_created("source\\file.bin", created);
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(
+		archive.entry(0).created,
+		(seconds + FILETIME_EPOCH_OFFSET) * FILETIME_UNITS_PER_SECOND
+	);
+}
+
+#[test]
 fn an_entry_tells_the_size_and_the_modification_time() {
 	let fixture = Fixture::new();
 	let seconds = 1_500_000_000;

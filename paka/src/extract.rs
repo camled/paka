@@ -278,7 +278,7 @@ impl Extractor<'_> {
 	}
 
 	/// The directories among these that are not at the destination. One that is
-	/// there keeps its time and attributes: they are not the archive's to change.
+	/// there keeps its times and attributes: they are not the archive's to change.
 	fn missing(&self, directories: &[u32]) -> Vec<u32> {
 		let paths = &self.archive.index.directories.paths;
 		let is_missing =
@@ -286,21 +286,16 @@ impl Extractor<'_> {
 		directories.iter().filter(is_missing).copied().collect()
 	}
 
-	/// Creates the directories that are not there yet and gives each its time and
-	/// attributes, those below before those above them.
+	/// Creates the directories that are not there yet and gives each its times
+	/// and attributes, those below before those above them.
 	fn restore_directories(&self, directories: &[u32]) {
 		let stored = &self.archive.index.directories;
 		for &number in directories.iter().rev() {
 			let number = number as usize;
 			let path = stored.paths.get(number);
 			let directory = self.destination.join(path);
-			let restored = fs::create_dir_all(&directory).and_then(|()| {
-				win32::stamp_directory(
-					&directory,
-					stored.modified[number],
-					stored.attributes[number],
-				)
-			});
+			let restored = fs::create_dir_all(&directory)
+				.and_then(|()| stored.stamps.get(number).give_to_directory(&directory));
 			if let Err(error) = restored {
 				self.fail(path, SkipReason::of(&error));
 			}
@@ -438,15 +433,11 @@ impl Extractor<'_> {
 		}
 	}
 
-	/// Gives a written file its time and attributes and makes it permanent under
+	/// Gives a written file its times and attributes and makes it permanent under
 	/// its name; a file that cannot be given them is not kept.
 	fn commit(&self, output: &Output, file: u32) -> io::Result<()> {
-		let index = &self.archive.index;
-		win32::stamp(
-			&output.file,
-			index.modified[file as usize],
-			index.attributes[file as usize],
-		)?;
+		let stamp = self.archive.index.stamps.get(file as usize);
+		stamp.give_to(&output.file)?;
 		match output.replaces_existing {
 			true => win32::keep_in_place_of(&output.file, &self.target_path(file)),
 			false => win32::keep(&output.file),

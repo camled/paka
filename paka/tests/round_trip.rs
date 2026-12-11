@@ -389,6 +389,39 @@ fn files_named_like_devices_are_restored_byte_for_byte() {
 }
 
 #[test]
+fn the_creation_time_of_a_file_is_restored() {
+	let fixture = Fixture::new();
+	let created = SystemTime::UNIX_EPOCH + Duration::from_secs(900_000_000);
+	fixture.write("source\\small.txt", b"contents");
+	fixture.write("source\\large.bin", &data(CHUNK + 1, 1));
+	for path in ["source\\small.txt", "source\\large.bin"] {
+		fixture.set_created(path, created);
+	}
+
+	fixture.pack();
+	fixture.extract_all();
+
+	for name in ["small.txt", "large.bin"] {
+		let extracted = fixture.path("extracted\\source").join(name);
+		assert_eq!(fs::metadata(extracted).unwrap().created().unwrap(), created);
+	}
+}
+
+#[test]
+fn the_creation_time_of_a_directory_is_restored() {
+	let fixture = Fixture::new();
+	let created = SystemTime::UNIX_EPOCH + Duration::from_secs(900_000_000);
+	fixture.write("source\\directory\\file.txt", b"contents");
+	fixture.set_created("source\\directory", created);
+
+	fixture.pack();
+	fixture.extract_all();
+
+	let extracted = fixture.path("extracted\\source\\directory");
+	assert_eq!(fs::metadata(extracted).unwrap().created().unwrap(), created);
+}
+
+#[test]
 fn the_modification_time_is_restored() {
 	let fixture = Fixture::new();
 	let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
