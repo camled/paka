@@ -42,6 +42,7 @@ use crate::extract_window;
 use crate::file_icons::FileIcons;
 use crate::layout::{Frame, GAP, LABEL_GAP, MARGIN, ROW_HEIGHT, SECTION_GAP};
 use crate::listing::{self, COLUMN_COUNT, Listing, Place, Sorting, columns};
+use crate::opened_files::{self, OpenedFiles, WM_FILE_COPIED};
 use crate::placement::Memory;
 use crate::popup_menu::{self, Choice};
 use crate::rows::Row;
@@ -172,6 +173,7 @@ struct MainWindow {
 	/// The pixels of the top of the panel that are out of sight.
 	scrolled: Cell<i32>,
 	listing: RefCell<Option<Listing>>,
+	opened: OpenedFiles,
 	fonts: Fonts,
 }
 
@@ -190,6 +192,7 @@ impl Handler for MainWindow {
 				let dropped = take_dropped(HDROP(wparam.0 as _));
 				dialogs::show_failure(self.window, self.open_dropped(dropped));
 			}
+			WM_FILE_COPIED => dialogs::show_failure(self.window, self.open_copied(lparam)),
 			WM_SIZE => self.lay_out(),
 			WM_SETCURSOR => return self.point_at_type(),
 			WM_TIMER if wparam.0 == SELECTION_TIMER => self.show_selected_part(),
@@ -252,6 +255,7 @@ impl MainWindow {
 			panel_scroll_bar: Control::scroll_bar(window),
 			scrolled: Cell::default(),
 			listing: RefCell::default(),
+			opened: OpenedFiles::new(),
 			fonts: Fonts::new(scale),
 		};
 		main_window.set_fonts(&main_window.fonts);
@@ -427,10 +431,29 @@ impl MainWindow {
 		self.show_rows();
 	}
 
-	/// Shows the folder a row leads to, if it leads to one.
+	/// Shows the folder a row leads to, or opens the file it shows in the
+	/// program of its type.
 	fn open_row(&self, row: usize) {
-		let folder = self.folder_by(|listing| listing.folder_behind(row));
-		self.show_folder(folder);
+		let file = self.listing.borrow().as_ref().and_then(|listing| {
+			let Row::File(file) = listing.row(row)? else {
+				return None;
+			};
+			Some((Arc::clone(listing.archive()), file))
+		});
+		match file {
+			Some((archive, file)) => self.opened.copy(archive, file, self.window),
+			None => {
+				let folder = self.folder_by(|listing| listing.folder_behind(row));
+				self.show_folder(folder);
+			}
+		}
+	}
+
+	/// Opens the copy of a file of the archive that a message tells is there.
+	fn open_copied(&self, lparam: LPARAM) -> Handled {
+		// SAFETY: the message is handled once, here.
+		let path = unsafe { opened_files::take_copied(lparam) }?;
+		opened_files::open(self.window, &path)
 	}
 
 	/// Does what Enter asks for where the keyboard is: goes to the folder typed
@@ -483,7 +506,7 @@ impl MainWindow {
 			.is_some_and(|listing| listing.path() == archive)
 	}
 
-	/// Shows the folder the row the keyboard acts on leads to.
+	/// Opens the row the keyboard acts on.
 	fn open_focused_row(&self) {
 		let focused = self.files.send(
 			LVM_GETNEXTITEM,

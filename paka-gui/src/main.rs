@@ -21,6 +21,7 @@ mod layout;
 mod listing;
 mod messages;
 mod naming;
+mod opened_files;
 mod operation_report;
 mod placement;
 mod popup_menu;
