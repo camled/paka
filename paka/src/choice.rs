@@ -67,8 +67,9 @@ impl Preference {
 	/// than the threads finishing apart costs them.
 	pub(crate) fn blocks_per_thread(&self) -> u64 {
 		match self {
-			Preference::Fast | Preference::Normal | Preference::Good => 4,
-			Preference::Strong => 2,
+			Preference::Fast => 4,
+			Preference::Normal => 3,
+			Preference::Good | Preference::Strong => 2,
 		}
 	}
 }
