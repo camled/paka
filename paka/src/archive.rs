@@ -53,6 +53,8 @@ pub struct Entry<'a> {
 /// What a directory of an archive carries besides what lies in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectoryStamp {
+	/// Creation time in FILETIME units.
+	pub created: u64,
 	/// Modification time in FILETIME units.
 	pub modified: u64,
 	/// Windows file attributes.
@@ -78,6 +80,20 @@ pub struct Selection {
 	pub(crate) directories: Vec<u32>,
 	/// Link numbers, ascending and unique.
 	pub(crate) links: Vec<u32>,
+}
+
+impl Selection {
+	/// This selection together with another of the same archive.
+	pub fn with(mut self, other: Selection) -> Selection {
+		self.files.extend(other.files);
+		self.directories.extend(other.directories);
+		self.links.extend(other.links);
+		Selection {
+			files: ascending_unique(self.files),
+			directories: ascending_unique(self.directories),
+			links: ascending_unique(self.links),
+		}
+	}
 }
 
 impl Archive {
@@ -218,6 +234,7 @@ impl Archive {
 			.stamps
 			.get(number_of(&directories.paths, &normalized(directory))?);
 		Some(DirectoryStamp {
+			created: stamp.created,
 			modified: stamp.modified,
 			attributes: stamp.attributes,
 		})

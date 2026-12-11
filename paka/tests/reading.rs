@@ -259,6 +259,7 @@ fn a_directory_tells_its_time_and_attributes() {
 
 	let stamp = fixture.open().directory_stamp("source/hidden").unwrap();
 
+	assert_eq!(stamp.created, source.creation_time());
 	assert_eq!(stamp.modified, source.last_write_time());
 	assert_eq!(stamp.attributes, source.file_attributes());
 }
@@ -283,6 +284,32 @@ fn the_directories_below_a_path_are_listed_with_the_empty_ones() {
 	let listed: Vec<&str> = archive.listed_directories("source/empty/").collect();
 
 	assert_eq!(listed, ["source\\empty", "source\\empty\\inner"]);
+}
+
+#[test]
+fn selections_extract_together_what_each_of_them_selects() {
+	let fixture = Fixture::new();
+	fixture.write("source\\a.txt", b"a");
+	fixture.write("source\\b.txt", b"b");
+	fixture.write("source\\docs\\c.txt", b"c");
+	fixture.create_directory("source\\empty");
+	fixture.pack();
+	let archive = fixture.open();
+	let paths = ["source\\empty", "source\\a.txt"];
+	let named = archive
+		.select_paths(&paths)
+		.expect("the paths are archived");
+	let numbered = archive.select_files(archive.directory("source\\docs"));
+
+	let selection = numbered.with(named);
+
+	let extracted = archive.extract(&selection, &fixture.extract_options(), &Progress::new());
+	assert!(extracted.expect("extracting succeeds").is_empty());
+	let extracted = fixture.path("extracted\\source");
+	assert!(extracted.join("a.txt").is_file());
+	assert!(extracted.join("docs\\c.txt").is_file());
+	assert!(extracted.join("empty").is_dir());
+	assert!(!extracted.join("b.txt").exists());
 }
 
 /// Packs two files of the same length that share a block; returns the packed bytes
