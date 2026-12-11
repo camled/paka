@@ -413,7 +413,7 @@ impl Theme {
 					value: &selected.count,
 				};
 				let row = self.label_row(area, chart.selected_heading_top(scale));
-				self.paint_titled(painter, row, &heading, font);
+				self.paint_titled(painter, row, &heading, view.heading_font);
 				let figures = below(area, chart.selected_figure_row_top(scale, 0));
 				self.paint_figures(painter, figures, &selected.figures, font);
 				let types = below(area, chart.selected_type_row_top(scale, 0));
