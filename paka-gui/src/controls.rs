@@ -26,12 +26,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 	CB_DELETESTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN,
 	CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW,
 	ES_AUTOHSCROLL, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
-	GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW,
-	SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow,
-	WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT, WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS,
-	WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+	GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW, SBM_SETSCROLLINFO,
+	SBS_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW,
+	SendMessageW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT,
+	WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
+	WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+
+/// What a scroll bar shows, in pixels: the height of the whole, how much of it is
+/// in sight and how much lies above that.
+pub struct Scroll {
+	pub whole: i32,
+	pub visible: i32,
+	pub position: i32,
+}
 
 /// The resolution all sizes in the code are written for.
 const DESIGN_DPI: i32 = 96;
@@ -357,6 +366,16 @@ impl Control {
 		Self::create(parent, &recipe)
 	}
 
+	/// A vertical scroll bar, which tells the window of its moves with
+	/// `WM_VSCROLL`.
+	pub fn scroll_bar(parent: HWND) -> Self {
+		let recipe = Recipe {
+			style: SBS_VERT as u32,
+			..Recipe::new(w!("SCROLLBAR"), "")
+		};
+		Self::create(parent, &recipe)
+	}
+
 	/// A drop-down list to pick one of `choices` from, none of them picked yet.
 	pub fn choice(parent: HWND, id: u16, choices: &[String]) -> Self {
 		let recipe = Recipe {
@@ -574,6 +593,21 @@ impl Control {
 	pub fn set_enabled(self, is_enabled: bool) {
 		// SAFETY: the function only takes the window handle and a flag.
 		let _was_disabled = unsafe { EnableWindow(self.0, is_enabled) };
+	}
+
+	/// Shows on a scroll bar what part of the whole is in sight.
+	pub fn show_scroll(self, scroll: &Scroll) {
+		let info = SCROLLINFO {
+			cbSize: size_of::<SCROLLINFO>() as u32,
+			fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+			nMin: 0,
+			nMax: scroll.whole - 1,
+			nPage: scroll.visible as u32,
+			nPos: scroll.position,
+			nTrackPos: 0,
+		};
+		// The bar reads the structure before the message returns.
+		self.send(SBM_SETSCROLLINFO, 1, &raw const info as isize);
 	}
 
 	pub fn set_visible(self, is_visible: bool) {

@@ -1,7 +1,7 @@
 //! The main window: the files of the open archive and its figures. Packing and
 //! extracting run in the windows of their own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::iter;
@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use paka::Selection;
 use paka_naming::is_archive;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{HGDIOBJ, ScreenToClient};
 use windows::Win32::UI::Controls::{
 	DRAWITEMSTRUCT, LVIF_TEXT, LVM_GETNEXTITEM, LVM_GETSELECTEDCOUNT, LVM_SETITEMCOUNT,
 	LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_ODSTATECHANGED,
@@ -20,28 +21,39 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BN_CLICKED, EN_CHANGE, WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_DROPFILES, WM_NOTIFY, WM_SIZE,
+	BN_CLICKED, EN_CHANGE, GetCursorPos, GetSystemMetrics, IDC_HAND, KillTimer, LoadCursorW,
+	SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
+	SB_TOP, SCROLLBAR_COMMAND, SM_CXVSCROLL, SetCursor, SetTimer, WA_INACTIVE, WHEEL_DELTA,
+	WM_ACTIVATE, WM_COMMAND, WM_DROPFILES, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY, WM_SETCURSOR,
+	WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::add_window;
+use crate::archive_chart::ArchiveChart;
 use crate::command_bar::{COMMAND_BAR_HEIGHT, Command, CommandBar};
-use crate::controls::{Control, Fonts, Rectangle, Scale};
+use crate::controls::{Control, Fonts, Rectangle, Scale, Scroll};
 use crate::dialogs::{self, Handled};
 use crate::drag_out;
 use crate::extract_window;
-use crate::layout::{Frame, GAP, ROW_HEIGHT, SECTION_GAP};
+use crate::layout::{Frame, GAP, LABEL_GAP, MARGIN, ROW_HEIGHT, SECTION_GAP};
 use crate::listing::{self, Listing, Sorting, columns};
 use crate::placement::Memory;
 use crate::strings::Text;
-use crate::table::{Figure, Table};
-use crate::theme::Theme;
+use crate::theme::{ChartView, Theme};
 use crate::top_window::{self, Blueprint, Handler, SHORTCUT};
 
 /// The part of the WM_ACTIVATE parameter that says whether the window is active.
 const ACTIVATION_STATE: u32 = 0xFFFF;
 /// `DragQueryFileW` returns the number of dropped files for this index.
 const DROPPED_FILE_COUNT: u32 = u32::MAX;
+/// The timer that shows what the selected files come to.
+const SELECTION_TIMER: usize = 1;
+/// How long the selection has to stay as it is before the panel tells of it: a
+/// selection changing row by row would otherwise be counted over at every row.
+const SELECTION_DELAY_MILLISECONDS: u32 = 100;
+/// The rows of figures a notch of the mouse wheel scrolls the panel by.
+const WHEEL_ROWS: i32 = 3;
 /// The shortcuts of the commands in res/paka-gui.rc.
 const SHORTCUTS: PCWSTR = PCWSTR(1 as _);
 /// `LVM_GETNEXTITEM` searches from the first row when it is told to start here.
@@ -91,8 +103,7 @@ const INITIAL_HEIGHT: i32 = 600;
 const MINIMUM_WIDTH: i32 = 800;
 const MINIMUM_HEIGHT: i32 = 420;
 const SEARCH_WIDTH: i32 = 200;
-const PANEL_WIDTH: i32 = 260;
-const STATUS_BAR_HEIGHT: i32 = 28;
+const PANEL_WIDTH: i32 = 240;
 
 /// Creates and shows the main window.
 pub fn open() -> windows::core::Result<HWND> {
@@ -138,9 +149,11 @@ struct MainWindow {
 	commands: CommandBar,
 	search: Control,
 	files: Control,
-	panel_heading: Control,
-	statistics: Table,
-	status: Control,
+	chart_picture: Control,
+	chart: RefCell<ArchiveChart>,
+	panel_scroll_bar: Control,
+	/// The pixels of the top of the panel that are out of sight.
+	scrolled: Cell<i32>,
 	listing: RefCell<Option<Listing>>,
 	fonts: Fonts,
 }
@@ -161,6 +174,16 @@ impl Handler for MainWindow {
 				dialogs::show_failure(self.window, self.open_dropped(dropped));
 			}
 			WM_SIZE => self.lay_out(),
+			WM_SETCURSOR => return self.point_at_type(),
+			WM_TIMER if wparam.0 == SELECTION_TIMER => self.show_selected_part(),
+			WM_VSCROLL => self.scroll_panel_to(self.scroll_target(wparam)),
+			WM_MOUSEWHEEL => return self.wheel_panel(wparam),
+			WM_LBUTTONDOWN => {
+				if let Some(searched) = self.searched_type_at(point_of(lparam)) {
+					// The search box tells of its new text as if the user typed it.
+					self.search.set_text(&searched);
+				}
+			}
 			WM_ACTIVATE if wparam.0 as u32 & ACTIVATION_STATE != WA_INACTIVE => {
 				dialogs::show_failure(self.window, self.reload_changed_archive());
 			}
@@ -170,17 +193,19 @@ impl Handler for MainWindow {
 	}
 
 	fn draw(&self, item: &DRAWITEMSTRUCT, theme: &Theme) -> bool {
-		let is_status = Control::from(item.hwndItem) == self.status;
-		if is_status {
-			theme.draw_status_bar(item, &self.status.text());
+		let is_chart = Control::from(item.hwndItem) == self.chart_picture;
+		if is_chart {
+			let view = ChartView {
+				heading_font: HGDIOBJ(self.fonts.strong.0),
+				scrolled: self.scrolled.get(),
+			};
+			theme.draw_archive_chart(item, &self.chart.borrow(), &view);
 		}
-		is_status
+		is_chart
 	}
 
 	fn draw_custom(&self, draw: &NMCUSTOMDRAW, theme: &Theme) -> Option<LRESULT> {
-		self.commands
-			.draw_custom(draw, theme)
-			.or_else(|| self.statistics.draw_custom(draw, theme))
+		self.commands.draw_custom(draw, theme)
 	}
 }
 
@@ -194,25 +219,23 @@ impl MainWindow {
 			search: Control::search_box(window, &Text::Search.load(), ID_SEARCH),
 			commands: CommandBar::new(window, &[ARCHIVE_COMMANDS, EXTRACT_COMMANDS]),
 			files: Control::virtual_list(window, ID_FILES, &columns()),
-			panel_heading: Control::label(window, &Text::ArchivePanel.load()),
-			statistics: Table::new(window, listing::STATISTICS_LABELS),
-			status: Control::owner_drawn(window),
+			chart_picture: Control::owner_drawn(window),
+			chart: RefCell::default(),
+			panel_scroll_bar: Control::scroll_bar(window),
+			scrolled: Cell::default(),
 			listing: RefCell::default(),
 			fonts: Fonts::new(scale),
 		};
-		main_window.status.set_text(&Text::Hint.load());
 		main_window.set_fonts(&main_window.fonts);
 		main_window.follow_selection();
 		main_window
 	}
 
 	fn set_fonts(&self, fonts: &Fonts) {
-		for control in [self.search, self.files, self.status] {
+		for control in [self.search, self.files, self.chart_picture] {
 			control.set_font(fonts.text);
 		}
 		self.commands.set_font(fonts.text);
-		self.panel_heading.set_font(fonts.strong);
-		self.statistics.set_font(fonts.text);
 	}
 
 	fn run_command(&self, id: u16, notification: u32) -> Handled {
@@ -283,9 +306,9 @@ impl MainWindow {
 			.as_ref()
 			.map_or_else(Sorting::default, Listing::sorting);
 		let listing = Listing::open(path, sorting)?;
-		let statistics: Vec<Figure> = listing.statistics().into_iter().map(Figure::from).collect();
-		self.statistics.show(&statistics);
+		self.chart.replace(listing.chart());
 		self.listing.replace(Some(listing));
+		self.scroll_panel_to(0);
 		self.files
 			.mark_sorted_column(sorting.column, sorting.is_descending);
 		self.search_archive();
@@ -322,23 +345,92 @@ impl MainWindow {
 		let fragment = self.search.text();
 		let shown = self.listing.borrow_mut().as_mut().map(|listing| {
 			listing.search(&fragment);
-			(listing.row_count(), listing.status())
+			listing.row_count()
 		});
-		if let Some((rows, status)) = shown {
+		if let Some(rows) = shown {
 			// The list marks rows as selected, which now show other files.
 			self.files.deselect_all();
 			self.files.send(LVM_SETITEMCOUNT, rows, 0);
 			self.follow_selection();
 			// The scroll bar comes or goes with the rows, which changes the room.
 			listing::stretch_path_column(self.files, self.scale);
-			self.status.set_text(&status);
 		}
 	}
 
-	/// Lets the user extract the selected files only while any are selected.
+	/// Lets the user extract the selected files only while any are selected, and
+	/// shows what they come to once the selection stays as it is.
 	fn follow_selection(&self) {
 		let selected = self.files.send(LVM_GETSELECTEDCOUNT, 0, 0);
 		self.commands.set_enabled(ID_EXTRACT_SELECTED, selected > 0);
+		// SAFETY: the window is live; setting a timer that is set starts it anew.
+		unsafe {
+			SetTimer(
+				Some(self.window),
+				SELECTION_TIMER,
+				SELECTION_DELAY_MILLISECONDS,
+				None,
+			)
+		};
+	}
+
+	/// Shows in the panel what the selected files come to.
+	fn show_selected_part(&self) {
+		// SAFETY: the window is live; a timer that is no longer set is no harm.
+		let _killed = unsafe { KillTimer(Some(self.window), SELECTION_TIMER) };
+		let selected = self.listing.borrow().as_ref().and_then(|listing| {
+			let files: Vec<u32> = self.selected_files(listing).collect();
+			listing.selected_part(&files)
+		});
+		self.chart.borrow_mut().selected = selected;
+		self.scroll_panel_to(self.scrolled.get());
+	}
+
+	/// Shows the panel from `wanted` pixels below its top, or as near that as its
+	/// height allows, and its scroll bar while not all of it is in sight.
+	fn scroll_panel_to(&self, wanted: i32) {
+		let visible = self.panel_area(&Frame::of(self.window, self.scale)).height;
+		let whole = self.chart.borrow().height(self.scale);
+		let scrolled = wanted.clamp(0, (whole - visible).max(0));
+		self.scrolled.set(scrolled);
+		self.panel_scroll_bar.set_visible(whole > visible);
+		self.panel_scroll_bar.show_scroll(&Scroll {
+			whole,
+			visible,
+			position: scrolled,
+		});
+		self.chart_picture.redraw();
+	}
+
+	/// Where the scroll bar of the panel asks, in the parameter of its message, to
+	/// scroll the panel to.
+	fn scroll_target(&self, wparam: WPARAM) -> i32 {
+		let scrolled = self.scrolled.get();
+		let row = self.scale.pixels(ROW_HEIGHT);
+		let page = self.panel_area(&Frame::of(self.window, self.scale)).height;
+		// The low word is what the user did, the high word where the thumb is.
+		match SCROLLBAR_COMMAND((wparam.0 & 0xFFFF) as i32) {
+			SB_LINEUP => scrolled - row,
+			SB_LINEDOWN => scrolled + row,
+			SB_PAGEUP => scrolled - page,
+			SB_PAGEDOWN => scrolled + page,
+			SB_THUMBTRACK | SB_THUMBPOSITION => ((wparam.0 >> 16) & 0xFFFF) as i32,
+			SB_TOP => 0,
+			SB_BOTTOM => i32::MAX,
+			_ => scrolled,
+		}
+	}
+
+	/// Scrolls the panel by the turn of the mouse wheel that the parameter of its
+	/// message carries, if the mouse is over the panel; whether it is.
+	fn wheel_panel(&self, wparam: WPARAM) -> bool {
+		let panel = self.panel_area(&Frame::of(self.window, self.scale));
+		let is_over_panel = self.mouse_place().is_some_and(|point| point.x >= panel.x);
+		if is_over_panel {
+			let turn = i32::from((wparam.0 >> 16) as i16);
+			let step = WHEEL_ROWS * self.scale.pixels(ROW_HEIGHT);
+			self.scroll_panel_to(self.scrolled.get() - turn * step / WHEEL_DELTA as i32);
+		}
+		is_over_panel
 	}
 
 	fn extract_selected(&self) -> Handled {
@@ -433,41 +525,93 @@ impl MainWindow {
 		*room.get_mut(written).unwrap_or(terminator) = 0;
 	}
 
-	/// Places the lists from the command bar down to the status bar, from edge to
-	/// edge of the window.
+	/// What finds the files of the type of the picture of the archive that is at
+	/// `point` of the window.
+	fn searched_type_at(&self, point: POINT) -> Option<String> {
+		let panel = self.panel_area(&Frame::of(self.window, self.scale));
+		let is_in_panel = (panel.x..panel.x + panel.width).contains(&point.x)
+			&& (panel.y..panel.y + panel.height).contains(&point.y);
+		let below_top = point.y - panel.y + self.scrolled.get();
+		let chart = self.chart.borrow();
+		chart
+			.type_at(self.scale, below_top)
+			.filter(|_| is_in_panel)?
+			.search_text()
+	}
+
+	/// Where the mouse is in the window; nowhere if that cannot be told.
+	fn mouse_place(&self) -> Option<POINT> {
+		let mut point = POINT::default();
+		// SAFETY: the point is a live variable and the window is live.
+		let is_in_window = unsafe {
+			GetCursorPos(&mut point).is_ok() && ScreenToClient(self.window, &mut point).as_bool()
+		};
+		is_in_window.then_some(point)
+	}
+
+	/// Shows a hand while the mouse is over a type of files that a press searches
+	/// for; whether it is.
+	fn point_at_type(&self) -> bool {
+		let is_over_type = self
+			.mouse_place()
+			.is_some_and(|point| self.searched_type_at(point).is_some());
+		if is_over_type {
+			// SAFETY: the cursor is one of the system, which needs no module.
+			unsafe {
+				if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
+					SetCursor(Some(hand));
+				}
+			}
+		}
+		is_over_type
+	}
+
+	/// Where the panel goes: at the right of the window, from below the command
+	/// bar down to the bottom of the window, leaving at its right the room of its
+	/// scroll bar.
+	fn panel_area(&self, frame: &Frame) -> Rectangle {
+		let width = frame.pixels(PANEL_WIDTH - MARGIN);
+		let right_room = frame
+			.pixels(MARGIN)
+			.max(scroll_bar_width() + frame.pixels(LABEL_GAP));
+		let top = frame.pixels(COMMAND_BAR_HEIGHT + GAP);
+		let bottom = frame.client_height();
+		Rectangle {
+			x: frame.client_width() - right_room - width,
+			y: top,
+			width,
+			height: (bottom - top).max(0),
+		}
+	}
+
+	/// Places the list from the command bar down to the bottom of the window, from
+	/// the left edge of the window to the panel, and the panel with its scroll bar
+	/// at the right edge.
 	fn lay_out(&self) {
 		let frame = Frame::of(self.window, self.scale);
-		let [gap, section_gap, command_bar, status_bar] =
-			[GAP, SECTION_GAP, COMMAND_BAR_HEIGHT, STATUS_BAR_HEIGHT]
-				.map(|size| frame.pixels(size));
+		let [section_gap, command_bar] =
+			[SECTION_GAP, COMMAND_BAR_HEIGHT].map(|size| frame.pixels(size));
 		self.lay_out_command_bar(&frame);
 		let client_width = frame.client_width();
-		let bottom = frame.client_height() - status_bar;
-		let panel_width = frame.pixels(PANEL_WIDTH);
-		let panel_left = client_width - panel_width;
+		let bottom = frame.client_height();
+		let panel = self.panel_area(&frame);
 		self.files.place(Rectangle {
 			x: 0,
 			y: command_bar,
-			width: panel_left - section_gap,
+			width: panel.x - section_gap,
 			height: bottom - command_bar,
 		});
 		listing::stretch_path_column(self.files, self.scale);
-		let heading_top = command_bar + gap;
-		self.panel_heading
-			.place(frame.label(panel_left, heading_top, panel_width));
-		let table_top = frame.below_label(heading_top);
-		self.statistics.place(Rectangle {
-			x: panel_left,
-			y: table_top,
-			width: panel_width,
-			height: bottom - table_top,
+		self.chart_picture.place(panel);
+		let scroll_bar_width = scroll_bar_width();
+		self.panel_scroll_bar.place(Rectangle {
+			x: client_width - scroll_bar_width,
+			y: command_bar,
+			width: scroll_bar_width,
+			height: bottom - command_bar,
 		});
-		self.status.place(Rectangle {
-			x: 0,
-			y: bottom,
-			width: client_width,
-			height: status_bar,
-		});
+		// A picture keeps what it showed at its old width until it is told to draw.
+		self.scroll_panel_to(self.scrolled.get());
 	}
 
 	/// Places the command bar across the top of the window, and the search box at
@@ -483,6 +627,20 @@ impl MainWindow {
 		let search_top = frame.pixels((COMMAND_BAR_HEIGHT - ROW_HEIGHT) / 2);
 		let search = frame.cell(frame.right - search_width, search_top, search_width);
 		self.search.place(search);
+	}
+}
+
+/// The width of a vertical scroll bar, in pixels.
+fn scroll_bar_width() -> i32 {
+	// SAFETY: the function only reads a setting of the system.
+	unsafe { GetSystemMetrics(SM_CXVSCROLL) }
+}
+
+/// The place of the mouse that the parameter of a mouse message carries.
+fn point_of(lparam: LPARAM) -> POINT {
+	POINT {
+		x: i32::from(lparam.0 as i16),
+		y: i32::from((lparam.0 >> 16) as i16),
 	}
 }
 

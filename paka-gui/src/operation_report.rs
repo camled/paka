@@ -399,16 +399,6 @@ pub struct CodecShare {
 	pub packed_bytes: u64,
 }
 
-/// A row for every codec of `shares`, under its name, with the bytes it packed and
-/// what to.
-pub fn codec_shares(shares: &[CodecShare]) -> Vec<Row> {
-	let row = |share: &CodecShare| {
-		let change = size_change(share.bytes, share.packed_bytes);
-		(share.name.clone(), change)
-	};
-	shares.iter().map(row).collect()
-}
-
 /// The name of the codec of the share, the bytes it packed and what to.
 fn share_value(share: &CodecShare) -> String {
 	let change = size_change(share.bytes, share.packed_bytes);

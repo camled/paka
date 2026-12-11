@@ -21,7 +21,6 @@ pub enum Text {
 	ExtractSelected = 11,
 	ExtractAll = 12,
 	Cancel = 13,
-	Hint = 14,
 	NothingToPack = 15,
 	OpenArchiveFirst = 16,
 	Cancelled = 19,
@@ -79,7 +78,6 @@ pub enum Text {
 	UnstoredLabel = 67,
 	/// `%1` is the files listed, `%2` all the files, `%3` their size, `%4` their
 	/// packed size, `%5` its percent of their size.
-	StatusLine = 68,
 	LowPriority = 69,
 	SkippedColumn = 73,
 	ReasonColumn = 74,
@@ -199,6 +197,21 @@ pub enum Text {
 	FormatLabel = 157,
 	/// The archive has parts a later version of Paka wrote.
 	NewerFormat = 158,
+	/// Over the types of files that take the most bytes.
+	LargestTypes = 159,
+	/// The types of files not shown by name.
+	OtherTypes = 160,
+	/// The files whose names have no extension.
+	NoExtension = 161,
+	/// The heading above the figures about the files selected in the list.
+	SelectedFiles = 162,
+	/// The part of the archive the selected files are.
+	ShareLabel = 163,
+	CreatedLabel = 164,
+	AttributesLabel = 165,
+	ReadOnlyAttribute = 166,
+	HiddenAttribute = 167,
+	SystemAttribute = 168,
 }
 
 impl Text {

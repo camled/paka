@@ -10,10 +10,11 @@ use std::sync::Arc;
 use paka::{Archive, Error, Statistics, default_threads, report};
 use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
+use crate::archive_chart::ArchiveChart;
 use crate::controls::{Column, Control, Scale};
 use crate::figures::user_format;
-use crate::operation_report::{self, CodecShare};
-use crate::preset;
+use crate::operation_report;
+use crate::selected_part::SelectedPart;
 use crate::strings::Text;
 use crate::table::Row;
 
@@ -81,21 +82,8 @@ pub fn stretch_path_column(list: Control, scale: Scale) {
 	list.send(LVM_SETCOLUMNWIDTH, PATH_COLUMN, width as isize);
 }
 
-/// The labels of the statistics, but for the names of the codecs, which are
-/// shorter.
-pub const STATISTICS_LABELS: &[Text] = &[
-	Text::FilesLabel,
-	Text::DirectoriesLabel,
-	Text::FileDatesLabel,
-	Text::DuplicatesLabel,
-	Text::CodecsLabel,
-	Text::BlocksLabel,
-	Text::MemoryLabel,
-	Text::ArchiveFileLabel,
-	Text::ModifiedColumn,
-	Text::FormatLabel,
-	Text::UnstoredLabel,
-];
+/// Starts a searched text that is the end of the paths to list, as in `*.txt`.
+pub const ENDING_MARK: char = '*';
 
 /// An open archive and the files of it that pass the search.
 pub struct Listing {
@@ -155,9 +143,13 @@ impl Listing {
 		self.rows[row]
 	}
 
-	/// Lists only the files whose path contains the fragment; all for an empty one.
-	pub fn search(&mut self, fragment: &str) {
-		self.rows = self.archive.find(fragment).collect();
+	/// Lists only the files whose path contains the searched text, or ends with
+	/// what follows `ENDING_MARK` at its start; all for an empty one.
+	pub fn search(&mut self, searched: &str) {
+		self.rows = match searched.strip_prefix(ENDING_MARK) {
+			Some(ending) => self.archive.find_ending(ending).collect(),
+			None => self.archive.find(searched).collect(),
+		};
 		self.order_rows();
 	}
 
@@ -213,30 +205,24 @@ impl Listing {
 		}
 	}
 
-	/// What the window says about the files listed.
-	pub fn status(&self) -> String {
-		let format = user_format();
-		let (mut size, mut packed) = (0, 0);
-		for &file in &self.rows {
-			size += self.archive.entry(file).size;
-			packed += own_packed_size(&self.archive, file);
-		}
-		Text::StatusLine.format(&[
-			&format.count(self.rows.len() as u64),
-			&format.count(u64::from(self.archive.file_count())),
-			&format.bytes(size),
-			&format.bytes(packed),
-			&format.percent(packed, size),
-		])
-	}
-
-	/// The figures about the whole archive: what it holds, how it is compressed and
-	/// the archive file.
-	pub fn statistics(&self) -> Vec<Row> {
+	/// The figures about the whole archive: what it holds, its blocks and the
+	/// archive file.
+	fn figures(&self) -> Vec<Row> {
 		let mut rows = self.contents_figures();
-		rows.extend(self.compression_figures());
+		rows.extend(self.block_figures());
 		rows.extend(self.archive_file_figures());
 		rows
+	}
+
+	/// The picture of what the archive is made of and how it is packed.
+	pub fn chart(&self) -> ArchiveChart {
+		ArchiveChart::of(&self.archive, &self.statistics, self.figures())
+	}
+
+	/// What the files given by their numbers in the archive come to; nothing when
+	/// there are none.
+	pub fn selected_part(&self, files: &[u32]) -> Option<SelectedPart> {
+		SelectedPart::of(&self.archive, self.statistics.size, files)
 	}
 
 	/// The files and folders, when the files were modified, their copies and the
@@ -271,30 +257,15 @@ impl Listing {
 		rows
 	}
 
-	/// What the data was packed to, with a row for every codec, the blocks and
-	/// the memory extracting them takes.
-	fn compression_figures(&self) -> Vec<Row> {
+	/// The blocks and the memory extracting them takes.
+	fn block_figures(&self) -> [Row; 2] {
 		let format = user_format();
 		let statistics = &self.statistics;
-		let codecs: Vec<CodecShare> = statistics
-			.codecs
-			.iter()
-			.map(|used| CodecShare {
-				name: preset::codec_name(used.codec).to_owned(),
-				bytes: used.bytes,
-				packed_bytes: used.packed_bytes,
-			})
-			.collect();
 		let memory = self
 			.archive
 			.extract_memory(&self.archive.select_all())
 			.bytes(default_threads());
-		let mut rows = vec![(
-			Text::CodecsLabel.load(),
-			operation_report::size_change(statistics.size, statistics.packed),
-		)];
-		rows.extend(operation_report::codec_shares(&codecs));
-		rows.extend([
+		[
 			(
 				Text::BlocksLabel.load(),
 				Text::BlocksValue.format(&[
@@ -306,8 +277,7 @@ impl Listing {
 				Text::MemoryLabel.load(),
 				Text::UpTo.format(&[&format.bytes(memory)]),
 			),
-		]);
-		rows
+		]
 	}
 
 	/// The size of the archive file with that of its index, when it was last
@@ -333,7 +303,7 @@ impl Listing {
 }
 
 /// The dates of the earliest and the latest time; one date when they fall on it.
-fn date_range(times: &RangeInclusive<u64>) -> String {
+pub fn date_range(times: &RangeInclusive<u64>) -> String {
 	let (earliest, latest) = (report::date(*times.start()), report::date(*times.end()));
 	match earliest == latest {
 		true => earliest,
@@ -343,7 +313,7 @@ fn date_range(times: &RangeInclusive<u64>) -> String {
 
 /// How many bytes of the archive hold the data of a file and of no file before it:
 /// none for a duplicate, whose data its original holds.
-fn own_packed_size(archive: &Archive, file: u32) -> u64 {
+pub fn own_packed_size(archive: &Archive, file: u32) -> u64 {
 	match archive.original(file) {
 		Some(_) => 0,
 		None => archive.packed_size(file),

@@ -7,19 +7,19 @@
 
 use std::ffi::c_void;
 
-use paka::CodecSetting;
 use paka::colors::{self, MapColors, Rgb};
 use paka::report::Mark;
 use paka::ribbon::{CodecRibbon, MapCell};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use paka::{Codec, CodecSetting};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
 	BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateHatchBrush, CreatePen,
 	CreateRoundRectRgn, CreateSolidBrush, DC_BRUSH, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS,
-	DT_LEFT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse,
-	FillRect, GetStockObject, HBRUSH, HDC, HGDIOBJ, HS_BDIAGONAL, NULL_BRUSH, PEN_STYLE, PS_DASH,
-	PS_DOT, PS_SOLID, Polyline, RoundRect, SRCCOPY, SelectClipRgn, SelectObject, SetBkColor,
-	SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
+	DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW,
+	Ellipse, FillRect, GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HGDIOBJ, HS_BDIAGONAL,
+	NULL_BRUSH, PEN_STYLE, PS_DASH, PS_DOT, PS_SOLID, Polyline, RoundRect, SRCCOPY, SelectClipRgn,
+	SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
 	CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
@@ -35,12 +35,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::archive_chart::{
+	ArchiveChart, BAR_HEIGHT, CHART_ROW_HEIGHT, FileType, TypeShare, typical_setting,
+};
 use crate::command_bar::{COMMAND_PADDING, ICON_GAP, ICON_SIZE};
 use crate::controls::{
 	CHECK_BOX_GAP, CHECK_BOX_SIZE, Control, MUTED_LABEL_ID, Scale, TIP_MARK_GAP, TIP_MARK_SIZE,
 };
 use crate::figures::user_format;
+use crate::layout::{GAP, LABEL_HEIGHT};
 use crate::speed_chart::SpeedChart;
+use crate::strings::Text;
+use crate::table::Row;
 
 /// What WM_SETTINGCHANGE carries when the user switches between light and dark.
 const COLOR_SET_CHANGE: &str = "ImmersiveColorSet";
@@ -57,8 +63,12 @@ const VALUE_MARGIN: i32 = 6;
 pub const SPEED_CHART_HEIGHT: i32 = 56;
 /// Between the edge of the speed chart and what it draws.
 const CHART_PADDING: i32 = 2;
-/// Between the edges of a status bar and its text.
-const STATUS_INDENT: i32 = 8;
+/// How far the colour of a codec fades into the bar over the bytes it saved.
+const SAVED_FADING: f64 = 0.7;
+/// How far the colour of muted text fades into the bar over the copies of files.
+const DUPLICATES_FADING: f64 = 0.55;
+/// The square in the colour of a codec before its name, at the design resolution.
+const CODEC_MARK_SIZE: i32 = 9;
 /// The speed chart is never divided into fewer columns, so that its first samples
 /// do not stretch across it.
 const LEAST_CHART_COLUMNS: usize = 60;
@@ -78,6 +88,14 @@ const CHECK_MARK_THICKNESS: i32 = 2;
 /// The letter in the mark of a control that has a tip.
 const TIP_LETTER: &str = "i";
 
+/// How the panel of the main window is shown.
+pub struct ChartView {
+	/// The font of the headings.
+	pub heading_font: HGDIOBJ,
+	/// The pixels of the top of the panel that are out of sight.
+	pub scrolled: i32,
+}
+
 /// The colours of one variant of the theme.
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -95,6 +113,8 @@ pub struct Palette {
 	accent: COLORREF,
 	accent_hot: COLORREF,
 	accent_text: COLORREF,
+	/// The bars of the types of files, apart from the colours of the codecs.
+	file_types: COLORREF,
 	map: MapColors,
 }
 
@@ -111,6 +131,7 @@ const LIGHT: Palette = Palette {
 	accent: rgb(0x00, 0x5F, 0xB8),
 	accent_hot: rgb(0x19, 0x6E, 0xBF),
 	accent_text: rgb(0xFF, 0xFF, 0xFF),
+	file_types: rgb(0x1D, 0x9E, 0x75),
 	map: MapColors::LIGHT,
 };
 
@@ -127,6 +148,7 @@ const DARK: Palette = Palette {
 	accent: rgb(0x4C, 0xC2, 0xFF),
 	accent_hot: rgb(0x48, 0xB1, 0xE8),
 	accent_text: rgb(0x00, 0x00, 0x00),
+	file_types: rgb(0x3D, 0xC2, 0x96),
 	map: MapColors::DARK,
 };
 
@@ -150,11 +172,46 @@ fn mix(color: COLORREF, other: COLORREF, share: f64) -> COLORREF {
 	COLORREF(channel(0) | channel(8) | channel(16))
 }
 
+/// A heading or a caption of the picture of an archive with the value shown
+/// after it on the same row.
+struct Titled<'a> {
+	title: &'a str,
+	title_font: HGDIOBJ,
+	title_color: COLORREF,
+	value: &'a str,
+}
+
+/// `area` from `top` pixels below its top on.
+fn below(area: RECT, top: i32) -> RECT {
+	RECT {
+		top: area.top + top,
+		..area
+	}
+}
+
+/// The part of `length` that `part` is of `whole`; none of a whole of nothing.
+fn share_of(length: i32, part: u64, whole: u64) -> i32 {
+	match whole {
+		0 => 0,
+		_ => (f64::from(length) * part as f64 / whole as f64).round() as i32,
+	}
+}
+
 impl Palette {
 	/// The colour of the data compressed with `setting`; the accent colour where
 	/// nothing compressed it.
 	fn setting_color(&self, setting: Option<CodecSetting>) -> COLORREF {
 		setting.map_or(self.accent, |setting| colorref(self.map.of(setting)))
+	}
+
+	/// The colour of the files stored as copies of other files, which take no room.
+	fn duplicates_color(&self) -> COLORREF {
+		mix(self.muted_text, self.field, DUPLICATES_FADING)
+	}
+
+	/// The colour of everything `codec` packed in an archive.
+	fn codec_color(&self, codec: Codec) -> COLORREF {
+		self.setting_color(Some(typical_setting(codec)))
 	}
 
 	/// The colour of the done part of a cell of the block map: that of its
@@ -306,6 +363,244 @@ impl Theme {
 		self.draw_buffered(item, |painter, area| {
 			self.paint_speed_chart(painter, area, chart, font);
 		});
+	}
+
+	/// Draws the panel of the main window, `view.scrolled` pixels of its top out
+	/// of sight: under a heading, what the files of the archive were packed to; a
+	/// bar as long as the files are big, with a part for each codec, filled as far
+	/// as the codec packed its data, and a part for the copies of files; a row for
+	/// each of these parts; below them a row for each type of files, with a bar as
+	/// long as the type is big beside the biggest; below a line, the figures about
+	/// the archive; and, while files are selected, the same about them under a
+	/// heading of their own.
+	pub fn draw_archive_chart(
+		&self,
+		item: &DRAWITEMSTRUCT,
+		chart: &ArchiveChart,
+		view: &ChartView,
+	) {
+		let font = Control::from(item.hwndItem).font();
+		let scale = self.scale;
+		self.draw_buffered(item, |painter, visible| {
+			painter.fill(&visible, &self.window_brush);
+			let area = RECT {
+				top: visible.top - view.scrolled,
+				..visible
+			};
+			let heading = self.label_row(area, 0);
+			let heading_text = Text::ArchivePanel.load();
+			painter.text_at_left(
+				&heading,
+				&heading_text,
+				view.heading_font,
+				self.palette.text,
+			);
+			self.paint_packed_bar(painter, area, chart, font);
+			self.paint_codecs(painter, area, chart, font);
+			let caption = self.label_row(area, chart.types_caption_top(scale));
+			let caption_text = Text::LargestTypes.load();
+			painter.text_at_left(&caption, &caption_text, font, self.palette.muted_text);
+			let types = below(area, chart.type_row_top(scale, 0));
+			self.paint_file_types(painter, types, &chart.types, font);
+			let line_top = area.top + chart.figures_line_top(scale);
+			let line = RECT {
+				top: line_top,
+				bottom: line_top + 1,
+				..area
+			};
+			painter.fill_color(&line, self.palette.border);
+			let figures = below(area, chart.figure_row_top(scale, 0));
+			self.paint_figures(painter, figures, &chart.figures, font);
+			if let Some(selected) = &chart.selected {
+				let heading = Titled {
+					title: &Text::SelectedFiles.load(),
+					title_font: view.heading_font,
+					title_color: self.palette.text,
+					value: &selected.count,
+				};
+				let row = self.label_row(area, chart.selected_heading_top(scale));
+				self.paint_titled(painter, row, &heading, font);
+				let figures = below(area, chart.selected_figure_row_top(scale, 0));
+				self.paint_figures(painter, figures, &selected.figures, font);
+				let types = below(area, chart.selected_type_row_top(scale, 0));
+				self.paint_file_types(painter, types, &selected.types, font);
+			}
+		});
+	}
+
+	/// A row for each figure, from the top of `area` down: its label, ending where
+	/// the widest label ends, and right after it its value, as labels stand before
+	/// fields in the other windows.
+	fn paint_figures(&self, painter: &Painter, area: RECT, figures: &[Row], font: HGDIOBJ) {
+		let labels_width = painter.widest(figures.iter().map(|(label, _)| label), font);
+		let row_height = self.scale.pixels(CHART_ROW_HEIGHT);
+		for (position, (label, value)) in figures.iter().enumerate() {
+			let row = self.label_row(area, position as i32 * row_height);
+			let label_area = RECT {
+				right: row.left + labels_width,
+				..row
+			};
+			let value_area = RECT {
+				left: label_area.right + self.scale.pixels(GAP),
+				..row
+			};
+			painter.text_at_right(&label_area, label, font, self.palette.muted_text);
+			painter.text_at_left(&value_area, value, font, self.palette.text);
+		}
+	}
+
+	/// The title at the left of `row` and its value right after it, in `font`.
+	fn paint_titled(&self, painter: &Painter, row: RECT, titled: &Titled, font: HGDIOBJ) {
+		let title_width = painter.text_width(titled.title, titled.title_font);
+		let value_area = RECT {
+			left: row.left + title_width + self.scale.pixels(GAP),
+			..row
+		};
+		painter.text_at_left(&row, titled.title, titled.title_font, titled.title_color);
+		painter.text_at_left(&value_area, titled.value, font, self.palette.text);
+	}
+
+	/// A bar of the picture of an archive: an empty box with round corners, and in
+	/// it what `fill` draws.
+	fn paint_bar(&self, painter: &Painter, bar: &RECT, fill: impl FnOnce()) {
+		painter.round_box(bar, self.palette.field, self.palette.border);
+		painter.clipped_to_round_box(bar, fill);
+	}
+
+	/// A row one label high at `top`, across the area.
+	fn label_row(&self, area: RECT, top: i32) -> RECT {
+		RECT {
+			top: area.top + top,
+			bottom: area.top + top + self.scale.pixels(LABEL_HEIGHT),
+			..area
+		}
+	}
+
+	fn paint_packed_bar(&self, painter: &Painter, area: RECT, chart: &ArchiveChart, font: HGDIOBJ) {
+		let palette = &self.palette;
+		let scale = self.scale;
+		let caption = Titled {
+			title: &Text::CodecsLabel.load(),
+			title_font: font,
+			title_color: palette.muted_text,
+			value: &chart.size_change(),
+		};
+		let row = self.label_row(area, ArchiveChart::caption_top(scale));
+		self.paint_titled(painter, row, &caption, font);
+		let top = area.top + ArchiveChart::bar_top(scale);
+		let bar = RECT {
+			top,
+			bottom: top + scale.pixels(BAR_HEIGHT),
+			..area
+		};
+		// Where the bar has come to once `bytes` of the files are drawn.
+		let end_of = |bytes: u64| bar.left + share_of(bar.right - bar.left, bytes, chart.size);
+		self.paint_bar(painter, &bar, || {
+			let mut drawn = 0;
+			for part in &chart.packed {
+				let whole = RECT {
+					left: end_of(drawn),
+					right: end_of(drawn + part.bytes),
+					..bar
+				};
+				// Data that does not compress is packed to more than its size.
+				let packed_bytes = part.packed_bytes.min(part.bytes);
+				let packed = RECT {
+					right: whole.left
+						+ share_of(whole.right - whole.left, packed_bytes, part.bytes),
+					..whole
+				};
+				let color = palette.codec_color(part.codec);
+				painter.fill_color(&whole, mix(color, palette.field, SAVED_FADING));
+				painter.fill_color(&packed, color);
+				drawn += part.bytes;
+			}
+			let duplicates = RECT {
+				left: end_of(drawn),
+				right: end_of(drawn + chart.duplicate_size),
+				..bar
+			};
+			painter.fill_color(&duplicates, palette.duplicates_color());
+		});
+	}
+
+	/// A row for each codec: a square in its colour, its name and what it packed;
+	/// and a row for the copies of files, if there are any.
+	fn paint_codecs(&self, painter: &Painter, area: RECT, chart: &ArchiveChart, font: HGDIOBJ) {
+		let palette = &self.palette;
+		let scale = self.scale;
+		let mark_size = scale.pixels(CODEC_MARK_SIZE);
+		let codecs = chart
+			.packed
+			.iter()
+			.map(|part| (palette.codec_color(part.codec), part.label()));
+		let duplicates = chart
+			.duplicates_label()
+			.map(|label| (palette.duplicates_color(), label));
+		for (position, (color, text)) in codecs.chain(duplicates).enumerate() {
+			let row = self.label_row(area, ArchiveChart::packed_row_top(scale, position));
+			let mark_top = row.top + (row.bottom - row.top - mark_size) / 2;
+			let mark = RECT {
+				top: mark_top,
+				right: row.left + mark_size,
+				bottom: mark_top + mark_size,
+				..row
+			};
+			let label = RECT {
+				left: mark.right + scale.pixels(GAP),
+				..row
+			};
+			painter.fill_color(&mark, color);
+			painter.text_at_left(&label, &text, font, palette.muted_text);
+		}
+	}
+
+	/// A row for each type of files, from the top of `area` down: its name, a bar
+	/// as long as the type is big beside the biggest, and its size.
+	fn paint_file_types(&self, painter: &Painter, area: RECT, types: &[TypeShare], font: HGDIOBJ) {
+		let palette = &self.palette;
+		let scale = self.scale;
+		let largest = types.iter().map(|share| share.size).max().unwrap_or(0);
+		let names: Vec<String> = types.iter().map(TypeShare::label).collect();
+		let bars_left = area.left + painter.widest(&names, font) + scale.pixels(GAP);
+		let sizes: Vec<String> = types
+			.iter()
+			.map(|share| user_format().bytes(share.size))
+			.collect();
+		let sizes_left = area.right - painter.widest(&sizes, font);
+		let bars_right = sizes_left - scale.pixels(GAP);
+		let row_height = scale.pixels(CHART_ROW_HEIGHT);
+		for (position, share) in types.iter().enumerate() {
+			let row = self.label_row(area, position as i32 * row_height);
+			let name = RECT {
+				right: bars_left - scale.pixels(GAP),
+				..row
+			};
+			let bar_top = row.top + (row.bottom - row.top - scale.pixels(BAR_HEIGHT)) / 2;
+			let bar = RECT {
+				left: bars_left,
+				top: bar_top,
+				right: bars_right,
+				bottom: bar_top + scale.pixels(BAR_HEIGHT),
+			};
+			let filled = RECT {
+				right: bars_left + share_of(bars_right - bars_left, share.size, largest),
+				..bar
+			};
+			let size_area = RECT {
+				left: sizes_left,
+				..row
+			};
+			let (name_color, bar_color) = match share.file_type {
+				FileType::Other => (palette.muted_text, palette.muted_text),
+				FileType::Extension(_) | FileType::NoExtension => {
+					(palette.text, palette.file_types)
+				}
+			};
+			painter.text_at_right(&name, &names[position], font, name_color);
+			self.paint_bar(painter, &bar, || painter.fill_color(&filled, bar_color));
+			painter.text_at_left(&size_area, &sizes[position], font, palette.text);
+		}
 	}
 
 	/// Draws the block map of a task window: the work of the stage in square
@@ -535,27 +830,6 @@ impl Theme {
 		LRESULT(CDRF_SKIPDEFAULT as isize)
 	}
 
-	/// Draws a status bar: a band like the command bar, set off by a line at its
-	/// top, with `text` in the muted colour.
-	pub fn draw_status_bar(&self, item: &DRAWITEMSTRUCT, text: &str) {
-		let font = Control::from(item.hwndItem).font();
-		self.draw_buffered(item, |painter, area| {
-			let line = RECT {
-				bottom: area.top + 1,
-				..area
-			};
-			let indent = self.scale.pixels(STATUS_INDENT);
-			let text_area = RECT {
-				left: area.left + indent,
-				right: area.right - indent,
-				..area
-			};
-			painter.fill_color(&area, self.palette.surface);
-			painter.fill_color(&line, self.palette.border);
-			painter.text_at_left(&text_area, text, font, self.palette.muted_text);
-		});
-	}
-
 	/// Draws a button of a command bar flat on its band, its icon before `text`: on
 	/// a rounded box while the mouse is over it or presses it.
 	pub fn draw_command(&self, draw: &NMCUSTOMDRAW, icon: &Icon, text: &str) -> LRESULT {
@@ -682,6 +956,11 @@ unsafe extern "system" fn apply_to_control(control: HWND, theme: LPARAM) -> BOOL
 					None,
 				)
 			}
+			"ScrollBar" => SetWindowTheme(
+				control,
+				variant(w!("Explorer"), w!("DarkMode_Explorer")),
+				None,
+			),
 			"SysHeader32" => SetWindowTheme(
 				control,
 				variant(w!("ItemsView"), w!("DarkMode_ItemsView")),
@@ -912,6 +1191,37 @@ impl Painter {
 	/// Text at the left of the area, centred vertically.
 	fn text_at_left(&self, area: &RECT, text: &str, font: HGDIOBJ, color: COLORREF) {
 		self.draw_text(area, text, (font, color), DT_LEFT | DT_VCENTER);
+	}
+
+	/// Text at the right of the area, centred vertically.
+	fn text_at_right(&self, area: &RECT, text: &str, font: HGDIOBJ, color: COLORREF) {
+		self.draw_text(area, text, (font, color), DT_RIGHT | DT_VCENTER);
+	}
+
+	/// The width the widest of `texts` takes in `font`, in pixels; none of none.
+	fn widest<Texts>(&self, texts: Texts, font: HGDIOBJ) -> i32
+	where
+		Texts: IntoIterator,
+		Texts::Item: AsRef<str>,
+	{
+		let widths = texts
+			.into_iter()
+			.map(|text| self.text_width(text.as_ref(), font));
+		widths.max().unwrap_or(0)
+	}
+
+	/// The width `text` takes in `font`, in pixels.
+	fn text_width(&self, text: &str, font: HGDIOBJ) -> i32 {
+		let text: Vec<u16> = text.encode_utf16().collect();
+		let mut size = SIZE::default();
+		// SAFETY: the device context belongs to the control being drawn; the font
+		// is the control's own and outlives the call.
+		unsafe {
+			let previous_font = SelectObject(self.hdc, font);
+			let _measured = GetTextExtentPoint32W(self.hdc, &text, &mut size);
+			SelectObject(self.hdc, previous_font);
+		}
+		size.cx
 	}
 
 	/// Text at the top left of the area.

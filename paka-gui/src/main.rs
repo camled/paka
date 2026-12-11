@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod add_window;
+mod archive_chart;
 mod command_bar;
 mod compression_choice;
 mod controls;
@@ -25,6 +26,7 @@ mod preset;
 mod priority_request;
 mod progress_view;
 mod registry;
+mod selected_part;
 mod speed_chart;
 mod strings;
 mod table;

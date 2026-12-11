@@ -14,7 +14,7 @@ pub const SECTION_GAP: i32 = 10;
 pub const ROW_HEIGHT: i32 = 24;
 pub const LABEL_HEIGHT: i32 = 16;
 /// Between a label and the control below it.
-const LABEL_GAP: i32 = 3;
+pub const LABEL_GAP: i32 = 3;
 /// Room on either side of the text of a button.
 const BUTTON_PADDING: i32 = 12;
 
@@ -108,11 +108,6 @@ impl Frame {
 	pub fn place_label_before(&self, label: Control, x: i32, y: i32) {
 		let width = self.label_width(label);
 		label.place(self.label_in_row(x - width, y, width));
-	}
-
-	/// Where the control below a label at `y` begins.
-	pub fn below_label(&self, y: i32) -> i32 {
-		y + self.pixels(LABEL_HEIGHT + LABEL_GAP)
 	}
 
 	/// The width of `button` that fits its text.
