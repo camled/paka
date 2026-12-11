@@ -312,18 +312,29 @@ impl Links {
 }
 
 /// The rows of two tables in the order of their paths, each given by its table and
-/// its place there. Of two with the same path, the one of the later table stays.
-fn latest_by_path<T>(
-	tables: [&T; 2],
-	paths: impl Fn(&T) -> &PathPool,
-) -> impl Iterator<Item = (&T, usize)> {
-	let rows = tables.into_iter().flat_map(|table| {
+/// its place there: every row of `new`, and the rows of `old` whose paths are not
+/// replaced.
+fn merged_by_path<'a, T>(
+	[old, new]: [&'a T; 2],
+	paths: impl Fn(&'a T) -> &'a PathPool,
+	is_replaced: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = (&'a T, usize)> {
+	let rows = |table| {
 		paths(table)
 			.iter()
 			.zip(0..)
 			.map(move |(path, at)| (path, (table, at)))
-	});
-	rows.collect::<BTreeMap<&str, _>>().into_values()
+	};
+	let kept = rows(old).filter(|(path, _)| !is_replaced(path));
+	kept.chain(rows(new))
+		.collect::<BTreeMap<&str, _>>()
+		.into_values()
+}
+
+/// The paths of the pools as Windows compares them.
+fn keys<const N: usize>(pools: [&PathPool; N]) -> HashSet<PathKey> {
+	let paths = pools.into_iter().flat_map(PathPool::iter);
+	paths.map(PathKey::of).collect()
 }
 
 /// The table of contents of an archive, stored as fixed-width columns.
@@ -399,8 +410,9 @@ impl Index {
 	}
 
 	/// The index of the archive once `added` is appended to it: the blocks of
-	/// `added` follow these, and its files take the place of the files with the
-	/// same paths, as Windows compares them.
+	/// `added` follow these, and its files and links take the place of the files
+	/// and links with the same paths, as Windows compares them; so does a
+	/// directory of a directory.
 	pub fn with_added(&self, added: &Index) -> Result<Index, Error> {
 		let mut merged = Index::new(self.shared_limit, self.chunk_len);
 		merged.block_position = [&self.block_position[..], &added.block_position].concat();
@@ -408,9 +420,10 @@ impl Index {
 		merged.block_raw = [&self.block_raw[..], &added.block_raw].concat();
 		merged.block_codec = [&self.block_codec[..], &added.block_codec].concat();
 		let first_added_block = self.block_count();
-		let replaced: HashSet<PathKey> = added.paths.iter().map(PathKey::of).collect();
+		let replaced = keys([&added.paths, &added.links.paths]);
+		let is_replaced = |path: &str| replaced.contains(&PathKey::of(path));
 		let mut kept = (0..self.file_count())
-			.filter(|&file| !replaced.contains(&PathKey::of(self.paths.get(file as usize))))
+			.filter(|&file| !is_replaced(self.paths.get(file as usize)))
 			.peekable();
 		let mut new = 0;
 		loop {
@@ -429,11 +442,16 @@ impl Index {
 				}
 			}
 		}
-		let directories = [&self.directories, &added.directories];
-		for (from, at) in latest_by_path(directories, |directories| &directories.paths) {
+		let directories = keys([&added.directories.paths]);
+		for (from, at) in merged_by_path(
+			[&self.directories, &added.directories],
+			|directories| &directories.paths,
+			|path| directories.contains(&PathKey::of(path)),
+		) {
 			merged.directories.push_from(from, at)?;
 		}
-		for (from, at) in latest_by_path([&self.links, &added.links], |links| &links.paths) {
+		let links = [&self.links, &added.links];
+		for (from, at) in merged_by_path(links, |links| &links.paths, is_replaced) {
 			merged.links.push_from(from, at)?;
 		}
 		Ok(merged)

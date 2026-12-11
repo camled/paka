@@ -4,6 +4,7 @@ mod common;
 
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 
 use common::{DEFAULT_CODEC, Fixture, MEBIBYTE, data, fixed_codec};
 use paka::{Archive, Codec, CodecSetting, Error, Lzma2Level, PackOptions, Progress};
@@ -32,6 +33,66 @@ fn added_files_are_extracted_with_the_archived_ones() {
 		fs::read(fixture.path("extracted\\extra\\added.txt")).unwrap(),
 		b"added"
 	);
+}
+
+#[test]
+fn a_file_added_where_the_archive_has_a_link_takes_its_place() {
+	let fixture = Fixture::new();
+	fixture.write("source\\target\\file.txt", b"contents");
+	fixture.create_junction("source\\entry", "source\\target");
+	fixture.pack();
+	fs::remove_dir(fixture.path("source\\entry")).unwrap();
+	fixture.write("source\\entry", b"a file");
+
+	add(&fixture, &["source"]);
+	let failures = fixture.extract_all();
+
+	assert!(failures.is_empty(), "{failures:?}");
+	assert_eq!(
+		fs::read(fixture.path("extracted\\source\\entry")).unwrap(),
+		b"a file"
+	);
+}
+
+#[test]
+fn a_link_added_where_the_archive_has_a_file_takes_its_place() {
+	let fixture = Fixture::new();
+	fixture.write("source\\target\\file.txt", b"contents");
+	fixture.write("source\\entry", b"a file");
+	fixture.pack();
+	fs::remove_file(fixture.path("source\\entry")).unwrap();
+	fixture.create_junction("source\\entry", "source\\target");
+
+	add(&fixture, &["source"]);
+	let failures = fixture.extract_all();
+
+	assert!(failures.is_empty(), "{failures:?}");
+	assert!(is_link(&fixture.path("extracted\\source\\entry")));
+}
+
+#[test]
+fn a_link_added_where_the_archive_has_a_link_named_in_another_case_takes_its_place() {
+	let fixture = Fixture::new();
+	fixture.write("source\\first\\first.txt", b"first");
+	fixture.write("source\\second\\second.txt", b"second");
+	fixture.create_junction("source\\Entry", "source\\first");
+	fixture.pack();
+	fs::remove_dir(fixture.path("source\\Entry")).unwrap();
+	fixture.create_junction("source\\entry", "source\\second");
+
+	add(&fixture, &["source"]);
+	let failures = fixture.extract_all();
+
+	assert!(failures.is_empty(), "{failures:?}");
+	assert_eq!(
+		fs::read(fixture.path("extracted\\source\\entry\\second.txt")).unwrap(),
+		b"second"
+	);
+}
+
+fn is_link(path: &Path) -> bool {
+	let entry = fs::symlink_metadata(path).expect("the entry was extracted");
+	entry.file_type().is_symlink()
 }
 
 #[test]
