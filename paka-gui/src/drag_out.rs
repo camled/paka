@@ -46,8 +46,10 @@ const LONGEST_NAME: usize = 259;
 const SEPARATOR: char = '\\';
 
 /// Lets the user drag the files out of the window until they drop or cancel them.
-pub fn drag(archive: Arc<Archive>, files: &[u32]) -> Handled {
-	let items = items(&archive, files)?;
+/// The Explorer is told their paths from `path_start` on, or from the end of the
+/// deepest directory that holds them all if that is not given.
+pub fn drag(archive: Arc<Archive>, files: &[u32], path_start: Option<usize>) -> Handled {
+	let items = items(&archive, files, path_start)?;
 	if items.is_empty() {
 		return Ok(());
 	}
@@ -62,7 +64,7 @@ pub fn drag(archive: Arc<Archive>, files: &[u32]) -> Handled {
 
 /// A file or directory as the Explorer is told about it.
 struct Item {
-	/// Path below the deepest directory that holds all the dragged files.
+	/// The path the Explorer is told.
 	name: Vec<u16>,
 	/// The archived file; `None` for a directory.
 	file: Option<u32>,
@@ -72,20 +74,26 @@ struct Item {
 	attributes: u32,
 }
 
-/// The dragged files, under the directories between them and their deepest common
-/// directory, each directory before what it holds. Files without data in the
-/// archive are left out: the Explorer would make empty files of them.
-fn items(archive: &Archive, files: &[u32]) -> std::result::Result<Vec<Item>, String> {
+/// The dragged files, under the directories their paths name from `path_start`
+/// on, or from the end of their deepest common directory if that is not given,
+/// each directory before what it holds. Files without data in the archive are
+/// left out: the Explorer would make empty files of them.
+fn items(
+	archive: &Archive,
+	files: &[u32],
+	path_start: Option<usize>,
+) -> std::result::Result<Vec<Item>, String> {
 	let entries: Vec<_> = files
 		.iter()
 		.map(|&file| (file, archive.entry(file)))
 		.filter(|(_, entry)| entry.is_stored)
 		.collect();
-	let common = common_directory(entries.iter().map(|(_, entry)| entry.path));
+	let path_start = path_start
+		.unwrap_or_else(|| common_directory(entries.iter().map(|(_, entry)| entry.path)).len());
 	let mut items = Vec::new();
 	let mut directories_listed = HashSet::new();
 	for (file, entry) in &entries {
-		let relative = &entry.path[common.len()..];
+		let relative = &entry.path[path_start..];
 		let mut directory_end = 0;
 		while let Some(found) = relative[directory_end..].find(SEPARATOR) {
 			directory_end += found;

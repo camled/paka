@@ -2,33 +2,44 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::ops::RangeInclusive;
+use std::mem;
+use std::ops::{Range, RangeInclusive};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paka::{Archive, Error, Statistics, default_threads, report};
+use windows::Win32::Storage::FileSystem::{
+	FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+	FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES,
+};
 use windows::Win32::UI::Controls::{LVM_GETCOLUMNWIDTH, LVM_SETCOLUMNWIDTH};
 
 use crate::archive_chart::ArchiveChart;
 use crate::controls::{Column, Control, Scale};
 use crate::figures::user_format;
 use crate::operation_report;
+use crate::rows::{self, Row, RunningSums, SEPARATOR};
 use crate::selected_part::SelectedPart;
 use crate::strings::Text;
-use crate::table::Row;
+use crate::table;
 
-/// Width of the path column at the design resolution, and the least it gets
+/// Width of the name column at the design resolution, and the least it gets
 /// when it takes the room the other columns leave.
-const PATH_WIDTH: i32 = 300;
+const NAME_WIDTH: i32 = 300;
 
-/// The columns of the list, in display order.
+/// All the columns the list can show, in display order.
 pub fn columns() -> [Column; COLUMN_COUNT] {
 	[
 		Column {
-			title: Text::PathColumn.load(),
-			width: PATH_WIDTH,
+			title: Text::NameColumn.load(),
+			width: NAME_WIDTH,
 			is_right_aligned: false,
+		},
+		Column {
+			title: Text::FilesLabel.load(),
+			width: 70,
+			is_right_aligned: true,
 		},
 		Column {
 			title: Text::SizeColumn.load(),
@@ -37,7 +48,7 @@ pub fn columns() -> [Column; COLUMN_COUNT] {
 		},
 		Column {
 			title: Text::PackedColumn.load(),
-			width: 90,
+			width: 80,
 			is_right_aligned: true,
 		},
 		Column {
@@ -45,16 +56,35 @@ pub fn columns() -> [Column; COLUMN_COUNT] {
 			width: 130,
 			is_right_aligned: false,
 		},
+		Column {
+			title: Text::AttributesLabel.load(),
+			width: 70,
+			is_right_aligned: false,
+		},
 	]
 }
 
-const PATH_COLUMN: usize = 0;
-const SIZE_COLUMN: usize = 1;
-const PACKED_COLUMN: usize = 2;
-const MODIFIED_COLUMN: usize = 3;
-const COLUMN_COUNT: usize = 4;
+const NAME_COLUMN: usize = 0;
+const FILES_COLUMN: usize = 1;
+const SIZE_COLUMN: usize = 2;
+const PACKED_COLUMN: usize = 3;
+const MODIFIED_COLUMN: usize = 4;
+const ATTRIBUTES_COLUMN: usize = 5;
+pub const COLUMN_COUNT: usize = 6;
 
-/// The column the rows are ordered by, and which way; by path, ascending, at first.
+/// The letters that stand in the list for the attributes of a file or folder.
+const ATTRIBUTE_LETTERS: [(FILE_FLAGS_AND_ATTRIBUTES, char); 5] = [
+	(FILE_ATTRIBUTE_READONLY, 'R'),
+	(FILE_ATTRIBUTE_HIDDEN, 'H'),
+	(FILE_ATTRIBUTE_SYSTEM, 'S'),
+	(FILE_ATTRIBUTE_DIRECTORY, 'D'),
+	(FILE_ATTRIBUTE_ARCHIVE, 'A'),
+];
+
+/// What the row that leads out of a folder is called.
+const PARENT_NAME: &str = "..";
+
+/// The column the rows are ordered by, and which way; by name, ascending, at first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sorting {
 	pub column: usize,
@@ -72,20 +102,21 @@ impl Sorting {
 	}
 }
 
-/// Widens the path column of the list to the room the other columns leave, so
-/// long paths are not cut while there is space for them.
-pub fn stretch_path_column(list: Control, scale: Scale) {
-	let others: i32 = (SIZE_COLUMN..COLUMN_COUNT)
+/// Widens the name column of the list to the room the other columns it shows
+/// leave, so long names are not cut while there is space for them.
+pub fn stretch_name_column(list: Control, scale: Scale) {
+	let others: i32 = (NAME_COLUMN + 1..list.column_count())
 		.map(|column| list.send(LVM_GETCOLUMNWIDTH, column, 0) as i32)
 		.sum();
-	let width = (list.client_width() - others).max(scale.pixels(PATH_WIDTH));
-	list.send(LVM_SETCOLUMNWIDTH, PATH_COLUMN, width as isize);
+	let width = (list.client_width() - others).max(scale.pixels(NAME_WIDTH));
+	list.send(LVM_SETCOLUMNWIDTH, NAME_COLUMN, width as isize);
 }
 
 /// Starts a searched text that is the end of the paths to list, as in `*.txt`.
 pub const ENDING_MARK: char = '*';
 
-/// An open archive and the files of it that pass the search.
+/// An open archive and the rows of its list: the folders and files of one of its
+/// folders, or the files of the whole of it that a search found.
 pub struct Listing {
 	path: PathBuf,
 	/// The size of the archive file and when it was last written, before it was
@@ -93,23 +124,37 @@ pub struct Listing {
 	stamp: Option<FileStamp>,
 	archive: Arc<Archive>,
 	statistics: Statistics,
+	/// The sizes of the files, to tell what a folder comes to.
+	sizes: RunningSums,
+	/// The bytes of the archive that hold the data of each file and of no file
+	/// before it.
+	packed_sizes: RunningSums,
 	sorting: Sorting,
-	/// The file shown in each row.
-	rows: Vec<u32>,
+	/// The folder shown while nothing is searched for; empty for the top one.
+	folder: String,
+	searched: String,
+	rows: Vec<Row>,
 }
 
 impl Listing {
-	/// Opens an archive; it lists no files until it is searched.
+	/// Opens an archive; it has no rows until it is searched or shows a folder.
 	pub fn open(path: &Path, sorting: Sorting) -> Result<Self, Error> {
 		let stamp = file_stamp(path);
 		let archive = Arc::new(Archive::open(path)?);
 		let statistics = archive.statistics();
+		let files = 0..archive.file_count();
+		let sizes = RunningSums::of(files.clone().map(|file| archive.entry(file).size));
+		let packed_sizes = RunningSums::of(files.map(|file| own_packed_size(&archive, file)));
 		Ok(Listing {
 			path: path.to_owned(),
 			stamp,
 			archive,
 			statistics,
+			sizes,
+			packed_sizes,
 			sorting,
+			folder: String::new(),
+			searched: String::new(),
 			rows: Vec::new(),
 		})
 	}
@@ -144,19 +189,123 @@ impl Listing {
 		self.rows.len()
 	}
 
-	/// The archive's number of the file in a row.
-	pub fn file(&self, row: usize) -> u32 {
-		self.rows[row]
+	/// What a row shows; nothing for a row the list no longer has.
+	pub fn row(&self, row: usize) -> Option<Row> {
+		self.rows.get(row).copied()
 	}
 
-	/// Lists only the files whose path contains the searched text, or ends with
-	/// what follows `ENDING_MARK` at its start; all for an empty one.
+	/// Where the paths of files dragged out of the list start to be told to the
+	/// Explorer: below the folder shown. What a search found has no such place.
+	pub fn dragged_path_start(&self) -> Option<usize> {
+		(!self.is_searched()).then(|| self.name_start())
+	}
+
+	/// The folder shown, or the one shown again once nothing is searched for;
+	/// empty for the top one.
+	pub fn folder(&self) -> &str {
+		&self.folder
+	}
+
+	pub fn is_searched(&self) -> bool {
+		!self.searched.is_empty()
+	}
+
+	/// Lists the files of the whole archive whose path contains the searched text,
+	/// or ends with what follows `ENDING_MARK` at its start; the folder shown
+	/// before for an empty one.
 	pub fn search(&mut self, searched: &str) {
-		self.rows = match searched.strip_prefix(ENDING_MARK) {
-			Some(ending) => self.archive.find_ending(ending).collect(),
-			None => self.archive.find(searched).collect(),
+		searched.clone_into(&mut self.searched);
+		self.list();
+	}
+
+	/// Lists a folder of the archive, once nothing is searched for.
+	pub fn show_folder(&mut self, folder: &str) {
+		folder.clone_into(&mut self.folder);
+		self.list();
+	}
+
+	fn list(&mut self) {
+		self.rows = match self.searched.strip_prefix(ENDING_MARK) {
+			_ if self.searched.is_empty() => self.folder_rows(),
+			Some(ending) => self.archive.find_ending(ending).map(Row::File).collect(),
+			None => self.archive.find(&self.searched).map(Row::File).collect(),
 		};
 		self.order_rows();
+	}
+
+	/// The way out of the folder shown, unless it is the top one, and what lies
+	/// directly in it.
+	fn folder_rows(&self) -> Vec<Row> {
+		let (files, parent) = match self.folder.is_empty() {
+			true => (0..self.archive.file_count(), None),
+			false => (self.archive.directory(&self.folder), Some(Row::Parent)),
+		};
+		let name_start = self.name_start();
+		let children = rows::children(files, |file| &self.archive.entry(file).path[name_start..]);
+		parent.into_iter().chain(children).collect()
+	}
+
+	/// Where in the path of a file below the folder shown the part below that
+	/// folder starts.
+	fn name_start(&self) -> usize {
+		match self.folder.len() {
+			0 => 0,
+			len => len + SEPARATOR.len_utf8(),
+		}
+	}
+
+	/// The path of the folder a row shows, whose first file is `first`.
+	fn folder_path(&self, first: u32) -> &str {
+		let path = self.archive.entry(first).path;
+		let name_start = self.name_start();
+		let name = path[name_start..]
+			.split(SEPARATOR)
+			.next()
+			.unwrap_or_default();
+		&path[..name_start + name.len()]
+	}
+
+	/// The folder a row leads to: the one it shows, or for the way out the one
+	/// that holds the folder shown. A file leads nowhere.
+	pub fn folder_behind(&self, row: usize) -> Option<&str> {
+		match self.rows.get(row)? {
+			Row::Parent => self.parent_folder(),
+			Row::Folder { first, .. } => Some(self.folder_path(*first)),
+			Row::File(_) => None,
+		}
+	}
+
+	/// The folder that holds the one shown; none for the top one, and none while
+	/// the rows are what a search found.
+	pub fn parent_folder(&self) -> Option<&str> {
+		let is_inside = !self.is_searched() && !self.folder.is_empty();
+		let parent = self
+			.folder
+			.rsplit_once(SEPARATOR)
+			.map_or("", |(parent, _)| parent);
+		is_inside.then_some(parent)
+	}
+
+	/// Where the list is: the archive file and, unless the rows are what a search
+	/// found, the folder shown.
+	pub fn location(&self) -> String {
+		let archive = self.path.display().to_string();
+		match self.is_searched() || self.folder.is_empty() {
+			true => archive,
+			false => format!("{archive}{SEPARATOR}{}", self.folder),
+		}
+	}
+
+	/// Whether the archive has files in a folder; it has the top one.
+	pub fn has_folder(&self, folder: &str) -> bool {
+		folder.is_empty() || !self.archive.directory(folder).is_empty()
+	}
+
+	/// The row that shows a folder.
+	pub fn row_of_folder(&self, folder: &str) -> Option<usize> {
+		self.rows.iter().position(
+			|row| matches!(row, Row::Folder { first, .. } if self.folder_path(*first) == folder),
+		)
 	}
 
 	pub fn sorting(&self) -> Sorting {
@@ -170,50 +319,117 @@ impl Listing {
 	}
 
 	fn order_rows(&mut self) {
-		let key: fn(&Archive, u32) -> u64 = match self.sorting.column {
-			SIZE_COLUMN => |archive, file| archive.entry(file).size,
-			PACKED_COLUMN => own_packed_size,
-			MODIFIED_COLUMN => |archive, file| archive.entry(file).modified,
-			// Files are numbered in path order.
-			_ => |_, _| 0,
-		};
-		let archive = &self.archive;
-		self.rows
-			.sort_unstable_by_key(|&file| (key(archive, file), file));
+		let mut rows = mem::take(&mut self.rows);
+		// Files are numbered in path order, so the first file of a row tells where
+		// its name goes.
+		rows.sort_by_cached_key(|&row| (row.rank(), self.sorting_key(row), row.files().start));
 		if self.sorting.is_descending {
-			self.rows.reverse();
+			rows.chunk_by_mut(|one, other| one.rank() == other.rank())
+				.for_each(<[Row]>::reverse);
+		}
+		self.rows = rows;
+	}
+
+	/// What a row is ordered by, besides its name.
+	fn sorting_key(&self, row: Row) -> u64 {
+		match (self.sorting.column, row) {
+			(SIZE_COLUMN, row) => self.sizes.over(row.files()),
+			(PACKED_COLUMN, row) => self.packed_sizes.over(row.files()),
+			(MODIFIED_COLUMN, row) => self.stamp(row).map_or(0, |(modified, _)| modified),
+			(ATTRIBUTES_COLUMN, row) => self
+				.stamp(row)
+				.map_or(0, |(_, attributes)| u64::from(attributes)),
+			(FILES_COLUMN, Row::Folder { first, end }) => u64::from(end - first),
+			_ => 0,
 		}
 	}
 
-	/// The rows that show the files, ascending.
-	pub fn rows_of<'a>(&'a self, files: &'a HashSet<u32>) -> impl Iterator<Item = usize> + 'a {
+	/// When what a row shows was modified, in FILETIME units, and its
+	/// attributes; nothing for the way out of a folder, and for a folder the
+	/// archive tells nothing of.
+	fn stamp(&self, row: Row) -> Option<(u64, u32)> {
+		match row {
+			Row::Parent => None,
+			Row::Folder { first, .. } => {
+				let stamp = self.archive.directory_stamp(self.folder_path(first))?;
+				Some((stamp.modified, stamp.attributes))
+			}
+			Row::File(file) => {
+				let entry = self.archive.entry(file);
+				Some((entry.modified, entry.attributes))
+			}
+		}
+	}
+
+	/// The places in the list of the rows that show any of `shown`, ascending.
+	pub fn rows_of<'a>(&'a self, shown: &'a HashSet<Row>) -> impl Iterator<Item = usize> + 'a {
 		self.rows
 			.iter()
 			.enumerate()
-			.filter(|(_, file)| files.contains(file))
-			.map(|(row, _)| row)
+			.filter(|(_, row)| shown.contains(row))
+			.map(|(place, _)| place)
 	}
 
 	/// The text of a cell; empty for a row the list no longer has.
 	pub fn cell(&self, row: usize, column: usize) -> String {
-		let Some(&file) = self.rows.get(row) else {
+		let Some(&row) = self.rows.get(row) else {
 			return String::new();
 		};
+		let stamp = || self.stamp(row);
+		match (row, column) {
+			(Row::Parent, NAME_COLUMN) => PARENT_NAME.to_owned(),
+			(_, MODIFIED_COLUMN) => {
+				stamp().map_or_else(String::new, |(modified, _)| report::timestamp(modified))
+			}
+			(_, ATTRIBUTES_COLUMN) => {
+				stamp().map_or_else(String::new, |(_, attributes)| attribute_letters(attributes))
+			}
+			(Row::Folder { first, end }, _) => self.folder_cell(first..end, column),
+			(Row::File(file), _) => self.file_cell(file, column),
+			_ => String::new(),
+		}
+	}
+
+	/// The path of a file as its row shows it: all of it among what a search
+	/// found, the part below the folder shown in that folder.
+	pub fn shown_path(&self, file: u32) -> &str {
+		let path = self.archive.entry(file).path;
+		match self.is_searched() {
+			true => path,
+			false => &path[self.name_start()..],
+		}
+	}
+
+	fn folder_cell(&self, files: Range<u32>, column: usize) -> String {
+		let format = user_format();
+		match column {
+			NAME_COLUMN => {
+				let path = self.folder_path(files.start);
+				path[self.name_start()..].to_owned()
+			}
+			SIZE_COLUMN => format.bytes(self.sizes.over(files)),
+			PACKED_COLUMN => format.bytes(self.packed_sizes.over(files)),
+			FILES_COLUMN => format.count(files.len() as u64),
+			_ => String::new(),
+		}
+	}
+
+	fn file_cell(&self, file: u32, column: usize) -> String {
 		let format = user_format();
 		let entry = self.archive.entry(file);
 		match column {
-			PATH_COLUMN => entry.path.to_owned(),
+			NAME_COLUMN => self.shown_path(file).to_owned(),
 			SIZE_COLUMN => format.bytes(entry.size),
 			PACKED_COLUMN if !entry.is_stored => report::UNKNOWN.to_owned(),
 			PACKED_COLUMN if self.archive.original(file).is_some() => Text::DuplicateMark.load(),
 			PACKED_COLUMN => format.bytes(self.archive.packed_size(file)),
-			_ => report::timestamp(entry.modified),
+			_ => String::new(),
 		}
 	}
 
 	/// The figures about the whole archive: what it holds, its blocks and the
 	/// archive file.
-	fn figures(&self) -> Vec<Row> {
+	fn figures(&self) -> Vec<table::Row> {
 		let mut rows = self.contents_figures();
 		rows.extend(self.block_figures());
 		rows.extend(self.archive_file_figures());
@@ -236,7 +452,7 @@ impl Listing {
 
 	/// The files and folders, when the files were modified, their copies and the
 	/// files left out.
-	fn contents_figures(&self) -> Vec<Row> {
+	fn contents_figures(&self) -> Vec<table::Row> {
 		let format = user_format();
 		let statistics = &self.statistics;
 		let duplicates = match statistics.duplicates {
@@ -267,7 +483,7 @@ impl Listing {
 	}
 
 	/// The blocks and the memory extracting them takes.
-	fn block_figures(&self) -> [Row; 2] {
+	fn block_figures(&self) -> [table::Row; 2] {
 		let format = user_format();
 		let statistics = &self.statistics;
 		let memory = self
@@ -291,7 +507,7 @@ impl Listing {
 
 	/// The size of the archive file with that of its index, when it was last
 	/// written, and whether a later version of Paka wrote it.
-	fn archive_file_figures(&self) -> Vec<Row> {
+	fn archive_file_figures(&self) -> Vec<table::Row> {
 		let format = user_format();
 		let statistics = &self.statistics;
 		let index = statistics.archive_size.saturating_sub(statistics.packed);
@@ -311,6 +527,31 @@ impl Listing {
 	}
 }
 
+/// What a location the user typed names.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Place {
+	/// The archive file the typed path leads through; none for a path that
+	/// leads through no file, which is one inside the open archive.
+	pub archive: Option<PathBuf>,
+	/// The folder inside the archive; empty for the top one.
+	pub folder: String,
+}
+
+impl Place {
+	/// Reads a typed location, with either separator; `is_file` tells whether a
+	/// path is that of a file.
+	pub fn typed(typed: &str, is_file: impl Fn(&Path) -> bool) -> Self {
+		let path = typed.trim().replace('/', &SEPARATOR.to_string());
+		let path = path.trim_end_matches(SEPARATOR);
+		let archive = Path::new(path).ancestors().find(|part| is_file(part));
+		let archive_len = archive.map_or(0, |archive| archive.as_os_str().len());
+		Place {
+			archive: archive.map(Path::to_owned),
+			folder: path[archive_len..].trim_start_matches(SEPARATOR).to_owned(),
+		}
+	}
+}
+
 /// The dates of the earliest and the latest time; one date when they fall on it.
 pub fn date_range(times: &RangeInclusive<u64>) -> String {
 	let (earliest, latest) = (report::date(*times.start()), report::date(*times.end()));
@@ -318,6 +559,16 @@ pub fn date_range(times: &RangeInclusive<u64>) -> String {
 		true => earliest,
 		false => Text::DateRange.format(&[&earliest, &latest]),
 	}
+}
+
+/// The letters of the attributes that are set, such as `RH` for a hidden file
+/// that is not to be written.
+fn attribute_letters(attributes: u32) -> String {
+	ATTRIBUTE_LETTERS
+		.iter()
+		.filter(|(attribute, _)| attributes & attribute.0 != 0)
+		.map(|(_, letter)| letter)
+		.collect()
 }
 
 /// How many bytes of the archive hold the data of a file and of no file before it:
@@ -341,7 +592,43 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 
 #[cfg(test)]
 mod tests {
-	use super::{MODIFIED_COLUMN, SIZE_COLUMN, Sorting};
+	use std::path::{Path, PathBuf};
+
+	use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
+
+	use super::{MODIFIED_COLUMN, Place, SIZE_COLUMN, Sorting, attribute_letters};
+
+	#[test]
+	fn a_typed_path_through_a_file_names_that_archive_and_the_folder_in_it() {
+		let is_archive = |path: &Path| path == Path::new("D:\\Temp\\Dev.paka");
+
+		let place = Place::typed(" D:/Temp/Dev.paka/Dev/Cpp/ ", is_archive);
+
+		let expected = Place {
+			archive: Some(PathBuf::from("D:\\Temp\\Dev.paka")),
+			folder: "Dev\\Cpp".to_owned(),
+		};
+		assert_eq!(place, expected);
+	}
+
+	#[test]
+	fn a_typed_path_through_no_file_names_a_folder_of_the_open_archive() {
+		let place = Place::typed("Dev\\Cpp", |_| false);
+
+		let expected = Place {
+			archive: None,
+			folder: "Dev\\Cpp".to_owned(),
+		};
+		assert_eq!(place, expected);
+	}
+
+	#[test]
+	fn attributes_show_as_the_letters_of_those_that_are_set() {
+		let attributes = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_READONLY.0;
+
+		assert_eq!(attribute_letters(attributes), "RH");
+		assert_eq!(attribute_letters(0), "");
+	}
 
 	#[test]
 	fn clicking_the_sorted_column_reverses_the_order() {

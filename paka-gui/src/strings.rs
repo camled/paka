@@ -211,6 +211,10 @@ pub enum Text {
 	ReadOnlyAttribute = 166,
 	HiddenAttribute = 167,
 	SystemAttribute = 168,
+	/// Over the names of the folders and files of the open archive.
+	NameColumn = 169,
+	/// %1 is what the user typed where the window tells the folder it shows.
+	NoSuchFolder = 170,
 }
 
 impl Text {

@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
 	CreateFontIndirectW, DeleteObject, FW_SEMIBOLD, GetDC, GetTextExtentPoint32W, HFONT, HGDIOBJ,
 	InvalidateRect, LOGFONTW, ReleaseDC, SelectObject,
@@ -11,16 +11,17 @@ use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
 	BST_CHECKED, BST_UNCHECKED, CCS_NODIVIDER, CCS_NOPARENTALIGN, CCS_NORESIZE, EM_SETCUEBANNER,
 	HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMW, HDM_SETITEMW,
-	LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIS_SELECTED, LVITEMW,
-	LVM_GETHEADER, LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE,
-	LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_EX_LABELTIP, LVS_NOCOLUMNHEADER, LVS_OWNERDATA,
-	LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, TB_BUTTONSTRUCTSIZE, TBBUTTON,
-	TBSTYLE_CUSTOMERASE, TBSTYLE_FLAT, TBSTYLE_LIST, TOOLBARCLASSNAMEW, TOOLTIPS_CLASSW,
-	TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP, TTS_NOPREFIX,
-	TTTOOLINFOW, WC_COMBOBOXW, WC_LISTVIEWW,
+	LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIS_FOCUSED,
+	LVIS_SELECTED, LVITEMW, LVM_DELETECOLUMN, LVM_ENSUREVISIBLE, LVM_GETHEADER, LVM_INSERTCOLUMNW,
+	LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
+	LVS_EX_LABELTIP, LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHAREIMAGELISTS,
+	LVS_SHOWSELALWAYS, LVS_SINGLESEL, TB_BUTTONSTRUCTSIZE, TBBUTTON, TBSTYLE_CUSTOMERASE,
+	TBSTYLE_FLAT, TBSTYLE_LIST, TOOLBARCLASSNAMEW, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS,
+	TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WC_COMBOBOXW,
+	WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::{
 	SHACF_AUTOAPPEND_FORCE_OFF, SHACF_AUTOSUGGEST_FORCE_OFF, SHAutoComplete,
 };
@@ -423,7 +424,8 @@ impl Control {
 
 	/// A list view that asks its parent for the text of each row it draws.
 	pub fn virtual_list(parent: HWND, id: u16, columns: &[Column]) -> Self {
-		let style = LVS_OWNERDATA | LVS_SHOWSELALWAYS;
+		// The icons of its rows, if it is given any, are those of the system.
+		let style = LVS_OWNERDATA | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS;
 		Self::list_view(parent, id, style, columns).with_label_tip()
 	}
 
@@ -456,7 +458,20 @@ impl Control {
 		let list = Self::create(parent, &recipe);
 		let row_style = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize;
 		list.send(LVM_SETEXTENDEDLISTVIEWSTYLE, 0, row_style);
-		let scale = Scale::of(parent);
+		list.insert_columns(0, columns);
+		list
+	}
+
+	/// Shows after the first column of a list view the columns given, in place of
+	/// those it showed there.
+	pub fn set_columns_after_first(self, columns: &[Column]) {
+		while self.send(LVM_DELETECOLUMN, 1, 0) != 0 {}
+		self.insert_columns(1, columns);
+	}
+
+	/// Adds columns to a list view, the first of them at the place `first`.
+	fn insert_columns(self, first: usize, columns: &[Column]) {
+		let scale = Scale::of(self.0);
 		for (position, column) in columns.iter().enumerate() {
 			let title = HSTRING::from(&column.title);
 			let description = LVCOLUMNW {
@@ -470,27 +485,48 @@ impl Control {
 				..Default::default()
 			};
 			let description = &raw const description;
-			list.send(LVM_INSERTCOLUMNW, position, description as isize);
+			self.send(LVM_INSERTCOLUMNW, first + position, description as isize);
 		}
-		list
 	}
 
-	/// Shows an arrow in the title of the column a list view is ordered by,
-	/// pointing up for ascending order, and none in the other titles.
-	pub fn mark_sorted_column(self, sorted: usize, is_descending: bool) {
+	/// The titles of the columns of a list view.
+	fn header(self) -> Control {
+		Control(HWND(self.send(LVM_GETHEADER, 0, 0) as *mut c_void))
+	}
+
+	/// How many columns a list view shows.
+	pub fn column_count(self) -> usize {
+		self.header().send(HDM_GETITEMCOUNT, 0, 0).max(0) as usize
+	}
+
+	/// Whether a point of the screen is over the titles of the columns of a list
+	/// view.
+	pub fn has_titles_at(self, point: POINT) -> bool {
+		let mut titles = RECT::default();
+		// SAFETY: the structure outlives the call.
+		let measured = unsafe { GetWindowRect(self.header().0, &mut titles) };
+		measured.is_ok()
+			&& (titles.left..titles.right).contains(&point.x)
+			&& (titles.top..titles.bottom).contains(&point.y)
+	}
+
+	/// Shows an arrow in the title of the column a list view is ordered by, if it
+	/// shows that column, pointing up for ascending order, and none in the other
+	/// titles.
+	pub fn mark_sorted_column(self, sorted: Option<usize>, is_descending: bool) {
 		let arrow = match is_descending {
 			true => HDF_SORTDOWN,
 			false => HDF_SORTUP,
 		};
-		let header = Control(HWND(self.send(LVM_GETHEADER, 0, 0) as *mut c_void));
-		for column in 0..header.send(HDM_GETITEMCOUNT, 0, 0).max(0) as usize {
+		let header = self.header();
+		for column in 0..self.column_count() {
 			let mut title = HDITEMW {
 				mask: HDI_FORMAT,
 				..Default::default()
 			};
 			header.send(HDM_GETITEMW, column, &raw mut title as isize);
 			let without_arrow = title.fmt.0 & !(HDF_SORTUP.0 | HDF_SORTDOWN.0);
-			title.fmt.0 = match column == sorted {
+			title.fmt.0 = match sorted == Some(column) {
 				true => without_arrow | arrow.0,
 				false => without_arrow,
 			};
@@ -506,6 +542,25 @@ impl Control {
 			..Default::default()
 		};
 		self.send(LVM_SETITEMSTATE, row, &raw const state as isize);
+	}
+
+	/// Makes a row of a list view the one the keyboard acts on, and scrolls the
+	/// list to it.
+	pub fn focus_row(self, row: usize) {
+		let state = LVITEMW {
+			stateMask: LVIS_FOCUSED,
+			state: LVIS_FOCUSED,
+			..Default::default()
+		};
+		self.send(LVM_SETITEMSTATE, row, &raw const state as isize);
+		self.send(LVM_ENSUREVISIBLE, row, 0);
+	}
+
+	/// Gives the control the keyboard.
+	pub fn focus(self) {
+		// SAFETY: the control is a live window of this thread; if it cannot take
+		// the keyboard, the keyboard stays where it was.
+		let _had_keyboard = unsafe { SetFocus(Some(self.0)) };
 	}
 
 	/// Selects every row of a list view.

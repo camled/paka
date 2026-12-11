@@ -165,6 +165,8 @@ BEGIN
 	166, "read-only"
 	167, "hidden"
 	168, "system"
+	169, "Name"
+	170, "The archive has no folder %1."
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -314,4 +316,6 @@ BEGIN
 	166, "tylko do odczytu"
 	167, "ukryty"
 	168, "systemowy"
+	169, "Nazwa"
+	170, "W archiwum nie ma folderu %1."
 END

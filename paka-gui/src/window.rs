@@ -1,5 +1,5 @@
-//! The main window: the files of the open archive and its figures. Packing and
-//! extracting run in the windows of their own.
+//! The main window: the folders and files of the open archive and its figures.
+//! Packing and extracting run in the windows of their own.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -15,31 +15,37 @@ use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HGDIOBJ, ScreenToClient};
 use windows::Win32::UI::Controls::{
-	DRAWITEMSTRUCT, LVIF_TEXT, LVM_GETNEXTITEM, LVM_GETSELECTEDCOUNT, LVM_SETITEMCOUNT,
+	DRAWITEMSTRUCT, LVIF_IMAGE, LVIF_TEXT, LVITEMW, LVM_GETNEXTITEM, LVM_SETITEMCOUNT,
 	LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_KEYDOWN,
-	LVN_ODSTATECHANGED, LVNI_SELECTED, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN,
+	LVN_ODSTATECHANGED, LVNI_FOCUSED, LVNI_SELECTED, NM_DBLCLK, NMCUSTOMDRAW, NMHDR,
+	NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_BACK, VK_CONTROL};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-	BN_CLICKED, EN_CHANGE, GetCursorPos, GetSystemMetrics, IDC_HAND, KillTimer, LoadCursorW,
+	BN_CLICKED, EN_CHANGE, GetCursorPos, GetSystemMetrics, IDC_HAND, IDOK, KillTimer, LoadCursorW,
 	SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
 	SB_TOP, SCROLLBAR_COMMAND, SM_CXVSCROLL, SetCursor, SetTimer, WA_INACTIVE, WHEEL_DELTA,
-	WM_ACTIVATE, WM_COMMAND, WM_DROPFILES, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NOTIFY, WM_SETCURSOR,
-	WM_SIZE, WM_TIMER, WM_VSCROLL,
+	WM_ACTIVATE, WM_COMMAND, WM_CONTEXTMENU, WM_DROPFILES, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
+	WM_NOTIFY, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::add_window;
 use crate::archive_chart::ArchiveChart;
 use crate::command_bar::{COMMAND_BAR_HEIGHT, Command, CommandBar};
-use crate::controls::{Control, Fonts, Rectangle, Scale, Scroll};
+use crate::controls::{Column, Control, Fonts, Rectangle, Scale, Scroll};
+use crate::debug_log;
 use crate::dialogs::{self, Handled};
 use crate::drag_out;
 use crate::extract_window;
+use crate::file_icons::FileIcons;
 use crate::layout::{Frame, GAP, LABEL_GAP, MARGIN, ROW_HEIGHT, SECTION_GAP};
-use crate::listing::{self, Listing, Sorting, columns};
+use crate::listing::{self, COLUMN_COUNT, Listing, Place, Sorting, columns};
 use crate::placement::Memory;
+use crate::popup_menu::{self, Choice};
+use crate::rows::Row;
+use crate::shown_columns::{ALWAYS_SHOWN, ShownColumns};
 use crate::strings::Text;
 use crate::theme::{ChartView, Theme};
 use crate::top_window::{self, Blueprint, Handler, SHORTCUT};
@@ -61,6 +67,8 @@ const WHEEL_ROWS: i32 = 3;
 const SHORTCUTS: PCWSTR = PCWSTR(1 as _);
 /// `LVM_GETNEXTITEM` searches from the first row when it is told to start here.
 const BEFORE_FIRST_ROW: isize = -1;
+/// The command the dialog keyboard handling sends for Enter.
+const ID_ENTER: u16 = IDOK.0 as u16;
 
 // Identifiers of the controls that send commands. They stay clear of the low numbers
 // that the dialog keyboard handling sends for Enter and Escape.
@@ -70,6 +78,7 @@ const ID_EXTRACT_SELECTED: u16 = 102;
 const ID_EXTRACT_ALL: u16 = 103;
 const ID_SEARCH: u16 = 104;
 const ID_FILES: u16 = 105;
+const ID_LOCATION: u16 = 106;
 
 /// The commands of the window that open archives, and the characters of their
 /// icons in the icon font.
@@ -151,7 +160,12 @@ struct MainWindow {
 	scale: Scale,
 	commands: CommandBar,
 	search: Control,
+	/// The archive and the folder of it that the list shows; the user types
+	/// another folder here to go to it.
+	location: Control,
 	files: Control,
+	columns: RefCell<ShownColumns>,
+	icons: FileIcons,
 	chart_picture: Control,
 	chart: RefCell<ArchiveChart>,
 	panel_scroll_bar: Control,
@@ -181,6 +195,9 @@ impl Handler for MainWindow {
 			WM_TIMER if wparam.0 == SELECTION_TIMER => self.show_selected_part(),
 			WM_VSCROLL => self.scroll_panel_to(self.scroll_target(wparam)),
 			WM_MOUSEWHEEL => return self.wheel_panel(wparam),
+			WM_CONTEXTMENU => {
+				dialogs::show_failure(self.window, self.choose_columns(point_of(lparam)));
+			}
 			WM_LBUTTONDOWN => {
 				if let Some(searched) = self.searched_type_at(point_of(lparam)) {
 					// The search box tells of its new text as if the user typed it.
@@ -215,13 +232,21 @@ impl Handler for MainWindow {
 impl MainWindow {
 	fn new(window: HWND) -> Self {
 		let scale = Scale::of(window);
+		// The search box lies over the command bar, so it is created first.
+		let search = Control::search_box(window, &Text::Search.load(), ID_SEARCH);
+		let commands = CommandBar::new(window, &[ARCHIVE_COMMANDS, EXTRACT_COMMANDS]);
+		let location = Control::edit(window, "", ID_LOCATION);
+		let shown = remembered_columns();
+		let files = Control::virtual_list(window, ID_FILES, &shown_columns(&shown));
 		let main_window = MainWindow {
 			window,
 			scale,
-			// The search box lies over the command bar, so it is created first.
-			search: Control::search_box(window, &Text::Search.load(), ID_SEARCH),
-			commands: CommandBar::new(window, &[ARCHIVE_COMMANDS, EXTRACT_COMMANDS]),
-			files: Control::virtual_list(window, ID_FILES, &columns()),
+			search,
+			commands,
+			location,
+			files,
+			columns: RefCell::new(shown),
+			icons: FileIcons::attach_to(files),
 			chart_picture: Control::owner_drawn(window),
 			chart: RefCell::default(),
 			panel_scroll_bar: Control::scroll_bar(window),
@@ -235,7 +260,7 @@ impl MainWindow {
 	}
 
 	fn set_fonts(&self, fonts: &Fonts) {
-		for control in [self.search, self.files, self.chart_picture] {
+		for control in [self.search, self.location, self.files, self.chart_picture] {
 			control.set_font(fonts.text);
 		}
 		self.commands.set_font(fonts.text);
@@ -248,6 +273,7 @@ impl MainWindow {
 				add_window::open_empty()?;
 			}
 			(ID_SEARCH, EN_CHANGE) => self.search_archive(),
+			(ID_ENTER, BN_CLICKED) => return self.enter(),
 			(ID_EXTRACT_SELECTED, BN_CLICKED | SHORTCUT) => return self.extract_selected(),
 			(ID_EXTRACT_ALL, BN_CLICKED | SHORTCUT) => return self.extract_all(),
 			_ => {}
@@ -301,31 +327,79 @@ impl MainWindow {
 		}
 	}
 
-	/// Opens an archive and lists its files, in the order of the archive shown before.
+	/// Opens an archive and lists it in the order of the archive shown before; the
+	/// same archive, opened again, shows the folder it showed.
 	fn show_archive(&self, path: &Path) -> Handled {
-		let sorting = self
-			.listing
-			.borrow()
-			.as_ref()
-			.map_or_else(Sorting::default, Listing::sorting);
-		let listing = Listing::open(path, sorting)?;
+		let shown = self.listing.borrow().as_ref().map(|shown| {
+			let folder = match shown.path() == path {
+				true => shown.folder().to_owned(),
+				false => String::new(),
+			};
+			(shown.sorting(), folder)
+		});
+		let (sorting, folder) = shown.unwrap_or_default();
+		let mut listing = Listing::open(path, sorting)?;
+		listing.show_folder(&folder);
 		Control::from(self.window).set_text(&top_window::title_of(&listing.name()));
 		self.chart.replace(listing.chart());
 		self.listing.replace(Some(listing));
 		self.scroll_panel_to(0);
-		self.files
-			.mark_sorted_column(sorting.column, sorting.is_descending);
+		self.mark_sorting(sorting);
 		self.search_archive();
 		Ok(())
 	}
 
-	/// Orders the list by a column, or the other way round if it already is; the
-	/// files selected stay selected.
-	fn sort_by_column(&self, column: usize) {
+	/// Shows in the titles of the columns which one the list is ordered by.
+	fn mark_sorting(&self, sorting: Sorting) {
+		let place = self.columns.borrow().place_of(sorting.column);
+		self.files.mark_sorted_column(place, sorting.is_descending);
+	}
+
+	/// Lets the user pick, in a menu at a point of the screen that is over the
+	/// titles of the columns, a column to hide or to show again, and remembers
+	/// which are shown.
+	fn choose_columns(&self, at: POINT) -> Handled {
+		if !self.files.has_titles_at(at) {
+			return Ok(());
+		}
+		let choices: Vec<Choice> = {
+			let shown = self.columns.borrow();
+			let choice = |(column, described): (usize, Column)| Choice {
+				text: described.title,
+				is_checked: shown.is_shown(column),
+				is_enabled: column != ALWAYS_SHOWN,
+			};
+			columns().into_iter().enumerate().map(choice).collect()
+		};
+		let Some(column) = popup_menu::choose(self.window, at, &choices)? else {
+			return Ok(());
+		};
+		// The columns are not borrowed while the list is told about them: it may
+		// ask for the text of a row at once.
+		let shown = {
+			let mut shown = self.columns.borrow_mut();
+			shown.toggle(column);
+			shown.clone()
+		};
+		self.files
+			.set_columns_after_first(&shown_columns(&shown)[1..]);
+		let sorting = self.listing.borrow().as_ref().map(Listing::sorting);
+		self.mark_sorting(sorting.unwrap_or_default());
+		listing::stretch_name_column(self.files, self.scale);
+		shown.remember()?;
+		Ok(())
+	}
+
+	/// Orders the list by the column shown at a place among its columns, or the
+	/// other way round if it already is; the files selected stay selected.
+	fn sort_by_column(&self, place: usize) {
+		let Some(column) = self.columns.borrow().column_at(place) else {
+			return;
+		};
 		// The listing is not borrowed while the list is told about the change: it
 		// may ask for the text of a row at once.
 		let sorted = self.listing.borrow_mut().as_mut().map(|listing| {
-			let selected: HashSet<u32> = self.selected_files(listing).collect();
+			let selected: HashSet<Row> = self.selected(listing).collect();
 			let sorting = listing.sorting().clicked(column);
 			listing.sort(sorting);
 			let selected_rows: Vec<usize> = listing.rows_of(&selected).collect();
@@ -334,9 +408,8 @@ impl MainWindow {
 		let Some((sorting, selected_rows, rows)) = sorted else {
 			return;
 		};
-		self.files
-			.mark_sorted_column(sorting.column, sorting.is_descending);
-		// The list marks rows as selected, which now show other files.
+		self.mark_sorting(sorting);
+		// The list marks rows as selected, which now show something else.
 		self.files.deselect_all();
 		for row in selected_rows {
 			self.files.select(row);
@@ -344,28 +417,141 @@ impl MainWindow {
 		self.files.send(LVM_SETITEMCOUNT, rows, 0);
 	}
 
-	/// Narrows the list to the files matching the search box.
+	/// Lists the files of the archive matching the search box, or for an empty
+	/// one the folder shown before.
 	fn search_archive(&self) {
 		let fragment = self.search.text();
-		let shown = self.listing.borrow_mut().as_mut().map(|listing| {
+		if let Some(listing) = self.listing.borrow_mut().as_mut() {
 			listing.search(&fragment);
-			listing.row_count()
+		}
+		self.show_rows();
+	}
+
+	/// Shows the folder a row leads to, if it leads to one.
+	fn open_row(&self, row: usize) {
+		let folder = self.folder_by(|listing| listing.folder_behind(row));
+		self.show_folder(folder);
+	}
+
+	/// Does what Enter asks for where the keyboard is: goes to the folder typed
+	/// as the location, or opens the row of the list the keyboard acts on.
+	fn enter(&self) -> Handled {
+		// SAFETY: the function only reads which window has the keyboard.
+		let with_keyboard = Control::from(unsafe { GetFocus() });
+		if with_keyboard == self.location {
+			return self.go_to_typed_folder();
+		}
+		if with_keyboard == self.files {
+			self.open_focused_row();
+		}
+		Ok(())
+	}
+
+	/// Shows the folder typed as the location, in place of what a search found,
+	/// and gives the list the keyboard: a folder of the archive the typed path
+	/// leads through, which is opened unless it is the open one, or else of the
+	/// open archive.
+	fn go_to_typed_folder(&self) -> Handled {
+		let typed = self.location.text();
+		let place = Place::typed(&typed, Path::is_file);
+		if let Some(archive) = &place.archive
+			&& !self.shows(archive)
+		{
+			self.show_archive(archive)?;
+		}
+		let has_folder = self
+			.listing
+			.borrow()
+			.as_ref()
+			.map(|listing| listing.has_folder(&place.folder))
+			.ok_or_else(|| Text::OpenArchiveFirst.load())?;
+		if !has_folder {
+			return Err(Text::NoSuchFolder.format(&[&typed]).into());
+		}
+		// The search box tells of its new text as if the user typed it.
+		self.search.set_text("");
+		self.show_folder(Some(place.folder));
+		self.files.focus();
+		Ok(())
+	}
+
+	/// Whether the open archive is the one at a path.
+	fn shows(&self, archive: &Path) -> bool {
+		let listing = self.listing.borrow();
+		listing
+			.as_ref()
+			.is_some_and(|listing| listing.path() == archive)
+	}
+
+	/// Shows the folder the row the keyboard acts on leads to.
+	fn open_focused_row(&self) {
+		let focused = self.files.send(
+			LVM_GETNEXTITEM,
+			BEFORE_FIRST_ROW as usize,
+			LVNI_FOCUSED as isize,
+		);
+		if focused >= 0 {
+			self.open_row(focused as usize);
+		}
+	}
+
+	/// Shows the folder that holds the one shown.
+	fn leave_folder(&self) {
+		let parent = self.folder_by(Listing::parent_folder);
+		self.show_folder(parent);
+	}
+
+	/// The folder of the open archive that `choose` picks.
+	fn folder_by(&self, choose: impl FnOnce(&Listing) -> Option<&str>) -> Option<String> {
+		let listing = self.listing.borrow();
+		listing.as_ref().and_then(choose).map(str::to_owned)
+	}
+
+	/// Shows a folder of the archive if one is given, with the keyboard at its
+	/// first row; if it holds the folder shown before, at that one, selected.
+	fn show_folder(&self, folder: Option<String>) {
+		let Some(folder) = folder else {
+			return;
+		};
+		let left = self.listing.borrow_mut().as_mut().and_then(|listing| {
+			let left = listing.folder().to_owned();
+			listing.show_folder(&folder);
+			listing.row_of_folder(&left)
 		});
-		if let Some(rows) = shown {
-			// The list marks rows as selected, which now show other files.
+		self.show_rows();
+		self.files.focus_row(left.unwrap_or(0));
+		if let Some(left) = left {
+			self.files.select(left);
+		}
+	}
+
+	/// Shows the rows the listing has now, none of them selected, and where in
+	/// the archive they are.
+	fn show_rows(&self) {
+		let shown = self
+			.listing
+			.borrow()
+			.as_ref()
+			.map(|listing| (listing.row_count(), listing.location()));
+		if let Some((rows, location)) = shown {
+			// The list marks rows as selected, which now show something else.
 			self.files.deselect_all();
 			self.files.send(LVM_SETITEMCOUNT, rows, 0);
+			self.location.set_text(&location);
 			self.follow_selection();
 			// The scroll bar comes or goes with the rows, which changes the room.
-			listing::stretch_path_column(self.files, self.scale);
+			listing::stretch_name_column(self.files, self.scale);
 		}
 	}
 
 	/// Lets the user extract the selected files only while any are selected, and
 	/// shows what they come to once the selection stays as it is.
 	fn follow_selection(&self) {
-		let selected = self.files.send(LVM_GETSELECTEDCOUNT, 0, 0);
-		self.commands.set_enabled(ID_EXTRACT_SELECTED, selected > 0);
+		let has_files = self.listing.borrow().as_ref().is_some_and(|listing| {
+			let mut selected = self.selected(listing);
+			selected.any(|row| !row.files().is_empty())
+		});
+		self.commands.set_enabled(ID_EXTRACT_SELECTED, has_files);
 		// SAFETY: the window is live; setting a timer that is set starts it anew.
 		unsafe {
 			SetTimer(
@@ -445,12 +631,16 @@ impl MainWindow {
 	fn drag_selected(&self) -> Handled {
 		let chosen = self.listing.borrow().as_ref().map(|listing| {
 			let files: Vec<u32> = self.selected_files(listing).collect();
-			(Arc::clone(listing.archive()), files)
+			(
+				Arc::clone(listing.archive()),
+				files,
+				listing.dragged_path_start(),
+			)
 		});
 		// The listing is not borrowed during the drag: the window handles its
 		// messages, and may list the archive again, until the files are dropped.
 		match chosen {
-			Some((archive, files)) => drag_out::drag(archive, &files),
+			Some((archive, files, path_start)) => drag_out::drag(archive, &files, path_start),
 			None => Ok(()),
 		}
 	}
@@ -470,10 +660,15 @@ impl MainWindow {
 		Ok(())
 	}
 
-	/// The archive's numbers of the files selected in the list, in the order of
-	/// the rows.
+	/// The archive's numbers of the files selected in the list, with those below
+	/// the selected folders, in the order of the rows.
 	fn selected_files<'a>(&'a self, listing: &'a Listing) -> impl Iterator<Item = u32> + 'a {
-		self.selected_rows().map(|row| listing.file(row))
+		self.selected(listing).flat_map(Row::files)
+	}
+
+	/// What the rows selected in the list show, in their order.
+	fn selected<'a>(&'a self, listing: &'a Listing) -> impl Iterator<Item = Row> + 'a {
+		self.selected_rows().filter_map(|row| listing.row(row))
 	}
 
 	/// The rows selected in the list, ascending.
@@ -507,6 +702,17 @@ impl MainWindow {
 				if is_control_down && key.wVKey == SELECT_ALL_KEY {
 					self.files.select_all();
 				}
+				if key.wVKey == VK_BACK.0 {
+					self.leave_folder();
+				}
+			}
+			(true, NM_DBLCLK) => {
+				// SAFETY: the header begins the notification of a click on a row.
+				let click = unsafe { &*(lparam.0 as *const NMITEMACTIVATE) };
+				// A click below the last row is on no row.
+				if let Ok(row) = usize::try_from(click.iItem) {
+					self.open_row(row);
+				}
 			}
 			(true, LVN_COLUMNCLICK) => {
 				// SAFETY: the header begins a list view notification.
@@ -517,25 +723,27 @@ impl MainWindow {
 		}
 	}
 
-	/// Gives the list the text of a cell it is about to draw.
+	/// Gives the list what it asks for to draw a cell: its text, its icon or both.
 	fn fill_cell(&self, request: &mut NMLVDISPINFOW) {
 		let item = &mut request.item;
-		if item.mask & LVIF_TEXT != LVIF_TEXT || item.cchTextMax <= 0 {
-			return;
-		}
 		let listing = self.listing.borrow();
-		let text = listing.as_ref().map_or_else(String::new, |listing| {
-			listing.cell(item.iItem as usize, item.iSubItem as usize)
-		});
-		// SAFETY: the list view supplies a buffer of `cchTextMax` characters.
-		let buffer = unsafe { slice::from_raw_parts_mut(item.pszText.0, item.cchTextMax as usize) };
-		let (terminator, room) = buffer.split_last_mut().expect("the buffer is not empty");
-		let mut written = 0;
-		for (slot, unit) in room.iter_mut().zip(text.encode_utf16()) {
-			*slot = unit;
-			written += 1;
+		let Some(listing) = listing.as_ref() else {
+			return;
+		};
+		let row = item.iItem as usize;
+		if item.mask & LVIF_IMAGE == LVIF_IMAGE {
+			item.iImage = match listing.row(row) {
+				Some(Row::File(file)) => self.icons.of_file(listing.archive().entry(file).path),
+				_ => self.icons.folder(),
+			};
 		}
-		*room.get_mut(written).unwrap_or(terminator) = 0;
+		let column = self.columns.borrow().column_at(item.iSubItem as usize);
+		if item.mask & LVIF_TEXT == LVIF_TEXT
+			&& item.cchTextMax > 0
+			&& let Some(column) = column
+		{
+			write_text(item, &listing.cell(row, column));
+		}
 	}
 
 	/// What finds the files of the type of the picture of the archive that is at
@@ -597,24 +805,28 @@ impl MainWindow {
 		}
 	}
 
-	/// Places the list from the command bar down to the bottom of the window, from
-	/// the left edge of the window to the panel, and the panel with its scroll bar
-	/// at the right edge.
+	/// Places the list, under the line that tells what it shows, from the command
+	/// bar down to the bottom of the window, from the left edge of the window to
+	/// the panel, and the panel with its scroll bar at the right edge.
 	fn lay_out(&self) {
 		let frame = Frame::of(self.window, self.scale);
-		let [section_gap, command_bar] =
-			[SECTION_GAP, COMMAND_BAR_HEIGHT].map(|size| frame.pixels(size));
+		let [section_gap, command_bar, label_gap, row_height] =
+			[SECTION_GAP, COMMAND_BAR_HEIGHT, LABEL_GAP, ROW_HEIGHT].map(|size| frame.pixels(size));
 		self.lay_out_command_bar(&frame);
 		let client_width = frame.client_width();
 		let bottom = frame.client_height();
 		let panel = self.panel_area(&frame);
+		let list_width = panel.x - section_gap;
+		let location_top = command_bar + label_gap;
+		self.location.place(frame.cell(0, location_top, list_width));
+		let list_top = location_top + row_height + label_gap;
 		self.files.place(Rectangle {
 			x: 0,
-			y: command_bar,
-			width: panel.x - section_gap,
-			height: bottom - command_bar,
+			y: list_top,
+			width: list_width,
+			height: bottom - list_top,
 		});
-		listing::stretch_path_column(self.files, self.scale);
+		listing::stretch_name_column(self.files, self.scale);
 		self.chart_picture.place(panel);
 		let scroll_bar_width = scroll_bar_width();
 		self.panel_scroll_bar.place(Rectangle {
@@ -641,6 +853,22 @@ impl MainWindow {
 		let search = frame.cell(frame.right - search_width, search_top, search_width);
 		self.search.place(search);
 	}
+}
+
+/// The columns of the list that were shown last; all of them before the first
+/// time, and when that cannot be told.
+fn remembered_columns() -> ShownColumns {
+	ShownColumns::remembered(COLUMN_COUNT).unwrap_or_else(|error| {
+		debug_log::write(&format!("the shown columns were not read: {error}"));
+		ShownColumns::all(COLUMN_COUNT)
+	})
+}
+
+/// Those of the columns of the list that are shown, in display order.
+fn shown_columns(shown: &ShownColumns) -> Vec<Column> {
+	let is_shown = |(column, _): &(usize, Column)| shown.is_shown(*column);
+	let columns = columns().into_iter().enumerate().filter(is_shown);
+	columns.map(|(_, column)| column).collect()
 }
 
 /// The width of a vertical scroll bar, in pixels.
@@ -674,4 +902,18 @@ fn take_dropped(drop: HDROP) -> Vec<PathBuf> {
 		DragFinish(drop);
 		paths
 	}
+}
+
+/// Writes a text, or as much of it as there is room for, where the list view
+/// asks for the text of a cell.
+fn write_text(item: &mut LVITEMW, text: &str) {
+	// SAFETY: the list view supplies a buffer of `cchTextMax` characters.
+	let buffer = unsafe { slice::from_raw_parts_mut(item.pszText.0, item.cchTextMax as usize) };
+	let (terminator, room) = buffer.split_last_mut().expect("the buffer is not empty");
+	let mut written = 0;
+	for (slot, unit) in room.iter_mut().zip(text.encode_utf16()) {
+		*slot = unit;
+		written += 1;
+	}
+	*room.get_mut(written).unwrap_or(terminator) = 0;
 }
