@@ -34,7 +34,7 @@ use std::mem;
 use std::ops::Range;
 
 use crate::error::{Error, InvalidInput};
-use crate::path_key::{Entry, PathKey, first_clash};
+use crate::path_key::{PathKey, TakenPaths};
 use crate::win32::Stamp;
 
 /// Length of the header: [`MAGIC`], [`VERSION`] as a 32-bit number and the length
@@ -620,10 +620,14 @@ impl Index {
 		if self.links.len() == 0 {
 			return false;
 		}
-		// What clashes is a file with anything at its path or below it.
-		let links = self.links.paths.iter().map(Entry::file);
-		let others = self.paths.iter().chain(self.directories.paths.iter());
-		first_clash(links.chain(others.map(Entry::directory))).is_some()
+		// A link takes its path as a file does. The other entries are looked up
+		// among the links, which are few: sorting all the entries by their keys took
+		// over half of the time of opening a large archive.
+		let Some(taken) = TakenPaths::apart(self.links.paths.iter()) else {
+			return true;
+		};
+		let mut others = self.paths.iter().chain(self.directories.paths.iter());
+		others.any(|path| taken.holds(path))
 	}
 
 	fn path(&self, file: u32) -> Option<&str> {

@@ -12,14 +12,17 @@ pub(crate) struct PathKey(String);
 
 impl PathKey {
 	pub(crate) fn of(path: &str) -> Self {
-		PathKey(
-			path.chars()
-				.map(|character| match character {
-					'\\' => COMPONENT_END,
-					character => upper_case(character),
-				})
-				.collect(),
-		)
+		PathKey(key_characters(path).collect())
+	}
+
+	/// Whether the path lies here or below.
+	fn holds(&self, path: &str) -> bool {
+		let mut rest = key_characters(path);
+		let is_prefix = self
+			.0
+			.chars()
+			.all(|character| rest.next() == Some(character));
+		is_prefix && matches!(rest.next(), None | Some(COMPONENT_END))
 	}
 
 	/// Whether the other path lies below this one.
@@ -29,6 +32,14 @@ impl PathKey {
 			.strip_prefix(self.0.as_str())
 			.is_some_and(|rest| rest.starts_with(COMPONENT_END))
 	}
+}
+
+/// The characters of the key of the path.
+fn key_characters(path: &str) -> impl Iterator<Item = char> + '_ {
+	path.chars().map(|character| match character {
+		'\\' => COMPONENT_END,
+		character => upper_case(character),
+	})
 }
 
 /// The character in upper case, unless that takes more than one UTF-16 unit or
@@ -84,6 +95,35 @@ pub(crate) fn first_clash<'a>(entries: impl Iterator<Item = Entry<'a>>) -> Optio
 	entries.windows(2).find(clashes).map(|pair| pair[0].path)
 }
 
+/// Paths that are taken as files take theirs: nothing else can lie at them or
+/// below them.
+pub(crate) struct TakenPaths(Vec<PathKey>);
+
+impl TakenPaths {
+	/// The paths, unless one of them lies at another or below it.
+	pub(crate) fn apart<'a>(paths: impl Iterator<Item = &'a str>) -> Option<Self> {
+		let mut keys: Vec<PathKey> = paths.map(PathKey::of).collect();
+		keys.sort_unstable();
+		let are_apart = keys
+			.windows(2)
+			.all(|pair| pair[0] != pair[1] && !pair[0].contains(&pair[1]));
+		are_apart.then_some(TakenPaths(keys))
+	}
+
+	/// Whether the path lies at one of the taken paths or below it. Only the last
+	/// key that sorts no later than the path can hold it, as none holds another;
+	/// the path is compared as it is read, since building its key would cost more
+	/// than the search.
+	pub(crate) fn holds(&self, path: &str) -> bool {
+		let later = self
+			.0
+			.partition_point(|key| key.0.chars().cmp(key_characters(path)).is_le());
+		later
+			.checked_sub(1)
+			.is_some_and(|nearest| self.0[nearest].holds(path))
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -137,5 +177,31 @@ mod tests {
 	#[test]
 	fn a_file_beside_a_longer_name_does_not_clash() {
 		assert_eq!(clash(&["x", r"x.txt", r"x y\z"], &[]), None);
+	}
+
+	fn taken(paths: &[&'static str]) -> Option<TakenPaths> {
+		TakenPaths::apart(paths.iter().copied())
+	}
+
+	#[test]
+	fn a_taken_path_holds_itself_and_the_paths_below_it_in_any_case() {
+		let taken = taken(&["a", r"b\link", "c"]).unwrap();
+		assert!(taken.holds(r"B\LINK"));
+		assert!(taken.holds(r"b\Link\below\file.txt"));
+	}
+
+	#[test]
+	fn a_taken_path_does_not_hold_the_paths_beside_it() {
+		let taken = taken(&["a", r"b\link", "c"]).unwrap();
+		assert!(!taken.holds(r"b\link2"));
+		assert!(!taken.holds(r"b\lin"));
+		assert!(!taken.holds("b"));
+		assert!(!taken.holds(r"0\link"));
+	}
+
+	#[test]
+	fn paths_of_which_one_lies_at_another_or_below_it_cannot_all_be_taken() {
+		assert!(taken(&["link", "LINK"]).is_none());
+		assert!(taken(&["link", "other", r"Link\below"]).is_none());
 	}
 }
