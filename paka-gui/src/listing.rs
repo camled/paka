@@ -108,8 +108,11 @@ pub fn stretch_name_column(list: Control, scale: Scale) {
 	let others: i32 = (NAME_COLUMN + 1..list.column_count())
 		.map(|column| list.send(LVM_GETCOLUMNWIDTH, column, 0) as i32)
 		.sum();
-	let width = (list.client_width() - others).max(scale.pixels(NAME_WIDTH));
-	list.send(LVM_SETCOLUMNWIDTH, NAME_COLUMN, width as isize);
+	let width = (list.client_width() - others).max(scale.pixels(NAME_WIDTH)) as isize;
+	// The list tells of every width set, which leads here again.
+	if list.send(LVM_GETCOLUMNWIDTH, NAME_COLUMN, 0) != width {
+		list.send(LVM_SETCOLUMNWIDTH, NAME_COLUMN, width);
+	}
 }
 
 /// Starts a searched text that is the end of the paths to list, as in `*.txt`.

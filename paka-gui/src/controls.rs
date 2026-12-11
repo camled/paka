@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
 	CreateFontIndirectW, DeleteObject, FW_SEMIBOLD, GetDC, GetTextExtentPoint32W, HFONT, HGDIOBJ,
 	InvalidateRect, LOGFONTW, ReleaseDC, SelectObject,
@@ -11,30 +11,31 @@ use windows::Win32::System::SystemServices::SS_OWNERDRAW;
 use windows::Win32::UI::Controls::{
 	BST_CHECKED, BST_UNCHECKED, CCS_NODIVIDER, CCS_NOPARENTALIGN, CCS_NORESIZE, EM_SETCUEBANNER,
 	HDF_SORTDOWN, HDF_SORTUP, HDI_FORMAT, HDITEMW, HDM_GETITEMCOUNT, HDM_GETITEMW, HDM_SETITEMW,
-	LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW, LVIS_FOCUSED,
-	LVIS_SELECTED, LVITEMW, LVM_DELETECOLUMN, LVM_ENSUREVISIBLE, LVM_GETHEADER, LVM_INSERTCOLUMNW,
-	LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT,
-	LVS_EX_LABELTIP, LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT, LVS_SHAREIMAGELISTS,
-	LVS_SHOWSELALWAYS, LVS_SINGLESEL, TB_BUTTONSTRUCTSIZE, TBBUTTON, TBSTYLE_CUSTOMERASE,
-	TBSTYLE_FLAT, TBSTYLE_LIST, TOOLBARCLASSNAMEW, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS,
-	TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WC_COMBOBOXW,
-	WC_LISTVIEWW,
+	HDN_ITEMCHANGEDW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT, LVCFMT_RIGHT, LVCOLUMNW,
+	LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_DELETECOLUMN, LVM_ENSUREVISIBLE, LVM_GETHEADER,
+	LVM_INSERTCOLUMNW, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMSTATE, LVS_EX_DOUBLEBUFFER,
+	LVS_EX_FULLROWSELECT, LVS_EX_LABELTIP, LVS_NOCOLUMNHEADER, LVS_OWNERDATA, LVS_REPORT,
+	LVS_SHAREIMAGELISTS, LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, TB_BUTTONSTRUCTSIZE, TBBUTTON,
+	TBSTYLE_CUSTOMERASE, TBSTYLE_FLAT, TBSTYLE_LIST, TOOLBARCLASSNAMEW, TOOLTIPS_CLASSW,
+	TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTS_ALWAYSTIP, TTS_NOPREFIX,
+	TTTOOLINFOW, WC_COMBOBOXW, WC_LISTVIEWW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::Shell::{
-	SHACF_AUTOAPPEND_FORCE_OFF, SHACF_AUTOSUGGEST_FORCE_OFF, SHAutoComplete,
+	DefSubclassProc, RemoveWindowSubclass, SHACF_AUTOAPPEND_FORCE_OFF, SHACF_AUTOSUGGEST_FORCE_OFF,
+	SHAutoComplete, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
 	BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
 	CB_DELETESTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN,
 	CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW,
-	ES_AUTOHSCROLL, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
+	ES_AUTOHSCROLL, GWL_STYLE, GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect,
 	GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW, SBM_SETSCROLLINFO,
 	SBS_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW,
 	SendMessageW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT,
-	WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
-	WS_VISIBLE,
+	WM_NCDESTROY, WM_NOTIFY, WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
+	WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -97,6 +98,39 @@ impl Column {
 			is_right_aligned: false,
 		}
 	}
+}
+
+/// Tells the subclass that passes column changes on from the others of a list
+/// view.
+const COLUMN_CHANGES_SUBCLASS: usize = 2;
+
+/// Passes a changed column of a list view on to its parent, after the list
+/// view took the change in.
+unsafe extern "system" fn pass_column_changes(
+	list: HWND,
+	message: u32,
+	wparam: WPARAM,
+	lparam: LPARAM,
+	_subclass: usize,
+	_data: usize,
+) -> LRESULT {
+	// SAFETY: the message goes on to the list view as it came.
+	let answer = unsafe { DefSubclassProc(list, message, wparam, lparam) };
+	// SAFETY: the list view is live until WM_NCDESTROY is handled; the parameter
+	// of WM_NOTIFY points to a notification header, which lives through the call.
+	unsafe {
+		if message == WM_NCDESTROY {
+			let _removed =
+				RemoveWindowSubclass(list, Some(pass_column_changes), COLUMN_CHANGES_SUBCLASS);
+		}
+		if message == WM_NOTIFY
+			&& (*(lparam.0 as *const NMHDR)).code == HDN_ITEMCHANGEDW
+			&& let Ok(parent) = GetParent(list)
+		{
+			SendMessageW(parent, WM_NOTIFY, Some(wparam), Some(lparam));
+		}
+	}
+	answer
 }
 
 /// Converts sizes written for the design resolution to pixels of a window.
@@ -466,6 +500,22 @@ impl Control {
 		list.send(LVM_SETEXTENDEDLISTVIEWSTYLE, 0, row_style);
 		list.insert_columns(0, columns);
 		list
+	}
+
+	/// Makes a list view pass on to its parent the notifications of its column
+	/// titles that a column changed, such as its width: the titles tell only
+	/// the list view.
+	pub fn tell_parent_of_column_changes(self) {
+		// SAFETY: the list view is a live window of this thread; the subclass
+		// removes itself when the list view is destroyed.
+		let _subclassed = unsafe {
+			SetWindowSubclass(
+				self.0,
+				Some(pass_column_changes),
+				COLUMN_CHANGES_SUBCLASS,
+				0,
+			)
+		};
 	}
 
 	/// Shows after the first column of a list view the columns given, in place of

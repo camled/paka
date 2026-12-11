@@ -15,10 +15,10 @@ use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HGDIOBJ, ScreenToClient};
 use windows::Win32::UI::Controls::{
-	DRAWITEMSTRUCT, LVIF_IMAGE, LVIF_TEXT, LVITEMW, LVM_GETCOLUMNWIDTH, LVM_GETNEXTITEM,
-	LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED,
-	LVN_KEYDOWN, LVN_ODSTATECHANGED, LVNI_FOCUSED, LVNI_SELECTED, NM_DBLCLK, NMCUSTOMDRAW, NMHDR,
-	NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN,
+	DRAWITEMSTRUCT, HDN_ITEMCHANGEDW, LVIF_IMAGE, LVIF_TEXT, LVITEMW, LVM_GETCOLUMNWIDTH,
+	LVM_GETNEXTITEM, LVM_SETITEMCOUNT, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW,
+	LVN_ITEMCHANGED, LVN_KEYDOWN, LVN_ODSTATECHANGED, LVNI_FOCUSED, LVNI_SELECTED, NM_DBLCLK,
+	NMCUSTOMDRAW, NMHDR, NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_BACK, VK_CONTROL};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
@@ -250,6 +250,7 @@ impl MainWindow {
 		let widths = remembered_column_widths();
 		let columns = shown_columns(&shown, &widths);
 		let files = Control::virtual_list(window, ID_FILES, &columns);
+		files.tell_parent_of_column_changes();
 		let main_window = MainWindow {
 			window,
 			scale,
@@ -803,6 +804,8 @@ impl MainWindow {
 					self.open_row(row);
 				}
 			}
+			// The titles of the columns tell of a width the user or the list set.
+			(false, HDN_ITEMCHANGEDW) => listing::stretch_name_column(self.files, self.scale),
 			(true, LVN_COLUMNCLICK) => {
 				// SAFETY: the header begins a list view notification.
 				let click = unsafe { &*(lparam.0 as *const NMLISTVIEW) };
