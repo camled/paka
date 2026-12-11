@@ -455,6 +455,26 @@ impl Index {
 		(file < self.file_count()).then(|| self.paths.get(file as usize))
 	}
 
+	/// The index without the files whose paths `is_removed` names; what the blocks
+	/// hold of them stays there, unused.
+	pub fn without_files(self, is_removed: impl Fn(&str) -> bool) -> Result<Index, Error> {
+		let mut kept = Index::new(self.shared_limit, self.chunk_len);
+		for file in
+			(0..self.file_count()).filter(|&file| !is_removed(self.paths.get(file as usize)))
+		{
+			kept.push_file(&self, file, 0)?;
+		}
+		Ok(Index {
+			paths: kept.paths,
+			lengths: kept.lengths,
+			modified: kept.modified,
+			attributes: kept.attributes,
+			file_block: kept.file_block,
+			file_offset: kept.file_offset,
+			..self
+		})
+	}
+
 	/// Copies a file of another index, whose blocks start at `first_block` here.
 	fn push_file(&mut self, source: &Index, file: u32, first_block: u32) -> Result<(), Error> {
 		let file = file as usize;

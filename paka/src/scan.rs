@@ -120,6 +120,38 @@ impl Scan {
 		file.unchanged(win32::open_unbuffered(&self.path_of(file))?)
 	}
 
+	/// Whether the scanned file with this archive path is no longer there.
+	pub(crate) fn is_gone(&self, path: &str) -> bool {
+		let found = self
+			.files()
+			.binary_search_by(|file| file.path.as_str().cmp(path));
+		found.is_ok_and(|file| {
+			let looked_at = fs::symlink_metadata(self.path_of(&self.files()[file]));
+			looked_at.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+		})
+	}
+
+	/// A scan of the given files alone, each as it is now. A file that can no
+	/// longer be looked at is left out.
+	pub(crate) fn rescanned(&self, files: &[u32]) -> Scan {
+		let current = |&file: &u32| {
+			let file = &self.files()[file as usize];
+			let metadata = fs::metadata(self.path_of(file)).ok()?;
+			let place = Place {
+				root: file.root,
+				archive_path: file.path.clone(),
+			};
+			Some(SourceFile::found(place, &metadata))
+		};
+		Scan {
+			roots: self.roots.clone(),
+			found: Found {
+				files: files.iter().filter_map(current).collect(),
+				..Found::default()
+			},
+		}
+	}
+
 	fn path_of(&self, file: &SourceFile) -> PathBuf {
 		self.roots[file.root as usize].join(&file.path)
 	}

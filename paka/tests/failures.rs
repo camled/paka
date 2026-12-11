@@ -96,9 +96,10 @@ fn a_large_file_that_cannot_be_read_is_left_out_and_reported() {
 }
 
 #[test]
-fn a_file_that_grew_after_the_scan_is_left_out_and_reported() {
+fn a_file_that_grew_after_the_scan_is_stored_as_it_is_when_packed() {
 	let fixture = Fixture::new();
 	let growing = fixture.write("source\\growing.log", &data(KIBIBYTE, 1));
+	fixture.write("source\\other.txt", b"other");
 	let progress = Progress::new();
 	let scan = paka::scan(&[fixture.path("source")], default_threads(), &progress).unwrap();
 	fs::write(&growing, data(2 * KIBIBYTE, 1)).unwrap();
@@ -106,12 +107,14 @@ fn a_file_that_grew_after_the_scan_is_left_out_and_reported() {
 	let summary = scan
 		.pack(&fixture.archive(), &PackOptions::default(), &progress)
 		.unwrap();
+	fixture.extract_all();
 
-	assert_eq!(failed_paths(&summary.failures), ["source\\growing.log"]);
+	assert!(summary.failures.is_empty(), "{:?}", summary.failures);
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }
 
 #[test]
-fn a_file_rewritten_after_the_scan_is_left_out_and_reported() {
+fn a_file_rewritten_after_the_scan_is_stored_as_it_is_when_packed() {
 	let fixture = Fixture::new();
 	let rewritten = fixture.write("source\\rewritten.txt", &data(KIBIBYTE, 1));
 	let progress = Progress::new();
@@ -125,8 +128,49 @@ fn a_file_rewritten_after_the_scan_is_left_out_and_reported() {
 	let summary = scan
 		.pack(&fixture.archive(), &PackOptions::default(), &progress)
 		.unwrap();
+	fixture.extract_all();
 
-	assert_eq!(failed_paths(&summary.failures), ["source\\rewritten.txt"]);
+	assert!(summary.failures.is_empty(), "{:?}", summary.failures);
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn a_file_added_to_an_archive_after_it_grew_is_stored_as_it_is_when_added() {
+	let fixture = Fixture::new();
+	fixture.write("source\\kept.txt", b"kept");
+	fixture.pack();
+	let growing = fixture.write("source\\growing.log", &data(KIBIBYTE, 1));
+	let progress = Progress::new();
+	let scan = paka::scan(&[fixture.path("source")], default_threads(), &progress).unwrap();
+	fs::write(&growing, data(2 * KIBIBYTE, 1)).unwrap();
+
+	let summary = scan
+		.add_to(&fixture.archive(), &PackOptions::default(), &progress)
+		.unwrap();
+	fixture.extract_all();
+
+	assert!(summary.failures.is_empty(), "{:?}", summary.failures);
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn a_file_removed_after_the_scan_is_not_in_the_archive() {
+	let fixture = Fixture::new();
+	fixture.write("source\\kept.txt", b"kept");
+	let removed = fixture.write("source\\removed.txt", &data(KIBIBYTE, 1));
+	let progress = Progress::new();
+	let scan = paka::scan(&[fixture.path("source")], default_threads(), &progress).unwrap();
+	fs::remove_file(removed).unwrap();
+
+	let summary = scan
+		.pack(&fixture.archive(), &PackOptions::default(), &progress)
+		.unwrap();
+
+	fixture.extract_all();
+
+	assert!(summary.failures.is_empty(), "{:?}", summary.failures);
+	assert_eq!(fixture.open().file_count(), 1);
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
 }
 
 #[test]

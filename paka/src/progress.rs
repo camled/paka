@@ -266,6 +266,21 @@ impl Progress {
 		self.skipped.fetch_add(1, Relaxed);
 	}
 
+	/// Takes the skipped files that are packed again, of `bytes` in all by now,
+	/// back to the files that are to be packed.
+	pub(crate) fn files_packed_again(&self, files: u64, bytes: u64) {
+		self.skipped.fetch_sub(files, Relaxed);
+		self.files_done.fetch_sub(files, Relaxed);
+		self.bytes_total.fetch_add(bytes, Relaxed);
+	}
+
+	/// Takes the skipped files that are no longer there out of the count.
+	pub(crate) fn files_gone(&self, files: u64) {
+		self.skipped.fetch_sub(files, Relaxed);
+		self.files_done.fetch_sub(files, Relaxed);
+		self.files_total.fetch_sub(files, Relaxed);
+	}
+
 	pub(crate) fn add_extracted_bytes(&self, bytes: u64) {
 		self.extracted_bytes.fetch_add(bytes, Relaxed);
 	}

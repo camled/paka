@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
@@ -40,6 +40,9 @@ pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
 /// The index is small, so its level is fixed instead of following the data level.
 const INDEX_LEVEL: i32 = 3;
 const POISONED: &str = "a packing thread panicked while holding a lock";
+/// How many times the files that changed while they were packed are packed again,
+/// as they are by then; one that keeps changing is left out in the end.
+const CHANGED_FILE_RETRIES: usize = 3;
 
 /// Sizes of the blocks an archive is made of, in bytes. Archives packed so far have
 /// both equal, but the format keeps them apart.
@@ -224,7 +227,7 @@ impl Scan {
 		let mut writer = ArchiveWriter::create(archive)?;
 		writer.append(&encode_header(0))?;
 		let blocks = BlockSizes::equal(self.block_size(options));
-		let written = self.write_blocks(&mut writer, options, blocks, progress)?;
+		let written = self.write_current_blocks(&mut writer, options, blocks, progress)?;
 		write_index(&mut writer, &written.index)?;
 		writer.seal()?;
 		// Packing succeeds only once the archive is on the disk.
@@ -288,7 +291,8 @@ impl Scan {
 		options: &PackOptions,
 		progress: &Progress,
 	) -> Result<PackSummary, Error> {
-		let written = self.write_blocks(writer, options, block_sizes_of(existing), progress)?;
+		let blocks = block_sizes_of(existing);
+		let written = self.write_current_blocks(writer, options, blocks, progress)?;
 		write_index(writer, &existing.with_added(&written.index)?)?;
 		// The header takes the new length only once the data it covers is on the
 		// disk, so that an interruption leaves the archive as it was.
@@ -308,6 +312,31 @@ impl Scan {
 			}
 			Compression::Fixed(fixed) => fixed.block_size,
 		}
+	}
+
+	/// Writes the blocks of the scanned files like [`Scan::write_blocks`], and then
+	/// again those of the files that changed meanwhile, so that the archive holds
+	/// such a file as it was when it was last read instead of not at all.
+	fn write_current_blocks(
+		&self,
+		writer: &mut ArchiveWriter,
+		options: &PackOptions,
+		blocks: BlockSizes,
+		progress: &Progress,
+	) -> Result<Written, Error> {
+		let mut written = self.write_blocks(writer, options, blocks, progress)?;
+		let mut changed = self.rescanned(&written.changed);
+		for _ in 0..CHANGED_FILE_RETRIES {
+			if changed.files().is_empty() {
+				break;
+			}
+			let bytes = changed.files().iter().map(SourceFile::size).sum();
+			progress.files_packed_again(changed.files().len() as u64, bytes);
+			let again = changed.write_blocks(writer, options, blocks, progress)?;
+			changed = changed.rescanned(&again.changed);
+			written = written.with_repacked(again)?;
+		}
+		written.without_gone(self, progress)
 	}
 
 	/// Writes the blocks of the scanned files, of the given sizes, where the writer
@@ -362,10 +391,14 @@ impl Scan {
 		let settings = progress.settings();
 		progress.enter(Stage::Indexing);
 		leave_out(&mut index, packed.skipped.keys().copied());
+		let changed = packed.skipped.iter();
+		let changed = changed.filter(|&(_, reason)| *reason == SkipReason::Changed);
+		let changed = changed.map(|(&file, _)| file).collect();
 		let failures = skipped_failures(&index, packed.skipped);
 		Ok(Written {
 			index,
 			failures,
+			changed,
 			settings,
 		})
 	}
@@ -377,11 +410,48 @@ struct Written {
 	index: Index,
 	/// Files that could not be read and were left out.
 	failures: Vec<Failure>,
+	/// The files among them, by number, that were no longer what the scan found.
+	changed: Vec<u32>,
 	/// The settings the blocks were compressed with.
 	settings: Vec<SettingUse>,
 }
 
 impl Written {
+	/// These files without those that could not be read because they are no longer
+	/// there: a file removed while it was packed is not a file left out.
+	fn without_gone(self, scan: &Scan, progress: &Progress) -> Result<Written, Error> {
+		let is_gone = |failure: &Failure| scan.is_gone(&failure.path);
+		let (gone, failures): (Vec<Failure>, Vec<Failure>) =
+			self.failures.into_iter().partition(is_gone);
+		progress.files_gone(gone.len() as u64);
+		let gone: HashSet<&str> = gone.iter().map(|failure| failure.path.as_str()).collect();
+		Ok(Written {
+			index: self.index.without_files(|path| gone.contains(path))?,
+			failures,
+			..self
+		})
+	}
+
+	/// These files with those of `repacked`, written after them, in the place of
+	/// the ones with the same paths.
+	fn with_repacked(self, repacked: Written) -> Result<Written, Error> {
+		let index = self.index.with_added(&repacked.index)?;
+		let repacked_paths: HashSet<&str> = repacked.index.paths.iter().collect();
+		let is_repacked = |failure: &Failure| repacked_paths.contains(failure.path.as_str());
+		let kept = self
+			.failures
+			.into_iter()
+			.filter(|failure| !is_repacked(failure));
+		let mut failures: Vec<Failure> = kept.chain(repacked.failures).collect();
+		failures.sort_by(|a, b| a.path.cmp(&b.path));
+		Ok(Written {
+			index,
+			failures,
+			changed: repacked.changed,
+			settings: repacked.settings,
+		})
+	}
+
 	fn summary(self, archive_bytes: u64) -> PackSummary {
 		PackSummary {
 			source_bytes: self.index.stored_bytes(),
