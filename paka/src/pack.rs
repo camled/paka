@@ -25,12 +25,12 @@ use crate::disk_gauge::{DiskGauge, RoundRead};
 use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
-use crate::ladder::{LADDER, Rung};
+use crate::ladder::LADDER;
 use crate::layout::{Piece, Plan, PlannedBlock};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
-use crate::resources::{LARGEST_AUTO_BLOCK, block_size_for, memory_budget, threads_fitting};
+use crate::resources::{LARGEST_AUTO_BLOCK, block_size_for, workers_fitting};
 use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Measurement, Tuner};
 use crate::{default_threads, duplicates, report, win32, workers};
@@ -125,27 +125,21 @@ pub struct PackMemory {
 	pub bytes: u64,
 	/// Threads that run: fewer than asked when more do not fit in the memory.
 	pub threads: usize,
-	/// Settings automatic compression leaves out because they do not fit in the
-	/// memory, from the weakest.
-	pub left_out: Vec<CodecSetting>,
 }
 
 impl PackOptions {
 	/// The memory packing with these options takes, within half of the memory
-	/// available now: what does not fit is left out.
+	/// available now: the threads that do not fit are left out.
 	pub fn memory(&self) -> Result<PackMemory, Error> {
-		let budget = memory_budget()?;
-		Ok(match self.compression {
-			Compression::Fixed(fixed) => {
-				let largest_block = fixed.block_size as usize;
-				fit_fixed(fixed.codec, self.threads, largest_block, budget).memory(Vec::new())
-			}
-			Compression::Auto(_) => {
-				let rungs = &LADDER;
-				let fit = fit_auto(rungs, self.threads, LARGEST_AUTO_BLOCK, budget);
-				let left_out = rungs[fit.settings.len()..].iter();
-				fit.memory(left_out.map(|rung| rung.setting).collect())
-			}
+		let largest_block = match self.compression {
+			Compression::Fixed(fixed) => fixed.block_size as usize,
+			Compression::Auto(_) => LARGEST_AUTO_BLOCK,
+		};
+		let per_worker = worker_memory(self.compression, largest_block);
+		let threads = workers_fitting(self.threads, per_worker)?;
+		Ok(PackMemory {
+			bytes: per_worker * threads as u64,
+			threads,
 		})
 	}
 
@@ -526,82 +520,30 @@ fn plan_compression(
 	largest_block: usize,
 	total: u64,
 ) -> Result<(Policy, usize), Error> {
-	let budget = memory_budget()?;
-	Ok(match compression {
-		Compression::Fixed(fixed) => {
-			let fit = fit_fixed(fixed.codec, threads, largest_block, budget);
-			(Policy::Fixed(fit.settings), fit.workers)
-		}
+	let workers = workers_fitting(threads, worker_memory(compression, largest_block))?;
+	let policy = match compression {
+		Compression::Fixed(fixed) => Policy::Fixed(fixed.codec),
 		Compression::Auto(auto) => {
-			let rungs = &LADDER;
-			let fit = fit_auto(rungs, threads, largest_block, budget);
-			let tuner = Tuner::new(
-				auto.preference,
-				fit.settings,
-				fit.workers,
-				total,
-				auto.min_speed,
-			);
-			(Policy::Auto(Box::new(Mutex::new(tuner))), fit.workers)
+			let tuner = Tuner::new(auto.preference, &LADDER, workers, total, auto.min_speed);
+			Policy::Auto(Box::new(Mutex::new(tuner)))
 		}
-	})
+	};
+	Ok((policy, workers))
 }
 
-/// The settings packing may use and the threads that run them within a memory
-/// budget.
-struct MemoryFit<S> {
-	settings: S,
-	workers: usize,
-	/// The memory each worker takes at most, in bytes.
-	per_worker: u64,
-}
-
-impl<S> MemoryFit<S> {
-	fn memory(&self, left_out: Vec<CodecSetting>) -> PackMemory {
-		PackMemory {
-			bytes: self.per_worker * self.workers as u64,
-			threads: self.workers,
-			left_out,
+/// The memory a worker takes at most for blocks of up to `largest_block` bytes.
+/// Automatic compression is counted at the rung that takes the most: leaving a
+/// rung out would save a few threads at the cost of what the rung gains.
+fn worker_memory(compression: Compression, largest_block: usize) -> u64 {
+	let buffers = block_buffers(largest_block);
+	match compression {
+		Compression::Fixed(fixed) => buffers + fixed.codec.memory(largest_block),
+		Compression::Auto(_) => {
+			// A trial compresses the block once more, into a buffer of its own.
+			let trial = packed_bound(largest_block) as u64;
+			let rungs = LADDER.iter().map(|rung| rung.setting.memory(largest_block));
+			buffers + trial + rungs.max().expect("the ladder has rungs")
 		}
-	}
-}
-
-/// Fixed compression keeps its setting and drops the threads that do not fit.
-fn fit_fixed(
-	setting: CodecSetting,
-	threads: usize,
-	largest_block: usize,
-	budget: u64,
-) -> MemoryFit<CodecSetting> {
-	let per_worker = block_buffers(largest_block) + setting.memory(largest_block);
-	MemoryFit {
-		settings: setting,
-		workers: threads.min(threads_fitting(budget, per_worker)),
-		per_worker,
-	}
-}
-
-/// The automatic choice keeps the threads and drops the rungs that take too much
-/// memory for them; only when the fastest does, it drops threads.
-fn fit_auto(
-	rungs: &'static [Rung],
-	threads: usize,
-	largest_block: usize,
-	budget: u64,
-) -> MemoryFit<&'static [Rung]> {
-	// A trial compresses the block once more, into a buffer of its own.
-	let buffers = block_buffers(largest_block) + packed_bound(largest_block) as u64;
-	let per_worker = |rung: &Rung| buffers + rung.setting.memory(largest_block);
-	let workers = threads.min(threads_fitting(budget, per_worker(&rungs[0])));
-	let fit = rungs
-		.iter()
-		.take_while(|rung| threads_fitting(budget, per_worker(rung)) >= workers)
-		.count();
-	let settings = &rungs[..fit];
-	MemoryFit {
-		settings,
-		workers,
-		per_worker: settings.iter().map(per_worker).max().unwrap_or(buffers),
 	}
 }
 
@@ -1148,28 +1090,19 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::codec::Lzma2Level;
 
 	const BLOCK: usize = 16 << 20;
 
 	#[test]
-	fn fixed_compression_runs_only_the_threads_that_fit_in_memory() {
-		let setting = CodecSetting::Lzma2(Lzma2Level::Maximum);
-		let per_worker = fit_fixed(setting, 1, BLOCK, u64::MAX).per_worker;
+	fn automatic_compression_takes_more_memory_than_any_of_its_rungs_alone() {
+		let automatic = worker_memory(PackOptions::default().compression, BLOCK);
 
-		let fit = fit_fixed(setting, 8, BLOCK, 3 * per_worker);
-
-		assert_eq!(fit.workers, 3);
-	}
-
-	#[test]
-	fn automatic_compression_leaves_out_strong_settings_before_threads() {
-		let rungs = &LADDER[..];
-		let fastest = fit_auto(&rungs[..1], 1, BLOCK, u64::MAX).per_worker;
-
-		let fit = fit_auto(rungs, 8, BLOCK, 8 * fastest);
-
-		assert_eq!(fit.workers, 8);
-		assert!(fit.settings.len() < rungs.len());
+		for rung in &LADDER {
+			let alone = Compression::Fixed(FixedCompression {
+				codec: rung.setting,
+				block_size: BLOCK as u32,
+			});
+			assert!(automatic > worker_memory(alone, BLOCK));
+		}
 	}
 }

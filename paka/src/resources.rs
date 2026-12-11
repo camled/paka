@@ -12,14 +12,20 @@ pub(crate) const LARGEST_AUTO_BLOCK: usize = 256 << 20;
 
 /// The memory packing may take: half of what is available, the other half is left
 /// to the system and the other programs.
-pub(crate) fn memory_budget() -> Result<u64, Error> {
+fn memory_budget() -> Result<u64, Error> {
 	let available =
 		win32::available_memory().map_err(|error| Error::io(IoAction::LearnMemory, error))?;
 	Ok(available / 2)
 }
 
+/// How many of the `threads` run within the memory budget when each takes
+/// `per_worker` bytes.
+pub(crate) fn workers_fitting(threads: usize, per_worker: u64) -> Result<usize, Error> {
+	Ok(threads.min(threads_fitting(memory_budget()?, per_worker)))
+}
+
 /// How many threads taking `per_thread` bytes each fit in `budget`, at least one.
-pub(crate) fn threads_fitting(budget: u64, per_thread: u64) -> usize {
+fn threads_fitting(budget: u64, per_thread: u64) -> usize {
 	(budget / per_thread.max(1)).max(1) as usize
 }
 

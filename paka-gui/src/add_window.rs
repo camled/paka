@@ -351,22 +351,14 @@ impl Form for AddForm {
 	}
 }
 
-/// The memory packing takes, and what it leaves out of the `threads` picked and
-/// of the settings so as to fit in the memory.
+/// The memory packing takes, and how many of the `threads` picked fit in it when
+/// not all do.
 fn memory_text(memory: &PackMemory, threads: usize) -> String {
 	let format = user_format();
 	let mut parts = vec![Text::MemoryValue.format(&[&format.bytes(memory.bytes)])];
 	if memory.threads < threads {
 		let [fitting, picked] = [memory.threads, threads].map(|count| format.count(count as u64));
 		parts.push(Text::ThreadsFitValue.format(&[&fitting, &picked]));
-	}
-	if !memory.left_out.is_empty() {
-		let names: Vec<String> = memory
-			.left_out
-			.iter()
-			.map(|&setting| preset::setting_name(setting))
-			.collect();
-		parts.push(Text::LeftOutValue.format(&[&names.join(", ")]));
 	}
 	parts.join(", ")
 }

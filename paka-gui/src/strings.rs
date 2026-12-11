@@ -170,8 +170,6 @@ pub enum Text {
 	MemoryValue = 141,
 	/// `%1` is the threads that fit in the memory, `%2` the threads picked.
 	ThreadsFitValue = 142,
-	/// `%1` is the settings that do not fit in the memory.
-	LeftOutValue = 143,
 	/// The button that starts packing.
 	Pack = 144,
 	/// The button that starts extracting.
