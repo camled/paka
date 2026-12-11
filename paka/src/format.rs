@@ -208,11 +208,6 @@ impl PathPool {
 		(0..self.len()).map(|index| self.get(index))
 	}
 
-	fn validate(&self) -> Result<(), Error> {
-		self.validate_offsets()?;
-		ensure(self.iter().all(is_safe_path), "unsafe path")
-	}
-
 	fn validate_offsets(&self) -> Result<(), Error> {
 		let mut previous = 0;
 		for &end in &self.ends {
@@ -273,7 +268,20 @@ impl Placed {
 			ends: name_ends,
 		};
 		names.validate_offsets()?;
-		Ok(Placed { parents, names })
+		let placed = Placed { parents, names };
+		ensure(placed.is_safe(), "unsafe path")?;
+		Ok(placed)
+	}
+
+	/// Whether every path is safe when the directories it is placed in are. The
+	/// names are checked, as checking the restored paths would check the path of
+	/// a directory once for every file in it.
+	fn is_safe(&self) -> bool {
+		let mut placed = self.parents.iter().zip(self.names.iter());
+		placed.all(|(&parent, name)| match parent {
+			UNLISTED => is_safe_path(name),
+			_ => is_safe_component(name),
+		})
 	}
 
 	/// The paths, which lie in the directories of `listed`.
@@ -458,7 +466,8 @@ impl Links {
 	}
 
 	fn validate(&self) -> Result<(), Error> {
-		self.paths.validate()?;
+		self.paths.validate_offsets()?;
+		ensure(self.paths.iter().all(is_safe_path), "unsafe path")?;
 		ensure(self.paths.is_strictly_sorted(), "links are not sorted")?;
 		self.targets.validate_offsets()?;
 		let inside = self.targets.iter().zip(&self.is_inside);
@@ -830,9 +839,8 @@ impl Index {
 			self.shared_limit >= 1 && (1..=MAX_BLOCK_LEN).contains(&self.chunk_len),
 			"invalid block sizes",
 		)?;
-		self.paths.validate()?;
+		// The paths of files and of directories were found safe as they were read.
 		ensure(self.paths.is_strictly_sorted(), "paths are not sorted")?;
-		self.directories.paths.validate()?;
 		self.links.validate()?;
 		ensure(!self.has_entry_at_a_link(), "an entry lies where a link is")?;
 		self.validate_blocks(data_end)?;
@@ -1107,6 +1115,24 @@ mod tests {
 				"{path} was accepted"
 			);
 		}
+	}
+
+	#[test]
+	fn decoding_rejects_an_unsafe_name_of_a_file_in_a_listed_directory() {
+		let mut index = index_with_one_file("dir\\..");
+		index.directories.push("dir", Stamp::default()).unwrap();
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
+	}
+
+	#[test]
+	fn decoding_rejects_an_unsafe_name_of_a_directory_in_a_listed_directory() {
+		let mut index = index_with_one_file("file.txt");
+		let directories = &mut index.directories;
+		directories.push("dir", Stamp::default()).unwrap();
+		directories.push("dir\\sub.", Stamp::default()).unwrap();
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
 	}
 
 	#[test]
