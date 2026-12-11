@@ -38,7 +38,7 @@ use crate::{default_threads, duplicates, report, win32, workers};
 pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
 
 /// The index is small, so its level is fixed instead of following the data level.
-const INDEX_LEVEL: i32 = 3;
+const INDEX_LEVEL: i32 = 5;
 const POISONED: &str = "a packing thread panicked while holding a lock";
 /// How many times the files that changed while they were packed are packed again,
 /// as they are by then; one that keeps changing is left out in the end.
