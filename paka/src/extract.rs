@@ -618,6 +618,13 @@ impl<'a> BlockExtractor<'a> {
 			}
 			report.bytes += size;
 		}
+		// The files share the block with others, so only their part of it counts
+		// as what they were packed to; files with the same contents share the part.
+		let block_len = u64::from(index.block_raw[block as usize]);
+		let part = report.bytes.min(block_len);
+		report.packed_bytes = (report.packed_bytes * part)
+			.checked_div(block_len)
+			.unwrap_or_default();
 		report.write_time = write_started.elapsed();
 		extractor.progress.add_extracted_bytes(extracted_bytes);
 		extractor.progress.block_done(&report);

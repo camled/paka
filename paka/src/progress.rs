@@ -45,7 +45,8 @@ pub struct Counters {
 	pub bytes_total: u64,
 	/// Bytes of file data processed; when packing, without the duplicates.
 	pub bytes_done: u64,
-	/// Compressed bytes: written to the archive or read from it.
+	/// Compressed bytes: written to the archive or, when extracting, the part of
+	/// the blocks read that the extracted files take.
 	pub packed_bytes: u64,
 	/// When extracting, bytes of the files written; unlike `bytes_done`, without
 	/// the files that could not be written.

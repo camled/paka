@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::{DEFAULT_CODEC, Fixture, KIBIBYTE, MEBIBYTE, data, fixed};
-use paka::{Archive, ContentReader, Statistics};
+use paka::{Archive, ContentReader, Progress, Statistics};
 
 /// Seconds between 1601-01-01, where FILETIME starts, and the Unix epoch.
 const FILETIME_EPOCH_OFFSET: u64 = 11_644_473_600;
@@ -179,6 +179,30 @@ fn a_directory_that_is_not_archived_spans_nothing() {
 	let archive = fixture.open();
 
 	assert!(archive.directory("source\\missing").is_empty());
+}
+
+/// Packs two files of the same length that share a block; returns the packed bytes
+/// that extracting the paths counts.
+fn packed_bytes_of_extracting(paths: &[&str]) -> u64 {
+	let fixture = Fixture::new();
+	fixture.write("source\\wanted.txt", &data(10 * KIBIBYTE, 1));
+	fixture.write("source\\neighbour.txt", &data(10 * KIBIBYTE, 2));
+	fixture.pack();
+	let archive = fixture.open();
+	let selection = archive.select_paths(paths).expect("the paths are archived");
+	let progress = Progress::new();
+	let extracted = archive.extract(&selection, &fixture.extract_options(), &progress);
+	extracted.expect("extracting succeeds");
+	progress.counters().packed_bytes
+}
+
+#[test]
+fn extracting_one_of_two_files_of_a_block_counts_half_of_its_packed_bytes() {
+	let whole = packed_bytes_of_extracting(&["source"]);
+
+	let part = packed_bytes_of_extracting(&["source\\wanted.txt"]);
+
+	assert_eq!(part, whole / 2);
 }
 
 #[test]
