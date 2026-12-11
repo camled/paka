@@ -70,7 +70,6 @@ pub enum Text {
 	Close = 58,
 	PackedColumn = 59,
 	NewArchive = 60,
-	ArchivePanel = 61,
 	DirectoriesLabel = 62,
 	LinksLabel = 63,
 	BlocksLabel = 65,

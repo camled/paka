@@ -309,6 +309,7 @@ impl MainWindow {
 			.as_ref()
 			.map_or_else(Sorting::default, Listing::sorting);
 		let listing = Listing::open(path, sorting)?;
+		Control::from(self.window).set_text(&top_window::title_of(&listing.name()));
 		self.chart.replace(listing.chart());
 		self.listing.replace(Some(listing));
 		self.scroll_panel_to(0);

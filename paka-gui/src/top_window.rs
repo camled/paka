@@ -56,7 +56,12 @@ pub fn program() -> String {
 
 /// The title of a window of a task, such as packing: the task, then the program.
 pub fn task_title(task: Text) -> String {
-	format!("{} — {}", task.load(), program())
+	title_of(&task.load())
+}
+
+/// The title of a window that shows `subject`: the subject, then the program.
+pub fn title_of(subject: &str) -> String {
+	format!("{subject} — {}", program())
 }
 
 /// The state of a window, which gets the messages of the window.

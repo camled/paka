@@ -366,13 +366,13 @@ impl Theme {
 	}
 
 	/// Draws the panel of the main window, `view.scrolled` pixels of its top out
-	/// of sight: under a heading, what the files of the archive were packed to; a
-	/// bar as long as the files are big, with a part for each codec, filled as far
-	/// as the codec packed its data, and a part for the copies of files; a row for
-	/// each of these parts; below them a row for each type of files, with a bar as
-	/// long as the type is big beside the biggest; below a line, the figures about
-	/// the archive; and, while files are selected, the same about them under a
-	/// heading of their own.
+	/// of sight: under the name of its file, what the files of the archive were
+	/// packed to; a bar as long as the files are big, with a part for each codec,
+	/// filled as far as the codec packed its data, and a part for the copies of
+	/// files; a row for each of these parts; below them a row for each type of
+	/// files, with a bar as long as the type is big beside the biggest; below a
+	/// line, the figures about the archive; and, while files are selected, the
+	/// same about them under a heading of their own.
 	pub fn draw_archive_chart(
 		&self,
 		item: &DRAWITEMSTRUCT,
@@ -388,13 +388,7 @@ impl Theme {
 				..visible
 			};
 			let heading = self.label_row(area, 0);
-			let heading_text = Text::ArchivePanel.load();
-			painter.text_at_left(
-				&heading,
-				&heading_text,
-				view.heading_font,
-				self.palette.text,
-			);
+			painter.text_at_left(&heading, &chart.name, view.heading_font, self.palette.text);
 			self.paint_packed_bar(painter, area, chart, font);
 			self.paint_codecs(painter, area, chart, font);
 			let caption = self.label_row(area, chart.types_caption_top(scale));

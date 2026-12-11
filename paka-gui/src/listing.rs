@@ -126,6 +126,12 @@ impl Listing {
 		self.stamp = file_stamp(&self.path);
 	}
 
+	/// The name of the archive file, without its folder.
+	pub fn name(&self) -> String {
+		let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+		name.to_string_lossy().into_owned()
+	}
+
 	pub fn path(&self) -> &Path {
 		&self.path
 	}
@@ -216,7 +222,10 @@ impl Listing {
 
 	/// The picture of what the archive is made of and how it is packed.
 	pub fn chart(&self) -> ArchiveChart {
-		ArchiveChart::of(&self.archive, &self.statistics, self.figures())
+		ArchiveChart {
+			name: self.name(),
+			..ArchiveChart::of(&self.archive, &self.statistics, self.figures())
+		}
 	}
 
 	/// What the files given by their numbers in the archive come to; nothing when

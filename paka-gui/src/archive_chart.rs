@@ -94,6 +94,8 @@ impl PackedPart {
 /// The picture of an archive; empty while no archive is open.
 #[derive(Default)]
 pub struct ArchiveChart {
+	/// The name of the archive file, which heads the panel.
+	pub name: String,
 	/// The bytes of the files.
 	pub size: u64,
 	/// What they were packed to.
@@ -111,6 +113,7 @@ pub struct ArchiveChart {
 }
 
 impl ArchiveChart {
+	/// The picture of the archive, yet without the name of its file.
 	pub fn of(archive: &Archive, statistics: &Statistics, figures: Vec<Row>) -> Self {
 		let files = (0..archive.file_count()).map(|file| {
 			let entry = archive.entry(file);
@@ -122,6 +125,7 @@ impl ArchiveChart {
 			packed_bytes: used.packed_bytes,
 		});
 		ArchiveChart {
+			name: String::new(),
 			size: statistics.size,
 			packed_size: statistics.packed,
 			packed: packed.collect(),
