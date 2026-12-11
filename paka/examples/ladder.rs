@@ -3,7 +3,8 @@
 //!
 //! `cargo run --release --example ladder -- <file> <offset MB> <length MB> <block MB> <setting>...`
 //!
-//! A setting is `zstd:<level>`, `zstd:<level>:long`, or
+//! A setting is `zstd:<level>`, which looks for repeats across the whole block as
+//! Paka does, or
 //! `lzma:<fast|normal>:<hc3|hc4|bt2|bt3|bt4>:<dictionary MB>:<nice length>:<depth>`.
 
 use std::fs::File;
@@ -136,7 +137,7 @@ fn parallel(
 }
 
 enum Setting {
-	Zstd { level: i32, window_log: Option<u32> },
+	Zstd { level: i32, window_log: u32 },
 	Lzma(LzmaSetting),
 }
 
@@ -173,11 +174,7 @@ impl Setting {
 		match parts.as_slice() {
 			["zstd", level] => Setting::Zstd {
 				level: level.parse().unwrap(),
-				window_log: None,
-			},
-			["zstd", level, "long"] => Setting::Zstd {
-				level: level.parse().unwrap(),
-				window_log: Some(block_len.next_power_of_two().trailing_zeros()),
+				window_log: block_len.next_power_of_two().trailing_zeros(),
 			},
 			["lzma", mode, finder, dictionary, nice, depth] => Setting::Lzma(LzmaSetting {
 				fast: *mode == "fast",
@@ -197,16 +194,14 @@ impl Setting {
 				compressor
 					.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))
 					.unwrap();
-				if let Some(log) = window_log {
-					compressor
-						.set_parameter(zstd::zstd_safe::CParameter::WindowLog(*log))
-						.unwrap();
-					compressor
-						.set_parameter(zstd::zstd_safe::CParameter::EnableLongDistanceMatching(
-							true,
-						))
-						.unwrap();
-				}
+				compressor
+					.set_parameter(zstd::zstd_safe::CParameter::WindowLog(*window_log))
+					.unwrap();
+				compressor
+					.set_parameter(zstd::zstd_safe::CParameter::EnableLongDistanceMatching(
+						true,
+					))
+					.unwrap();
 				compressor.compress(raw).unwrap()
 			}
 			Setting::Lzma(setting) => {
