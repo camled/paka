@@ -26,6 +26,9 @@ const LZMA2_STEP: usize = 1 << 20;
 /// levels. It keeps no window of its own, as it finds the repeats in the block it
 /// is given whole.
 const ZSTD_MEMORY: u64 = 96 << 20;
+/// The dictionary of LZMA2 at every level: a quarter of it leaves 3% to 5% on
+/// source code, and twice as much takes twice the memory for little.
+const LZMA2_DICTIONARY: u32 = 64 * MIB;
 
 /// How blocks are compressed: a codec and its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +126,7 @@ impl Lzma2Level {
 		options
 			.mode(parameters.mode)
 			.match_finder(parameters.finder)
-			.dict_size(parameters.dictionary.min(window_len(block_len)))
+			.dict_size(LZMA2_DICTIONARY.min(window_len(block_len)))
 			.nice_len(parameters.nice_len)
 			.depth(parameters.depth);
 		options
@@ -133,7 +136,7 @@ impl Lzma2Level {
 	/// chains about 8 times the dictionary, binary trees about 12 times.
 	fn memory(&self, block_len: usize) -> u64 {
 		let parameters = self.parameters();
-		let dictionary = u64::from(parameters.dictionary.min(window_len(block_len)));
+		let dictionary = u64::from(LZMA2_DICTIONARY.min(window_len(block_len)));
 		match parameters.finder {
 			MatchFinder::BinaryTree2 | MatchFinder::BinaryTree3 | MatchFinder::BinaryTree4 => {
 				12 * dictionary
@@ -147,28 +150,24 @@ impl Lzma2Level {
 			Lzma2Level::Fast => LzmaParameters {
 				mode: Mode::Normal,
 				finder: MatchFinder::HashChain3,
-				dictionary: 16 * MIB,
 				nice_len: 16,
 				depth: 1,
 			},
 			Lzma2Level::Normal => LzmaParameters {
 				mode: Mode::Normal,
 				finder: MatchFinder::HashChain4,
-				dictionary: 16 * MIB,
 				nice_len: 32,
 				depth: 4,
 			},
 			Lzma2Level::Strong => LzmaParameters {
 				mode: Mode::Normal,
 				finder: MatchFinder::BinaryTree4,
-				dictionary: 16 * MIB,
 				nice_len: 32,
 				depth: 0,
 			},
 			Lzma2Level::Maximum => LzmaParameters {
 				mode: Mode::Normal,
 				finder: MatchFinder::BinaryTree4,
-				dictionary: 64 * MIB,
 				nice_len: 64,
 				depth: 0,
 			},
@@ -205,7 +204,6 @@ impl FromStr for Lzma2Level {
 struct LzmaParameters {
 	mode: Mode,
 	finder: MatchFinder,
-	dictionary: u32,
 	nice_len: u32,
 	/// How far the match finder searches; 0 lets the encoder choose.
 	depth: u32,
