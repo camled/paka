@@ -30,7 +30,7 @@ use crate::layout::{Piece, Plan, PlannedBlock};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
-use crate::resources::{LARGEST_AUTO_BLOCK, block_size_for, workers_fitting};
+use crate::resources::{CodecMemory, LARGEST_AUTO_BLOCK, MemoryPlan, block_size_for};
 use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Measurement, Tuner};
 use crate::{default_threads, duplicates, report, win32, workers};
@@ -123,23 +123,29 @@ pub struct PackMemory {
 	/// Bytes the threads take at most, roughly; automatic compression is taken at
 	/// its largest blocks.
 	pub bytes: u64,
-	/// Threads that run: fewer than asked when more do not fit in the memory.
+	/// Threads that run: fewer than asked when the buffers of more do not fit in
+	/// the memory.
 	pub threads: usize,
 }
 
 impl PackOptions {
 	/// The memory packing with these options takes, within four fifths of the memory
-	/// available now: the threads that do not fit are left out.
+	/// available now: the threads whose buffers do not fit are left out, and the
+	/// codecs that take much wait for one another.
 	pub fn memory(&self) -> Result<PackMemory, Error> {
 		let largest_block = match self.compression {
 			Compression::Fixed(fixed) => fixed.block_size as usize,
 			Compression::Auto(_) => LARGEST_AUTO_BLOCK,
 		};
 		let per_worker = worker_memory(self.compression, largest_block);
-		let threads = workers_fitting(self.threads, per_worker)?;
+		let plan = MemoryPlan::for_threads(self.threads, per_worker)?;
+		let workers = plan.workers as u64;
+		let per_codec = codec_memory(self.compression, largest_block);
+		// A codec that takes more than is left to the codecs still runs, alone.
+		let codecs = (workers * per_codec).min(plan.codec_memory.max(per_codec));
 		Ok(PackMemory {
-			bytes: per_worker * threads as u64,
-			threads,
+			bytes: workers * per_worker + codecs,
+			threads: plan.workers,
 		})
 	}
 
@@ -355,8 +361,16 @@ impl Scan {
 		let largest_block = plan.largest_block();
 		let total = self.files().iter().map(SourceFile::size).sum();
 		let threads = options.threads.min(most_blocks);
-		let (policy, workers) =
-			plan_compression(options.compression, threads, largest_block, total)?;
+		let memory =
+			MemoryPlan::for_threads(threads, worker_memory(options.compression, largest_block))?;
+		let workers = memory.workers;
+		let policy = match options.compression {
+			Compression::Fixed(fixed) => Policy::Fixed(fixed.codec),
+			Compression::Auto(auto) => {
+				let tuner = Tuner::new(auto.preference, &LADDER, workers, total, auto.min_speed);
+				Policy::Auto(Box::new(Mutex::new(tuner)))
+			}
+		};
 		let gate = (policy.learns_disk() && workers > 1).then(|| Gate {
 			barrier: Barrier::new(workers),
 			gauge: Mutex::new(DiskGauge::new(workers)),
@@ -366,6 +380,7 @@ impl Scan {
 			scan: self,
 			policy,
 			largest_block,
+			codec_memory: CodecMemory::new(memory.codec_memory),
 			progress,
 			planned: Mutex::new(Planned {
 				blocks: plan.advance().into(),
@@ -512,37 +527,31 @@ fn index_compressor() -> io::Result<Compressor<'static>> {
 	Ok(compressor)
 }
 
-/// The policy that sets the codec of each block, and how many of the `threads`
-/// run it within the memory budget.
-fn plan_compression(
-	compression: Compression,
-	threads: usize,
-	largest_block: usize,
-	total: u64,
-) -> Result<(Policy, usize), Error> {
-	let workers = workers_fitting(threads, worker_memory(compression, largest_block))?;
-	let policy = match compression {
-		Compression::Fixed(fixed) => Policy::Fixed(fixed.codec),
-		Compression::Auto(auto) => {
-			let tuner = Tuner::new(auto.preference, &LADDER, workers, total, auto.min_speed);
-			Policy::Auto(Box::new(Mutex::new(tuner)))
-		}
-	};
-	Ok((policy, workers))
-}
-
-/// The memory a worker takes at most for blocks of up to `largest_block` bytes.
-/// Automatic compression is counted at the rung that takes the most: leaving a
-/// rung out would save a few threads at the cost of what the rung gains.
+/// The memory a worker keeps for the whole run, at most, for blocks of up to
+/// `largest_block` bytes.
 fn worker_memory(compression: Compression, largest_block: usize) -> u64 {
 	let buffers = block_buffers(largest_block);
 	match compression {
-		Compression::Fixed(fixed) => buffers + fixed.codec.memory(largest_block),
+		Compression::Fixed(fixed) => buffers + fixed.codec.kept_memory(),
 		Compression::Auto(_) => {
 			// A trial compresses the block once more, into a buffer of its own.
 			let trial = packed_bound(largest_block) as u64;
-			let rungs = LADDER.iter().map(|rung| rung.setting.memory(largest_block));
+			let rungs = LADDER.iter().map(|rung| rung.setting.kept_memory());
 			buffers + trial + rungs.max().expect("the ladder has rungs")
+		}
+	}
+}
+
+/// The memory the codec of a worker takes at most while it compresses a block of
+/// up to `largest_block` bytes.
+fn codec_memory(compression: Compression, largest_block: usize) -> u64 {
+	match compression {
+		Compression::Fixed(fixed) => fixed.codec.block_memory(largest_block),
+		Compression::Auto(_) => {
+			let rungs = LADDER
+				.iter()
+				.map(|rung| rung.setting.block_memory(largest_block));
+			rungs.max().expect("the ladder has rungs")
 		}
 	}
 }
@@ -680,6 +689,8 @@ struct Packer<'a> {
 	/// Sets the codec of each block.
 	policy: Policy,
 	largest_block: usize,
+	/// What the codecs of the threads take for one block at a time.
+	codec_memory: CodecMemory,
 	progress: &'a Progress,
 	planned: Mutex<Planned>,
 	/// Signalled when planning hands out blocks, or ends.
@@ -974,7 +985,7 @@ impl<'a> Packer<'a> {
 struct BlockPacker<'p, 'a> {
 	packer: &'p Packer<'a>,
 	probe: Probe,
-	encoder: Encoder<'a>,
+	encoder: Encoder<'p>,
 	raw: Vec<u8>,
 	packed: Vec<u8>,
 	/// Where a trial compresses the block to, sized on the first.
@@ -1002,7 +1013,7 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		Ok(BlockPacker {
 			packer,
 			probe: Probe::new()?,
-			encoder: Encoder::new(largest_block, packer.progress)?,
+			encoder: Encoder::new(largest_block, packer.progress, &packer.codec_memory)?,
 			raw: vec![0; largest_block],
 			packed: vec![0; packed_bound(largest_block)],
 			tried: Vec::new(),

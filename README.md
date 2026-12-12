@@ -49,6 +49,8 @@ zstd level 3 to strong LZMA2:
   the fastest setting, yet it finds the same files packed twice.
 - **Block size** follows the data and the threads: from 64 MB to 256 MB, so that every thread of a large
   archive has a few blocks, and larger the stronger the preference, as larger blocks compress better.
+- **Memory**: packing takes at most four fifths of the free memory. When little is free, the blocks packed with
+  LZMA2, which takes several hundred megabytes for each, wait for one another while the other threads go on.
 
 ## Download
 

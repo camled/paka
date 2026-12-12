@@ -12,6 +12,7 @@ use zstd::zstd_safe::{CParameter, compress_bound};
 use crate::error::{Error, IoAction};
 use crate::format::Codec;
 use crate::progress::Progress;
+use crate::resources::CodecMemory;
 
 /// Zstandard levels: from fastest to strongest.
 pub const ZSTD_LEVELS: RangeInclusive<i32> = -7..=22;
@@ -63,11 +64,20 @@ impl CodecSetting {
 		}
 	}
 
-	/// The memory a thread compressing blocks of up to `block_len` bytes takes,
-	/// roughly.
-	pub(crate) fn memory(&self, block_len: usize) -> u64 {
+	/// The memory a thread keeps from block to block once it compressed with the
+	/// setting, roughly.
+	pub(crate) fn kept_memory(&self) -> u64 {
 		match self {
 			CodecSetting::Zstd { .. } => ZSTD_MEMORY,
+			CodecSetting::Lzma2(_) => 0,
+		}
+	}
+
+	/// The memory compressing a block of up to `block_len` bytes takes until the
+	/// block is done, roughly.
+	pub(crate) fn block_memory(&self, block_len: usize) -> u64 {
+		match self {
+			CodecSetting::Zstd { .. } => 0,
 			CodecSetting::Lzma2(level) => level.memory(block_len),
 		}
 	}
@@ -220,12 +230,18 @@ pub(crate) struct Encoder<'a> {
 	zstd: Compressor<'static>,
 	/// The operation whose cancellation stops a block midway.
 	progress: &'a Progress,
+	/// Where the codecs that take memory for one block take it from.
+	memory: &'a CodecMemory,
 }
 
 impl<'a> Encoder<'a> {
 	/// An encoder of blocks of up to `largest_block` bytes for the operation of
-	/// `progress`.
-	pub fn new(largest_block: usize, progress: &'a Progress) -> Result<Self, Error> {
+	/// `progress`, which shares the `memory` of the codecs with the other threads.
+	pub fn new(
+		largest_block: usize,
+		progress: &'a Progress,
+		memory: &'a CodecMemory,
+	) -> Result<Self, Error> {
 		let mut zstd = Compressor::new(0).map_err(cannot_start)?;
 		// The frames carry a checksum, verified on decompression.
 		zstd.set_parameter(CParameter::ChecksumFlag(true))
@@ -236,7 +252,11 @@ impl<'a> Encoder<'a> {
 			.map_err(cannot_start)?;
 		zstd.set_parameter(CParameter::EnableLongDistanceMatching(true))
 			.map_err(cannot_start)?;
-		Ok(Encoder { zstd, progress })
+		Ok(Encoder {
+			zstd,
+			progress,
+			memory,
+		})
 	}
 
 	/// Compresses a block into `packed`, which holds [`packed_bound`] bytes of it;
@@ -269,6 +289,7 @@ impl<'a> Encoder<'a> {
 		raw: &[u8],
 		packed: &mut [u8],
 	) -> Result<usize, Error> {
+		let _lease = self.memory.lease(level.memory(raw.len()));
 		let mut filters = Filters::new();
 		filters.lzma2(&level.options(raw.len()));
 		let mut stream = Stream::new_stream_encoder(&filters, Check::Crc64)
@@ -378,6 +399,7 @@ mod tests {
 	use super::*;
 
 	const LEN: usize = 1 << 20;
+	static UNLIMITED: CodecMemory = CodecMemory::new(u64::MAX);
 
 	/// Text with repeats near and far, so that every setting compresses it.
 	fn sample() -> Vec<u8> {
@@ -391,7 +413,7 @@ mod tests {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
 		let progress = Progress::new();
-		let mut encoder = Encoder::new(raw.len(), &progress).unwrap();
+		let mut encoder = Encoder::new(raw.len(), &progress, &UNLIMITED).unwrap();
 		let packed_len = encoder.encode(setting, &raw, &mut packed).unwrap();
 		assert!(packed_len < raw.len() / 4, "{setting:?} hardly compresses");
 		let mut unpacked = vec![0; raw.len()];
@@ -422,7 +444,7 @@ mod tests {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
 		let progress = Progress::new();
-		let mut encoder = Encoder::new(raw.len(), &progress).unwrap();
+		let mut encoder = Encoder::new(raw.len(), &progress, &UNLIMITED).unwrap();
 		let strong = CodecSetting::Zstd { level: 9 };
 		let fast = CodecSetting::Zstd { level: 1 };
 		let first = encoder.encode(strong, &raw, &mut packed).unwrap();
@@ -439,11 +461,9 @@ mod tests {
 		let mut packed = vec![0; packed_bound(raw.len())];
 		let progress = Progress::new();
 		progress.cancel();
-		let encoded = Encoder::new(raw.len(), &progress).unwrap().encode(
-			CodecSetting::Lzma2(Lzma2Level::Fast),
-			&raw,
-			&mut packed,
-		);
+		let encoded = Encoder::new(raw.len(), &progress, &UNLIMITED)
+			.unwrap()
+			.encode(CodecSetting::Lzma2(Lzma2Level::Fast), &raw, &mut packed);
 		assert!(matches!(encoded, Err(Error::Cancelled)));
 	}
 
@@ -452,7 +472,7 @@ mod tests {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
 		let setting = CodecSetting::Lzma2(Lzma2Level::Fast);
-		let len = Encoder::new(raw.len(), &Progress::new())
+		let len = Encoder::new(raw.len(), &Progress::new(), &UNLIMITED)
 			.unwrap()
 			.encode(setting, &raw, &mut packed)
 			.unwrap();
@@ -488,8 +508,8 @@ mod tests {
 
 	#[test]
 	fn the_dictionary_spans_no_more_than_the_block() {
-		let small_block = CodecSetting::Lzma2(Lzma2Level::Maximum).memory(1 << 20);
-		let large_block = CodecSetting::Lzma2(Lzma2Level::Maximum).memory(64 << 20);
+		let small_block = CodecSetting::Lzma2(Lzma2Level::Maximum).block_memory(1 << 20);
+		let large_block = CodecSetting::Lzma2(Lzma2Level::Maximum).block_memory(64 << 20);
 		assert_eq!(small_block, 12 << 20);
 		assert_eq!(large_block, 12 * (64 << 20));
 	}
