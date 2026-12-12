@@ -11,10 +11,10 @@ const MEASURED_COMPRESSIBILITY: f64 = 0.3336;
 const LOWEST_COMPRESSIBILITY: f64 = 0.05;
 
 /// A setting the automatic choice may take, with what it gives, measured on a
-/// processor of 12 cores and 24 threads, with every thread busy, and fitted to what
-/// the probe found on each block. Four kinds of data weigh alike in the fit: two
-/// databases, the folders of software projects with what their builds made, and a
-/// mix of programs, source code and packed files.
+/// processor of 24 cores, with every thread busy, in blocks of 128 MiB, and
+/// fitted to what the probe found on each block. Four kinds of data weigh alike
+/// in the fit: two databases, the folders of software projects with what their
+/// builds made, and a mix of programs, source code and packed files.
 #[derive(Debug)]
 pub(crate) struct Rung {
 	pub setting: CodecSetting,
@@ -39,49 +39,49 @@ pub(crate) struct Rung {
 pub(crate) const LADDER: [Rung; 6] = [
 	Rung {
 		setting: CodecSetting::Zstd { level: 3 },
-		size_exponent: 1.285,
-		size_curvature: -0.182,
-		encode_speed: 279.0 * MIB,
-		time_exponent: 0.57,
+		size_exponent: 1.196,
+		size_curvature: -0.244,
+		encode_speed: 266.6 * MIB,
+		time_exponent: 0.5,
 		decode_speed: 865.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Zstd { level: 5 },
-		size_exponent: 1.338,
-		size_curvature: -0.159,
-		encode_speed: 154.4 * MIB,
-		time_exponent: 0.69,
+		size_exponent: 1.243,
+		size_curvature: -0.226,
+		encode_speed: 136.6 * MIB,
+		time_exponent: 0.71,
 		decode_speed: 771.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Zstd { level: 9 },
-		size_exponent: 1.483,
-		size_curvature: -0.11,
-		encode_speed: 54.8 * MIB,
-		time_exponent: 0.92,
+		size_exponent: 1.366,
+		size_curvature: -0.191,
+		encode_speed: 47.5 * MIB,
+		time_exponent: 0.8,
 		decode_speed: 845.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Fast),
-		size_exponent: 1.857,
-		size_curvature: 0.085,
-		encode_speed: 17.8 * MIB,
-		time_exponent: 1.49,
+		size_exponent: 1.714,
+		size_curvature: -0.01,
+		encode_speed: 17.3 * MIB,
+		time_exponent: 1.56,
 		decode_speed: 229.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Normal),
-		size_exponent: 1.923,
-		size_curvature: 0.094,
-		encode_speed: 11.1 * MIB,
-		time_exponent: 1.6,
+		size_exponent: 1.835,
+		size_curvature: 0.032,
+		encode_speed: 10.0 * MIB,
+		time_exponent: 1.63,
 		decode_speed: 246.0 * MIB,
 	},
 	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Strong),
-		size_exponent: 1.934,
-		size_curvature: 0.064,
-		encode_speed: 5.5 * MIB,
+		size_exponent: 1.85,
+		size_curvature: 0.001,
+		encode_speed: 4.6 * MIB,
 		time_exponent: 1.02,
 		decode_speed: 261.0 * MIB,
 	},

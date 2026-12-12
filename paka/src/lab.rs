@@ -26,7 +26,7 @@ use crate::tuner::{
 	Advice, CLASS_COUNT, FAST_RATE, Learned, Measurement, STRONG_RATE, Tuner, class_of,
 };
 
-const BLOCK_LEN: usize = 64 << 20;
+const BLOCK_LEN: usize = 128 << 20;
 /// The ways of probing a block compared: how many slices of how many bytes.
 const PROBES: [(usize, usize); 3] = [(4, 64 << 10), (64, 16 << 10), (256, 16 << 10)];
 
