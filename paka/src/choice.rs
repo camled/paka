@@ -72,6 +72,16 @@ impl Preference {
 			Preference::Good | Preference::Strong => 2,
 		}
 	}
+
+	/// The largest block of the preference. The stronger ones pack mostly with
+	/// LZMA2, which finds no more in a block past twice its dictionary, while fewer
+	/// blocks leave threads idle at the end.
+	pub(crate) fn largest_block(&self) -> usize {
+		match self {
+			Preference::Fast | Preference::Normal => 256 << 20,
+			Preference::Good | Preference::Strong => 128 << 20,
+		}
+	}
 }
 
 impl fmt::Display for Preference {

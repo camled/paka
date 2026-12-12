@@ -8,9 +8,6 @@ use crate::win32;
 /// Blocks no smaller than this: a smaller one misses the repeats that lie farther
 /// apart, and saves a small archive a second at most.
 const SMALLEST_AUTO_BLOCK: u64 = 64 << 20;
-/// Blocks no larger than this: larger ones leave most threads without a block and
-/// take several times longer to pack.
-pub(crate) const LARGEST_AUTO_BLOCK: usize = 256 << 20;
 const POISONED: &str = "a packing thread panicked while holding the memory of the codecs";
 
 /// The memory packing may take: four fifths of what is available, the rest is left
@@ -99,12 +96,10 @@ fn threads_fitting(budget: u64, per_thread: u64) -> usize {
 	(budget / per_thread.max(1)).max(1) as usize
 }
 
-/// The block size for `total` bytes packed on `threads`: the power of two nearest
-/// the size that gives each thread `blocks_per_thread` blocks, within 64 MiB and
-/// 256 MiB.
-pub(crate) fn block_size_for(total: u64, threads: usize, blocks_per_thread: u64) -> u32 {
-	let per_block = total / (blocks_per_thread * threads.max(1) as u64);
-	let size = per_block.clamp(SMALLEST_AUTO_BLOCK, LARGEST_AUTO_BLOCK as u64);
+/// The block size of automatic compression: the power of two nearest `wanted`,
+/// within 64 MiB and `largest`.
+pub(crate) fn block_size_near(wanted: u64, largest: usize) -> u32 {
+	let size = wanted.clamp(SMALLEST_AUTO_BLOCK, largest as u64);
 	// Nearest by ratio, not by difference: what a block gains and costs grows with
 	// the ratio of its sizes.
 	(1u64 << (size as f64).log2().round() as u32) as u32
@@ -114,32 +109,27 @@ pub(crate) fn block_size_for(total: u64, threads: usize, blocks_per_thread: u64)
 mod tests {
 	use super::*;
 
+	const LARGEST: usize = 256 << 20;
+
 	#[test]
-	fn little_data_gets_the_smallest_blocks() {
-		assert_eq!(block_size_for(1 << 20, 24, 4), 64 << 20);
+	fn a_block_wanted_smaller_than_the_smallest_is_the_smallest() {
+		assert_eq!(block_size_near(1 << 20, LARGEST), 64 << 20);
 	}
 
 	#[test]
-	fn much_data_gets_the_largest_blocks() {
-		assert_eq!(block_size_for(64 << 30, 24, 4), 256 << 20);
+	fn a_block_wanted_larger_than_the_largest_is_the_largest() {
+		assert_eq!(block_size_near(1 << 30, LARGEST), 256 << 20);
+		assert_eq!(block_size_near(1 << 30, 128 << 20), 128 << 20);
 	}
 
 	#[test]
-	fn the_block_size_gives_each_thread_several_blocks() {
-		// 10 GiB on 24 threads: 106.7 MiB a block, nearer 128 MiB than 64 MiB.
-		assert_eq!(block_size_for(10 << 30, 24, 4), 128 << 20);
+	fn a_block_size_nearer_the_larger_power_of_two_is_rounded_up() {
+		assert_eq!(block_size_near(107 << 20, LARGEST), 128 << 20);
 	}
 
 	#[test]
 	fn a_block_size_nearer_the_smaller_power_of_two_is_rounded_down() {
-		// 8 GiB on 24 threads: 85.3 MiB a block, nearer 64 MiB than 128 MiB.
-		assert_eq!(block_size_for(8 << 30, 24, 4), 64 << 20);
-	}
-
-	#[test]
-	fn fewer_blocks_a_thread_make_the_blocks_larger() {
-		// 8 GiB on 24 threads, two blocks each: 170.7 MiB, nearer 128 MiB.
-		assert_eq!(block_size_for(8 << 30, 24, 2), 128 << 20);
+		assert_eq!(block_size_near(85 << 20, LARGEST), 64 << 20);
 	}
 
 	#[test]

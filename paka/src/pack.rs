@@ -30,7 +30,7 @@ use crate::layout::{Piece, Plan, PlannedBlock};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
-use crate::resources::{CodecMemory, LARGEST_AUTO_BLOCK, MemoryPlan, block_size_for};
+use crate::resources::{CodecMemory, MemoryPlan, block_size_near};
 use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Measurement, Tuner};
 use crate::{default_threads, duplicates, report, win32, workers};
@@ -135,7 +135,7 @@ impl PackOptions {
 	pub fn memory(&self) -> Result<PackMemory, Error> {
 		let largest_block = match self.compression {
 			Compression::Fixed(fixed) => fixed.block_size as usize,
-			Compression::Auto(_) => LARGEST_AUTO_BLOCK,
+			Compression::Auto(auto) => auto.preference.largest_block(),
 		};
 		let per_worker = worker_memory(self.compression, largest_block);
 		let plan = MemoryPlan::for_threads(self.threads, per_worker)?;
@@ -308,8 +308,9 @@ impl Scan {
 	fn block_size(&self, options: &PackOptions) -> u32 {
 		match options.compression {
 			Compression::Auto(auto) => {
-				let total = self.files().iter().map(|file| file.size()).sum();
-				block_size_for(total, options.threads, auto.preference.blocks_per_thread())
+				let total: u64 = self.files().iter().map(|file| file.size()).sum();
+				let blocks = auto.preference.blocks_per_thread() * options.threads.max(1) as u64;
+				block_size_near(total / blocks, auto.preference.largest_block())
 			}
 			Compression::Fixed(fixed) => fixed.block_size,
 		}
