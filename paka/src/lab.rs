@@ -15,7 +15,7 @@ use zstd::bulk::Compressor;
 
 use crate::choice::Preference;
 use crate::codec::{Encoder, packed_bound};
-use crate::disk_gauge::{DiskGauge, DiskSpeed, RoundRead};
+use crate::disk_gauge::DiskSpeed;
 use crate::ladder::{LADDER, Rung};
 use crate::lanes::{Lanes, even_starts};
 use crate::positional::read_exact_at;
@@ -610,6 +610,17 @@ fn book_write(writes: &mut Vec<(f64, f64)>, ready: f64, seconds: f64) -> f64 {
 }
 
 impl Lab {
+	/// What measuring the one disk tells before packing: a sample read alone, then
+	/// one on every other thread at once; reading takes the processors no time.
+	fn measured_disk(&self) -> DiskSpeed {
+		let others = (self.threads - 1) as f64;
+		DiskSpeed {
+			solo_seconds: 1.0 / self.thread_read_speed.min(self.disk_speed),
+			concurrent_speed: self.disk_speed.min(others * self.thread_read_speed),
+			idle_share: 1.0,
+		}
+	}
+
 	/// Packs the table as Paka does: every thread waits for planning to hand its
 	/// next block out, reads it from the one disk, has the rung picked, compresses
 	/// it and writes it to the archive, one block at a time; the picker learns of
@@ -624,13 +635,9 @@ impl Lab {
 		let mut claimed_bytes = 0.0;
 		let mut pending: Vec<(f64, Advice, Trial)> = Vec::new();
 		let mut outcome = Outcome::default();
-		// The gate of packing: the first lane reads its first block alone, the others
-		// read theirs once it is in.
-		let mut gauge =
-			(picker.learns_disk() && self.threads > 1).then(|| DiskGauge::new(self.threads));
-		let mut first_reads = vec![true; self.threads];
-		let started = Instant::now();
-		let at = |seconds: f64| started + Duration::from_secs_f64(seconds);
+		if picker.learns_disk() && self.threads > 1 {
+			picker.learn_disk(self.measured_disk());
+		}
 		loop {
 			let (lane, &free) = lanes
 				.iter()
@@ -652,26 +659,6 @@ impl Lab {
 				disk.max(read_alone)
 			};
 			claimed += 1;
-			if let Some(gauge) = gauge.as_mut().filter(|_| first_reads[lane]) {
-				first_reads[lane] = false;
-				if lane == 0 {
-					let read_time = Duration::from_secs_f64(ready - handed_out);
-					gauge.read_alone(row.len as u64, read_time);
-					gauge.open(at(ready));
-					lanes[1..].fill(ready);
-				} else {
-					// Reading takes the processors no time.
-					let read = RoundRead {
-						bytes: row.len as u64,
-						end: at(ready),
-						time: Duration::from_secs_f64(ready - handed_out),
-						cpu_time: Duration::ZERO,
-					};
-					if let Some(disk) = gauge.read_in_round(Some(read)) {
-						picker.learn_disk(disk);
-					}
-				}
-			}
 			pending.sort_by(|a, b| a.0.total_cmp(&b.0));
 			let done = pending.partition_point(|(finish, ..)| *finish <= ready);
 			for (_, advice, trial) in pending.drain(..done) {

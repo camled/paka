@@ -247,7 +247,7 @@ impl Tuner {
 		}
 	}
 
-	/// Learns what the disks gave on the first reads.
+	/// Learns what the disks gave when measured before packing.
 	pub fn learn_disk(&mut self, disk: DiskSpeed) {
 		self.regulator.learn_disk(disk);
 	}

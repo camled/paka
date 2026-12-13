@@ -31,7 +31,7 @@ const SHOWING_WRITE_SECONDS: f64 = 0.01;
 /// What the automatic choice prices the codec's time by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tuning {
-	/// What the disks gave on the first reads, with the speed of every thread
+	/// What the disks gave when measured, with the speed of every thread
 	/// reading at once raised to what packing kept up since.
 	pub disk: DiskSpeed,
 	/// The bytes a second the archive took of the latest blocks, one block at a
@@ -52,8 +52,8 @@ pub(crate) struct Compression {
 	pub size: f64,
 }
 
-/// Sets the price of the codec's time from what the disks gave on the first reads
-/// and from the reports of the blocks packed: it reads no clock. While every
+/// Sets the price of the codec's time from what the disks gave when measured and
+/// from the reports of the blocks packed: it reads no clock. While every
 /// thread reads, a byte comes in each `threads / speed` seconds of a thread's
 /// time; of that, reading takes at least the time it takes alone, and the codec
 /// may take the rest at no cost.
@@ -210,7 +210,7 @@ impl PriceRegulator {
 		})
 	}
 
-	/// Takes in what the disks gave on the first reads.
+	/// Takes in what the disks gave when measured before packing.
 	pub fn learn_disk(&mut self, disk: DiskSpeed) {
 		self.disk = Some(disk);
 		self.waiting_share = 1.0;
@@ -482,7 +482,7 @@ mod tests {
 		regulator.learn_disk(serial_disk());
 		let budget = regulator.budget();
 
-		// Twice as fast as the first reads showed.
+		// Twice as fast as measuring the disks showed.
 		let total = THREADS as f64 / DISK / 2.0;
 		run(&mut regulator, 1, report(total / 2.0, total / 2.0));
 

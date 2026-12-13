@@ -93,6 +93,12 @@ impl Plan {
 		ranks
 	}
 
+	/// The files in the order of storage, each with its size.
+	pub fn sizes(&self) -> Vec<(u32, u64)> {
+		let size = |&file: &u32| (file, self.index.lengths[file as usize]);
+		self.order.iter().map(size).collect()
+	}
+
 	/// The most blocks the files may take.
 	pub fn most_blocks(&self) -> usize {
 		let index = &self.index;

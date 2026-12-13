@@ -14,7 +14,7 @@ single file do not touch the rest of the archive.
   packs every block with one codec, level and block size the user picks. The window offers the preset and the
   settings picked last. While packing and after, the window shows
   what each setting packed and to what size, the duplicates, the data that does not compress, the trials of
-  neighbouring settings, how fast the disk gave the first blocks and how busy the processors were; the figures of
+  neighbouring settings, how fast the disk gave samples of the files and how busy the processors were; the figures of
   an archive show what each codec packed.
 - **Duplicates stored once**: files with the same contents take the space of one.
 - **Quick access to single files**: small files share blocks, large ones are cut into blocks, so a file is
@@ -42,9 +42,9 @@ zstd level 5 to strong LZMA2:
   and Good save a third and two thirds of what Strong saves over Fast, on any kind of data, by sharing its blocks
   between two settings; none goes on where a second of packing saves too little, which the Custom preset is
   for. `--min-speed` keeps packing at a speed at least.
-- **The disk's waiting is free**: Paka measures the disk on the first reads, and shows what it measured. While the
-  threads would wait for a slow disk anyway, the codec takes that time for a smaller archive at no cost; on
-  a fast disk, or on data the system has in its cache, it chooses faster settings.
+- **The disk's waiting is free**: Paka measures the disk before packing, on samples spread over the files, and
+  shows what it measured. While the threads would wait for a slow disk anyway, the codec takes that time for a
+  smaller archive at no cost; on a fast disk, or on data the system has in its cache, it chooses faster settings.
 - **Data that does not compress**, such as photos, videos or archives, is packed with the fastest setting,
   which still finds the same files packed twice.
 - **Block size** follows the data and the threads: from 64 MB to 256 MB for Fast and Normal and to 128 MB for

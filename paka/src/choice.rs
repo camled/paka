@@ -160,7 +160,7 @@ impl Policy {
 		})
 	}
 
-	/// Learns what the disks gave on the first reads; tells `progress` what the
+	/// Learns what the disks gave when measured; tells `progress` what the
 	/// price of the codec's time comes from.
 	pub fn learn_disk(&self, disk: DiskSpeed, progress: &Progress) {
 		if let Policy::Auto(tuner) = self {

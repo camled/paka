@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Barrier, Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,6 @@ use crate::archive::Archive;
 use crate::archive_path::ArchivePath;
 use crate::choice::{Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, packed_bound};
-use crate::disk_gauge::{DiskGauge, RoundRead};
 use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
@@ -33,7 +32,7 @@ use crate::progress::{BlockReport, Progress, SettingUse, Stage};
 use crate::resources::{CodecMemory, MemoryPlan, block_size_near};
 use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Measurement, Tuner};
-use crate::{default_threads, duplicates, report, win32, workers};
+use crate::{default_threads, disk_gauge, duplicates, report, win32, workers};
 
 /// Block sizes accepted by [`PackOptions::block_size`], in bytes.
 pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
@@ -372,11 +371,13 @@ impl Scan {
 				Policy::Auto(Box::new(Mutex::new(tuner)))
 			}
 		};
-		let gate = (policy.learns_disk() && workers > 1).then(|| Gate {
-			barrier: Barrier::new(workers),
-			gauge: Mutex::new(DiskGauge::new(workers)),
-			round_over: OnceLock::new(),
-		});
+		if policy.learns_disk() && workers > 1 {
+			let samples = disk_gauge::samples(&plan.sizes(), workers);
+			let disk = samples.and_then(|samples| disk_gauge::measure(self, &samples, progress));
+			if let Some(disk) = disk {
+				policy.learn_disk(disk, progress);
+			}
+		}
 		let packer = Packer {
 			scan: self,
 			policy,
@@ -388,7 +389,6 @@ impl Scan {
 				is_over: false,
 			}),
 			more_planned: Condvar::new(),
-			gate,
 			started: Instant::now(),
 			has_failed: AtomicBool::new(false),
 			output: Mutex::new(Output::new(writer)),
@@ -663,26 +663,12 @@ struct Packed {
 	skipped: BTreeMap<u32, SkipReason>,
 }
 
-/// Holds every thread but the first until the first has read its first block
-/// alone; then measures the first reads of the others, at once.
-struct Gate {
-	barrier: Barrier,
-	gauge: Mutex<DiskGauge>,
-	/// Set once every thread has read its first block.
-	round_over: OnceLock<()>,
-}
-
 /// The blocks planned for good that no packing thread has taken yet.
 struct Planned {
 	blocks: VecDeque<PlannedBlock>,
 	/// Set once planning has handed out every block.
 	is_over: bool,
 }
-
-/// A worker's block packer, if one could be made.
-type PackerResult<'p, 'a> = Result<BlockPacker<'p, 'a>, Error>;
-/// A worker's block packer, and its first block read with the time that took.
-type FirstRead<'p, 'a> = Result<(BlockPacker<'p, 'a>, Option<(PlannedBlock, Duration)>), Error>;
 
 /// State shared by the packing threads.
 struct Packer<'a> {
@@ -696,8 +682,6 @@ struct Packer<'a> {
 	planned: Mutex<Planned>,
 	/// Signalled when planning hands out blocks, or ends.
 	more_planned: Condvar,
-	/// Where the policy learns what the disks give.
-	gate: Option<Gate>,
 	started: Instant,
 	has_failed: AtomicBool,
 	output: Mutex<Output<'a>>,
@@ -757,9 +741,7 @@ impl<'a> Packer<'a> {
 	}
 
 	fn run(&self, workers: usize) -> Result<(), Error> {
-		let results = workers::run(workers, "a packing thread panicked", |worker| {
-			self.work(worker)
-		});
+		let results = workers::run(workers, "a packing thread panicked", |_| self.work());
 		results.into_iter().collect::<Result<(), Error>>()?;
 		if self.progress.is_cancelled() {
 			return Err(Error::Cancelled);
@@ -767,17 +749,9 @@ impl<'a> Packer<'a> {
 		Ok(())
 	}
 
-	fn work(&self, worker: usize) -> Result<(), Error> {
+	fn work(&self) -> Result<(), Error> {
 		let pack_blocks = || {
-			let packer = BlockPacker::new(self);
-			let (mut packer, first) = match &self.gate {
-				Some(gate) if worker == 0 => self.read_alone(gate, packer),
-				Some(gate) => self.read_in_round(gate, packer),
-				None => packer.map(|packer| (packer, None)),
-			}?;
-			if let Some((block, read_time)) = first {
-				packer.compress(&block, read_time, Duration::ZERO)?;
-			}
+			let mut packer = BlockPacker::new(self)?;
 			loop {
 				let claimed = Instant::now();
 				let Some(block) = self.claim_block() else {
@@ -792,66 +766,8 @@ impl<'a> Packer<'a> {
 		})
 	}
 
-	/// The first thread's first read, alone: where the disks are measured, before
-	/// the others start. Lets them start whatever came of it.
-	fn read_alone<'p>(&'p self, gate: &Gate, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
-		let read = self.read_first_block(packer);
-		let mut gauge = gate.gauge.lock().expect(POISONED);
-		if let Ok((_, Some((block, read_time)))) = &read {
-			gauge.read_alone(u64::from(block.raw_len), *read_time);
-		}
-		gauge.open(Instant::now());
-		drop(gauge);
-		gate.barrier.wait();
-		read
-	}
-
-	/// The first read of another thread, once the first thread's is in, at once
-	/// with the others; the last of them tells the policy what the disks gave.
-	fn read_in_round<'p>(&'p self, gate: &Gate, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
-		gate.barrier.wait();
-		let cpu_time_before = win32::thread_cpu_time();
-		let read = self.read_first_block(packer);
-		let first = match &read {
-			Ok((_, Some((block, read_time)))) => Some(RoundRead {
-				bytes: u64::from(block.raw_len),
-				end: Instant::now(),
-				time: *read_time,
-				cpu_time: win32::thread_cpu_time().saturating_sub(cpu_time_before),
-			}),
-			_ => None,
-		};
-		let mut gauge = gate.gauge.lock().expect(POISONED);
-		let disk = gauge.read_in_round(first);
-		let is_round_over = gauge.is_round_over();
-		drop(gauge);
-		if let Some(disk) = disk {
-			self.policy.learn_disk(disk, self.progress);
-		}
-		if is_round_over {
-			let _ = gate.round_over.set(());
-		}
-		read
-	}
-
-	/// Reads the first block of a worker, if one is planned already, into its block
-	/// packer: the round of the first reads does not wait for comparing.
-	fn read_first_block<'p>(&'p self, packer: PackerResult<'p, 'a>) -> FirstRead<'p, 'a> {
-		packer.map(|mut packer| {
-			let first = self.claim_planned().map(|block| {
-				let read_time = packer.read_timed(&block);
-				(block, read_time)
-			});
-			(packer, first)
-		})
-	}
-
-	/// Compares the files that may have a duplicate, once the first reads of the
-	/// packing threads have measured the disks without the reads of comparing.
+	/// Compares the files that may have a duplicate.
 	fn compare(&self, candidates: &Candidates, threads: usize, verdicts: Sender<Vec<Verdict>>) {
-		if let Some(gate) = &self.gate {
-			gate.round_over.wait();
-		}
 		let comparing = Comparing {
 			scan: self.scan,
 			threads,
@@ -901,14 +817,6 @@ impl<'a> Packer<'a> {
 			}
 			planned = self.more_planned.wait(planned).expect(POISONED);
 		}
-	}
-
-	/// Takes the next block planned so far, without waiting for more.
-	fn claim_planned(&self) -> Option<PlannedBlock> {
-		if self.is_stopped() {
-			return None;
-		}
-		self.planned.lock().expect(POISONED).blocks.pop_front()
 	}
 
 	fn is_stopped(&self) -> bool {

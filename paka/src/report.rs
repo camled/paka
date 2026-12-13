@@ -349,8 +349,8 @@ fn choices(counters: &Counters) -> Vec<Row> {
 	rows
 }
 
-/// How fast the disks gave the blocks of every thread reading at once and one
-/// block read alone, how fast the archive took the blocks once it took one, and
+/// How fast the disks gave the samples of every thread reading at once and one
+/// sample read alone, how fast the archive took the blocks once it took one, and
 /// how much of the threads' time the codec may take at no cost.
 fn tuning_lines(tuning: Tuning) -> Vec<Row> {
 	let disk = tuning.disk;

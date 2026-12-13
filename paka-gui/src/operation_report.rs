@@ -344,8 +344,8 @@ pub fn summary(totals: &Totals, ending: &Ending, skipped: usize) -> Vec<Figure> 
 	figures
 }
 
-/// How fast the disks gave the blocks of every thread reading at once and one
-/// block read alone, and how much of the threads' time the codec may take at no
+/// How fast the disks gave the samples of every thread reading at once and one
+/// sample read alone, and how much of the threads' time the codec may take at no
 /// cost.
 fn tuning_rows(tuning: Tuning) -> Vec<Row> {
 	let format = user_format();

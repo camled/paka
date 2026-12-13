@@ -112,7 +112,7 @@ pub enum Text {
 	WritingShare = 105,
 	/// `%1` is the times the setting moved to a stronger or weaker one.
 	MethodChangesValue = 106,
-	/// `%1` is how fast the disks gave a block read alone.
+	/// `%1` is how fast the disks gave a sample read alone.
 	OneThreadValue = 107,
 	/// `%1` is the percent of the threads' time the codec may take at no cost, as
 	/// it hides in waiting for the disks or the archive.
