@@ -23,6 +23,10 @@ const URGENCY_STEP: f64 = 1.5;
 /// The most the price is raised: rising on while packing stays slow would only
 /// put off its fall once packing keeps up.
 const MOST_URGENCY: f64 = 1e3;
+/// The writes of the latest blocks tell the speed of the archive once they took
+/// this long together: a shorter time is that of starting a write, and a block
+/// that compressed to next to nothing would show an archive that takes nothing.
+const SHOWING_WRITE_SECONDS: f64 = 0.01;
 
 /// What the automatic choice prices the codec's time by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -280,10 +284,10 @@ impl PriceRegulator {
 	/// Takes the archive to take what the recent writes show; none while they took
 	/// no time that shows.
 	fn follow_archive(&mut self) {
-		let speed = self.recent_writes.speed();
-		self.archive = speed.is_finite().then(|| Archive {
-			speed,
-			packed_share: self.recent_writes.bytes / self.recent_read_bytes,
+		let Recent { bytes, seconds } = self.recent_writes;
+		self.archive = (seconds >= SHOWING_WRITE_SECONDS).then(|| Archive {
+			speed: bytes / seconds,
+			packed_share: bytes / self.recent_read_bytes,
 		});
 	}
 
@@ -302,14 +306,6 @@ impl Recent {
 		Recent {
 			bytes: kept * self.bytes + bytes as f64,
 			seconds: kept * self.seconds + time.as_secs_f64(),
-		}
-	}
-
-	/// The bytes a second of the recent blocks.
-	fn speed(&self) -> f64 {
-		match self.seconds {
-			0.0 => f64::INFINITY,
-			seconds => self.bytes / seconds,
 		}
 	}
 }
@@ -557,16 +553,35 @@ mod tests {
 		}
 	}
 
-	/// Reports a block of [`BLOCK`] bytes packed to [`SIZE`] that the archive took
-	/// at `speed` bytes a second.
-	fn written_at(regulator: &mut PriceRegulator, speed: f64) {
+	/// A block of [`BLOCK`] bytes packed to [`SIZE`] that the archive took at
+	/// `speed` bytes a second.
+	fn written(speed: f64) -> BlockReport {
 		let packed_bytes = (SIZE * BLOCK as f64) as u64;
-		regulator.observe(&BlockReport {
+		BlockReport {
 			bytes: BLOCK,
 			packed_bytes,
 			own_write_time: Duration::from_secs_f64(packed_bytes as f64 / speed),
 			..BlockReport::default()
+		}
+	}
+
+	fn written_at(regulator: &mut PriceRegulator, speed: f64) {
+		regulator.observe(&written(speed));
+	}
+
+	#[test]
+	fn a_write_too_short_to_time_tells_nothing_of_the_archive() {
+		let mut regulator = PriceRegulator::new(THREADS, None);
+		regulator.learn_disk(serial_disk());
+
+		regulator.observe(&BlockReport {
+			packed_bytes: 1 << 10,
+			own_write_time: Duration::from_micros(400),
+			..written(DISK)
 		});
+
+		let speed = regulator.tuning().and_then(|tuning| tuning.archive_speed);
+		assert_eq!(speed, None);
 	}
 
 	#[test]
@@ -590,11 +605,11 @@ mod tests {
 		written_at(&mut regulator, DISK);
 		let waiting = (THREADS - 1) as f64 * SIZE / DISK;
 
-		run(
-			&mut regulator,
-			SLOW_EPOCHS as usize,
-			report(0.0, 10.0 * THREADS as f64 / DISK),
-		);
+		let slow = BlockReport {
+			codec_time: report(0.0, 10.0 * THREADS as f64 / DISK).codec_time,
+			..written(DISK)
+		};
+		run(&mut regulator, SLOW_EPOCHS as usize, slow);
 
 		let beyond = priced(&regulator, waiting) - priced(&regulator, 0.0);
 		assert!((beyond - waiting / 2.0).abs() < 1e-12);
