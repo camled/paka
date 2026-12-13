@@ -14,10 +14,9 @@ use crate::regulator::{Compression, PriceRegulator, Tuning};
 /// is packed with [`INCOMPRESSIBLE_RUNG`], and teaches nothing: the codecs pass
 /// over such data far faster than over data that compresses.
 const INCOMPRESSIBLE: f64 = 0.95;
-/// Zstandard level 5: no stronger rung shrinks the slices of an incompressible
-/// block, yet this one finds repeats far apart in it, such as the same files packed
-/// twice, as fast as the fastest rung passes over it.
-const INCOMPRESSIBLE_RUNG: usize = 1;
+/// The fastest rung: no stronger one shrinks the slices of an incompressible block,
+/// yet it finds repeats far apart in it, such as the same files packed twice.
+const INCOMPRESSIBLE_RUNG: usize = 0;
 /// Data that the strongest rung packs within this many seconds is packed with it:
 /// there is no time worth saving.
 const SMALL_DATA_SECONDS: f64 = 0.5;
@@ -200,8 +199,7 @@ impl Tuner {
 			moved: false,
 		};
 		if compressibility > INCOMPRESSIBLE {
-			// The memory may leave the tuner the fastest rung alone.
-			settled(INCOMPRESSIBLE_RUNG.min(self.rungs.len() - 1))
+			settled(INCOMPRESSIBLE_RUNG)
 		} else if self.is_small {
 			settled(self.rungs.len() - 1)
 		} else {

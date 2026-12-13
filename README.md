@@ -31,8 +31,8 @@ single file do not touch the rest of the archive.
 
 ## How the presets choose the codec
 
-The presets do not compress every block with one setting. They choose for each block from six settings, from
-zstd level 3 to strong LZMA2:
+The presets do not compress every block with one setting. They choose for each block from five settings, from
+zstd level 5 to strong LZMA2:
 
 - **A quick probe** compresses slices spread over the block before it is packed, and tells how well it compresses.
   Blocks that compress alike, whichever file they come from, form a class.
@@ -45,8 +45,8 @@ zstd level 3 to strong LZMA2:
 - **The disk's waiting is free**: Paka measures the disk on the first reads, and shows what it measured. While the
   threads would wait for a slow disk anyway, the codec takes that time for a smaller archive at no cost; on
   a fast disk, or on data the system has in its cache, it chooses faster settings.
-- **Data that does not compress**, such as photos, videos or archives, is packed with zstd level 5: as fast as
-  the fastest setting, yet it finds the same files packed twice.
+- **Data that does not compress**, such as photos, videos or archives, is packed with the fastest setting,
+  which still finds the same files packed twice.
 - **Block size** follows the data and the threads: from 64 MB to 256 MB for Fast and Normal and to 128 MB for
   Good and Strong, so that every thread of a large archive has a few blocks.
 - **Memory**: packing takes at most four fifths of the free memory. When little is free, the blocks packed with

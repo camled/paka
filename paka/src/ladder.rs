@@ -9,6 +9,10 @@ const MEASURED_COMPRESSIBILITY: f64 = 0.3336;
 /// Below this, what the probe measures tells nothing more: data made of long
 /// repeats takes the codec the time of reading it, and leaves next to nothing.
 const LOWEST_COMPRESSIBILITY: f64 = 0.05;
+/// Above this, the time of a rung goes straight to what it takes on data that
+/// does not compress: Zstandard gives up on such data and gets faster, where the
+/// power measured below would have it ever slower.
+const TURNING_COMPRESSIBILITY: f64 = 0.6;
 
 /// A setting the automatic choice may take, with what it gives, measured on a
 /// processor of 24 cores, with every thread busy, in blocks of 128 MiB, and
@@ -26,31 +30,27 @@ pub(crate) struct Rung {
 	/// The bytes a second one thread compresses on data the probe found to compress
 	/// to [`MEASURED_COMPRESSIBILITY`].
 	pub encode_speed: f64,
-	/// The time grows with what the probe found to this power.
+	/// The time grows with what the probe found to this power, up to
+	/// [`TURNING_COMPRESSIBILITY`].
 	pub time_exponent: f64,
+	/// The bytes a second one thread compresses on data that does not compress.
+	pub incompressible_speed: f64,
 	/// The bytes a second one thread decompresses.
 	pub decode_speed: f64,
 }
 
 /// The rungs, from the fastest to the strongest: each one compresses better than
-/// the one before, and more slowly. No Zstandard level 1: at most a quarter faster
-/// than level 3, which packs 3 to 4 points of the data smaller, and the disks hold
-/// packing up at that speed anyway.
-pub(crate) const LADDER: [Rung; 6] = [
-	Rung {
-		setting: CodecSetting::Zstd { level: 3 },
-		size_exponent: 1.196,
-		size_curvature: -0.244,
-		encode_speed: 266.6 * MIB,
-		time_exponent: 0.5,
-		decode_speed: 865.0 * MIB,
-	},
+/// the one before, and more slowly. No Zstandard level 3: twice as fast as level 5,
+/// which is a few seconds where the disks are fast and nothing where they hold
+/// packing up, for an archive 3% larger.
+pub(crate) const LADDER: [Rung; 5] = [
 	Rung {
 		setting: CodecSetting::Zstd { level: 5 },
 		size_exponent: 1.243,
 		size_curvature: -0.226,
 		encode_speed: 136.6 * MIB,
 		time_exponent: 0.71,
+		incompressible_speed: 268.0 * MIB,
 		decode_speed: 771.0 * MIB,
 	},
 	Rung {
@@ -59,6 +59,7 @@ pub(crate) const LADDER: [Rung; 6] = [
 		size_curvature: -0.191,
 		encode_speed: 47.5 * MIB,
 		time_exponent: 0.8,
+		incompressible_speed: 141.0 * MIB,
 		decode_speed: 845.0 * MIB,
 	},
 	Rung {
@@ -67,6 +68,7 @@ pub(crate) const LADDER: [Rung; 6] = [
 		size_curvature: -0.01,
 		encode_speed: 17.3 * MIB,
 		time_exponent: 1.56,
+		incompressible_speed: 3.7 * MIB,
 		decode_speed: 229.0 * MIB,
 	},
 	Rung {
@@ -75,6 +77,7 @@ pub(crate) const LADDER: [Rung; 6] = [
 		size_curvature: 0.032,
 		encode_speed: 10.0 * MIB,
 		time_exponent: 1.63,
+		incompressible_speed: 2.2 * MIB,
 		decode_speed: 246.0 * MIB,
 	},
 	Rung {
@@ -83,6 +86,7 @@ pub(crate) const LADDER: [Rung; 6] = [
 		size_curvature: 0.001,
 		encode_speed: 4.6 * MIB,
 		time_exponent: 1.02,
+		incompressible_speed: 2.3 * MIB,
 		decode_speed: 261.0 * MIB,
 	},
 ];
@@ -97,10 +101,16 @@ impl Rung {
 
 	/// The seconds one thread takes to compress a byte of a block that the probe
 	/// found to compress to `compressibility`: the time goes mostly into what is
-	/// left after the matches.
+	/// left after the matches, and past the turn toward what data that does not
+	/// compress takes.
 	pub fn encode_seconds(&self, compressibility: f64) -> f64 {
-		let relative = compressibility.max(LOWEST_COMPRESSIBILITY) / MEASURED_COMPRESSIBILITY;
-		relative.powf(self.time_exponent) / self.encode_speed
+		let compressibility = compressibility.clamp(LOWEST_COMPRESSIBILITY, 1.0);
+		let measured = compressibility.min(TURNING_COMPRESSIBILITY);
+		let seconds =
+			(measured / MEASURED_COMPRESSIBILITY).powf(self.time_exponent) / self.encode_speed;
+		let past_the_turn =
+			(compressibility / measured).ln() / (1.0 / TURNING_COMPRESSIBILITY).ln();
+		seconds * (1.0 / self.incompressible_speed / seconds).powf(past_the_turn)
 	}
 }
 
@@ -116,6 +126,27 @@ mod tests {
 		for rung in &LADDER {
 			assert!(
 				rung.encode_seconds(0.5) > rung.encode_seconds(0.2),
+				"{rung:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn zstandard_takes_data_that_does_not_compress_faster_than_data_that_hardly_does() {
+		for rung in &LADDER[..2] {
+			assert!(
+				rung.encode_seconds(1.0) < rung.encode_seconds(0.8),
+				"{rung:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn a_rung_takes_data_that_does_not_compress_at_the_speed_measured_on_it() {
+		for rung in &LADDER {
+			let speed = 1.0 / rung.encode_seconds(1.0);
+			assert!(
+				(speed / rung.incompressible_speed - 1.0).abs() < 1e-9,
 				"{rung:?}"
 			);
 		}
