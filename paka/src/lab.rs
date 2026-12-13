@@ -21,7 +21,6 @@ use crate::lanes::{Lanes, even_starts};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
-use crate::resources::CodecMemory;
 use crate::tuner::{
 	Advice, CLASS_COUNT, FAST_RATE, Learned, Measurement, STRONG_RATE, Tuner, class_of,
 };
@@ -105,11 +104,10 @@ fn measure_blocks(source: &Source, threads: usize) -> Vec<Row> {
 		rows[block].probes = found;
 	}
 	let progress = Progress::new();
-	let memory = CodecMemory::new(u64::MAX);
 	for (rung, ladder) in LADDER.iter().enumerate() {
 		let measured = on_every_block(source, &blocks, threads, || {
 			let mut probe = Probe::new().unwrap();
-			let mut encoder = Encoder::new(BLOCK_LEN, &progress, &memory).unwrap();
+			let mut encoder = Encoder::new(BLOCK_LEN, &progress).unwrap();
 			let mut packed = vec![0; packed_bound(BLOCK_LEN)];
 			move |raw: &[u8]| {
 				// Only for the load packing puts on the memory beside the codec: the

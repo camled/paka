@@ -535,10 +535,8 @@ fn worker_memory(compression: Compression, largest_block: usize) -> u64 {
 	match compression {
 		Compression::Fixed(fixed) => buffers + fixed.codec.kept_memory(),
 		Compression::Auto(_) => {
-			// A trial compresses the block once more, into a buffer of its own.
-			let trial = packed_bound(largest_block) as u64;
 			let rungs = LADDER.iter().map(|rung| rung.setting.kept_memory());
-			buffers + trial + rungs.max().expect("the ladder has rungs")
+			buffers + rungs.max().expect("the ladder has rungs")
 		}
 	}
 }
@@ -897,8 +895,6 @@ struct BlockPacker<'p, 'a> {
 	encoder: Encoder<'p>,
 	raw: Vec<u8>,
 	packed: Vec<u8>,
-	/// Where a trial compresses the block to, sized on the first.
-	tried: Vec<u8>,
 }
 
 /// Compresses a block with a setting into `packed`; tells what came of it.
@@ -922,10 +918,9 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		Ok(BlockPacker {
 			packer,
 			probe: Probe::new()?,
-			encoder: Encoder::new(largest_block, packer.progress, &packer.codec_memory)?,
+			encoder: Encoder::new(largest_block, packer.progress)?,
 			raw: vec![0; largest_block],
 			packed: vec![0; packed_bound(largest_block)],
-			tried: Vec::new(),
 		})
 	}
 
@@ -955,20 +950,31 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		let compress_started = Instant::now();
 		let raw = &self.raw[..raw_len];
 		let choice = packer.policy.choose(raw, &mut self.probe)?;
-		let own = measure(&mut self.encoder, choice.setting, raw, &mut self.packed)?;
+		let own = {
+			// The memory is taken before the codec is timed: waiting for it tells
+			// nothing of the codec.
+			let _memory = packer
+				.codec_memory
+				.lease(choice.setting.block_memory(raw_len));
+			measure(&mut self.encoder, choice.setting, raw, &mut self.packed)?
+		};
+		let (mut setting, mut kept) = (choice.setting, own);
 		let trial = match choice.trial {
-			Some(setting) => {
-				self.tried.resize(self.packed.len(), 0);
-				Some(measure(&mut self.encoder, setting, raw, &mut self.tried)?)
+			Some(other) => {
+				// A trial compresses the block once more, into a buffer it keeps
+				// only if its result is the smaller one.
+				let buffer = self.packed.len();
+				let memory = other.block_memory(raw_len) + buffer as u64;
+				let _memory = packer.codec_memory.lease(memory);
+				let mut tried = vec![0; buffer];
+				let trial = measure(&mut self.encoder, other, raw, &mut tried)?;
+				if trial.packed_bytes < own.packed_bytes {
+					self.packed = tried;
+					(setting, kept) = (other, trial);
+				}
+				Some(trial)
 			}
 			None => None,
-		};
-		let (setting, kept) = match (choice.trial, trial) {
-			(Some(setting), Some(trial)) if trial.packed_bytes < own.packed_bytes => {
-				std::mem::swap(&mut self.packed, &mut self.tried);
-				(setting, trial)
-			}
-			_ => (choice.setting, own),
 		};
 		let packed_len = kept.packed_bytes as usize;
 		let write_started = Instant::now();
@@ -1014,15 +1020,16 @@ mod tests {
 	const BLOCK: usize = 16 << 20;
 
 	#[test]
-	fn automatic_compression_takes_more_memory_than_any_of_its_rungs_alone() {
+	fn automatic_compression_keeps_the_memory_of_the_rung_that_keeps_the_most() {
 		let automatic = worker_memory(PackOptions::default().compression, BLOCK);
 
-		for rung in &LADDER {
-			let alone = Compression::Fixed(FixedCompression {
+		let alone = LADDER.iter().map(|rung| {
+			let fixed = Compression::Fixed(FixedCompression {
 				codec: rung.setting,
 				block_size: BLOCK as u32,
 			});
-			assert!(automatic > worker_memory(alone, BLOCK));
-		}
+			worker_memory(fixed, BLOCK)
+		});
+		assert_eq!(Some(automatic), alone.max());
 	}
 }
