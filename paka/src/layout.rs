@@ -29,6 +29,17 @@ pub(crate) struct PlannedBlock {
 	pub pieces: Vec<Piece>,
 }
 
+/// What comparing found of the files of one length.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Compared {
+	/// The files that are copies of another, and their bytes.
+	pub copies: u64,
+	pub copy_bytes: u64,
+	/// The bytes that are copies if all the files hold the same: those of every
+	/// file but one.
+	pub most_copy_bytes: u64,
+}
+
 /// Plans where the data of every scanned file goes in the archive, in the order of
 /// storage, as far as it is known which files are copies of others. The blocks
 /// come out as they would if that were known of every file from the start.
@@ -126,19 +137,25 @@ impl Plan {
 		largest as usize
 	}
 
-	/// Takes in the verdicts on compared files; tells how many of them are copies
-	/// of another file, and their bytes.
-	pub fn take_in(&mut self, verdicts: &[Verdict]) -> (u64, u64) {
-		let (mut files, mut bytes) = (0, 0);
+	/// Takes in the verdicts on the compared files of one length; tells which of
+	/// them are copies of another file.
+	pub fn take_in(&mut self, verdicts: &[Verdict]) -> Compared {
+		let len = verdicts
+			.first()
+			.map_or(0, |first| self.index.lengths[first.file as usize]);
+		let mut copies = 0;
 		for &Verdict { file, original } in verdicts {
 			self.originals[file as usize] = Some(original);
 			if original != file {
-				files += 1;
-				bytes += self.index.lengths[file as usize];
+				copies += 1;
 				self.copies.entry(original).or_default().push(file);
 			}
 		}
-		(files, bytes)
+		Compared {
+			copies,
+			copy_bytes: copies * len,
+			most_copy_bytes: (verdicts.len() as u64).saturating_sub(1) * len,
+		}
 	}
 
 	/// Places the files up to the first whose original is not known; hands out the

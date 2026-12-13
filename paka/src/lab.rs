@@ -22,7 +22,7 @@ use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
 use crate::tuner::{
-	Advice, CLASS_COUNT, FAST_RATE, Learned, Measurement, STRONG_RATE, Tuner, class_of,
+	Advice, CLASS_COUNT, FAST_RATE, Headway, Learned, Measurement, STRONG_RATE, Tuner, class_of,
 };
 
 const BLOCK_LEN: usize = 128 << 20;
@@ -201,8 +201,8 @@ fn column_name(rung: &crate::ladder::Rung) -> String {
 
 /// Reads the table; the rungs of the ladder are looked up by name, so that a table
 /// measured on more rungs serves.
-fn read_table() -> Vec<Row> {
-	let mut lines = BufReader::new(File::open(variable("PAKA_LAB_TABLE")).unwrap()).lines();
+fn read_table(path: &str) -> Vec<Row> {
+	let mut lines = BufReader::new(File::open(path).unwrap()).lines();
 	let header = lines.next().unwrap().unwrap();
 	let columns: Vec<usize> = LADDER
 		.iter()
@@ -289,6 +289,255 @@ fn replay() {
 			100.0 * (fast.packed - auto.packed) / (fast.packed - strong.packed),
 			auto.pack_seconds
 		);
+	}
+}
+
+/// Where the tables are packed in [`survey`]: on how many threads of a machine how
+/// many times slower, the data repeated and its blocks joined how many times, read
+/// and written at how many bytes a second.
+struct Scene {
+	name: &'static str,
+	threads: usize,
+	slowness: f64,
+	/// How many times slower yet Zstandard and LZMA2 are than measuring the pace
+	/// before packing tells: what else runs on the machine takes them unevenly.
+	untold_slowness: [f64; 2],
+	repeats: usize,
+	joined: usize,
+	disk_speed: f64,
+	write_speed: f64,
+}
+
+const PLAIN: Scene = Scene {
+	name: "24 threads",
+	threads: 24,
+	slowness: 1.0,
+	untold_slowness: [1.0; 2],
+	repeats: 1,
+	joined: 1,
+	disk_speed: DISK_SPEED,
+	write_speed: f64::INFINITY,
+};
+
+const SCENES: [Scene; 11] = [
+	PLAIN,
+	Scene {
+		name: "data x4",
+		repeats: 4,
+		..PLAIN
+	},
+	Scene {
+		name: "data x4, blocks x2",
+		repeats: 4,
+		joined: 2,
+		..PLAIN
+	},
+	Scene {
+		name: "data x16",
+		repeats: 16,
+		..PLAIN
+	},
+	Scene {
+		name: "8 threads 3x slower",
+		threads: 8,
+		slowness: 3.0,
+		..PLAIN
+	},
+	Scene {
+		name: "4 threads, data x4",
+		threads: 4,
+		repeats: 4,
+		..PLAIN
+	},
+	Scene {
+		name: "32 threads 2x faster, data x4",
+		threads: 32,
+		slowness: 0.5,
+		repeats: 4,
+		..PLAIN
+	},
+	Scene {
+		name: "source 150 MB/s, data x4",
+		repeats: 4,
+		disk_speed: 150e6,
+		..PLAIN
+	},
+	Scene {
+		name: "archive 100 MB/s, data x4",
+		repeats: 4,
+		write_speed: 100e6,
+		..PLAIN
+	},
+	Scene {
+		name: "busy machine",
+		slowness: 1.45,
+		untold_slowness: [1.7, 3.4],
+		..PLAIN
+	},
+	Scene {
+		name: "busy machine, data x4",
+		slowness: 1.45,
+		untold_slowness: [1.7, 3.4],
+		repeats: 4,
+		..PLAIN
+	},
+];
+
+impl Scene {
+	/// The rows of a table as the scene packs them.
+	fn rows(&self, table: &[Row]) -> Vec<Row> {
+		let repeated: Vec<&Row> = (0..self.repeats).flat_map(|_| table).collect();
+		repeated
+			.chunks(self.joined)
+			.map(|rows| {
+				let len: usize = rows.iter().map(|row| row.len).sum();
+				let mean = |probe: usize| {
+					rows.iter()
+						.map(|row| row.probes[probe] * row.len as f64)
+						.sum::<f64>()
+						/ len as f64
+				};
+				Row {
+					len,
+					probes: std::array::from_fn(mean),
+					rungs: (0..LADDER.len())
+						.map(|rung| {
+							let size = rows.iter().map(|row| row.rungs[rung].0).sum();
+							let seconds: f64 = rows.iter().map(|row| row.rungs[rung].1).sum();
+							let is_lzma2 =
+								matches!(LADDER[rung].setting, crate::CodecSetting::Lzma2(_));
+							let untold = self.untold_slowness[usize::from(is_lzma2)];
+							(size, seconds * self.slowness * untold)
+						})
+						.collect(),
+				}
+			})
+			.collect()
+	}
+}
+
+/// The seconds a mix of fixed rungs takes to reach `packed` bytes: between the
+/// two rungs around it no other mix beats, or of the fastest rung that small.
+fn mixed_seconds(fixed: &[Outcome], packed: f64) -> f64 {
+	let mut hull: Vec<&Outcome> = Vec::new();
+	for outcome in fixed {
+		if hull
+			.last()
+			.is_some_and(|last| outcome.packed >= last.packed)
+		{
+			continue;
+		}
+		while let [.., before, last] = hull[..]
+			&& (before.packed - last.packed) * (outcome.pack_seconds - last.pack_seconds)
+				<= (last.packed - outcome.packed) * (last.pack_seconds - before.pack_seconds)
+		{
+			hull.pop();
+		}
+		hull.push(outcome);
+	}
+	let Some(above) = hull.iter().position(|outcome| outcome.packed <= packed) else {
+		return f64::INFINITY;
+	};
+	let Some(below) = above.checked_sub(1) else {
+		return hull[0].pack_seconds;
+	};
+	let (fast, strong) = (hull[below], hull[above]);
+	let share = (fast.packed - packed) / (fast.packed - strong.packed);
+	fast.pack_seconds + share * (strong.pack_seconds - fast.pack_seconds)
+}
+
+#[test]
+#[ignore = "replays every table of a folder measured by hand"]
+fn survey() {
+	let folder = variable("PAKA_LAB_TABLES");
+	let mut tables: Vec<_> = std::fs::read_dir(&folder)
+		.unwrap()
+		.map(|entry| entry.unwrap().path())
+		.filter(|path| path.extension().is_some_and(|extension| extension == "csv"))
+		.collect();
+	tables.sort();
+	for path in tables {
+		let table = read_table(path.to_str().unwrap());
+		let stem = path.file_stem().unwrap().to_str().unwrap();
+		for scene in &SCENES {
+			let title = format!("{stem} | {}", scene.name);
+			if std::env::var("PAKA_LAB_ONLY").is_ok_and(|only| !title.contains(&only)) {
+				continue;
+			}
+			let lab = Lab {
+				rows: scene.rows(&table),
+				threads: scene.threads,
+				disk_speed: scene.disk_speed,
+				thread_read_speed: THREAD_READ_SPEED,
+				cached: 0,
+				write_speed: scene.write_speed,
+				feed: Feed {
+					start: f64::INFINITY,
+					speed: f64::INFINITY,
+					end: f64::INFINITY,
+				},
+				probe: 1,
+				pace: scene.slowness,
+			};
+			lab.print_survey(&title);
+		}
+	}
+}
+
+impl Lab {
+	/// One line for every preference: what it came to, where between the fast and
+	/// the strong one, and beside the mix of fixed rungs of the same size.
+	fn print_survey(&self, title: &str) {
+		let raw: usize = self.rows.iter().map(|row| row.len).sum();
+		let fixed: Vec<Outcome> = (0..LADDER.len())
+			.map(|rung| self.run(&mut Fixed(rung)))
+			.collect();
+		let autos: Vec<Outcome> = Preference::ALL
+			.iter()
+			.map(|&preference| {
+				self.run(&mut Tuner::new(
+					preference,
+					&LADDER,
+					self.threads,
+					raw as u64,
+					None,
+				))
+			})
+			.collect();
+		let fixed_line: Vec<String> = fixed
+			.iter()
+			.map(|outcome| {
+				format!(
+					"{:.2}%/{:.0}s",
+					100.0 * outcome.packed / raw as f64,
+					outcome.pack_seconds
+				)
+			})
+			.collect();
+		println!(
+			"## {title} | {} blocks | fixed {}",
+			self.rows.len(),
+			fixed_line.join(" ")
+		);
+		let (fast, strong) = (&autos[0], &autos[autos.len() - 1]);
+		for (preference, auto) in Preference::ALL.iter().zip(&autos) {
+			let mixed = mixed_seconds(&fixed, auto.packed);
+			println!(
+				"{preference:7} {:6.2}% {:7.1} s  at {:4.0}%  busy {:4.1}  tail {:5.1} s  mix of fixed {:7.1} s ({:+4.0}%)  {}",
+				100.0 * auto.packed / raw as f64,
+				auto.pack_seconds,
+				100.0 * (fast.packed - auto.packed) / (fast.packed - strong.packed),
+				auto.busy_seconds / auto.pack_seconds,
+				auto.tail_seconds,
+				mixed,
+				100.0 * (auto.pack_seconds / mixed - 1.0),
+				auto.uses
+					.iter()
+					.map(|bytes| format!("{:3.0}", 100.0 * bytes / raw as f64))
+					.collect::<Vec<_>>()
+					.join(" "),
+			);
+		}
 	}
 }
 
@@ -403,6 +652,9 @@ struct Lab {
 	feed: Feed,
 	/// Which of the [`PROBES`] the choice sees.
 	probe: usize,
+	/// The time compressing takes over that of the table, as measured before
+	/// packing.
+	pace: f64,
 }
 
 /// How planning hands the blocks out while comparing settles which files are
@@ -430,7 +682,7 @@ impl Lab {
 		};
 		let threads = crate::default_threads();
 		Lab {
-			rows: read_table(),
+			rows: read_table(&variable("PAKA_LAB_TABLE")),
 			threads,
 			disk_speed: setting("PAKA_LAB_DISK", DISK_SPEED),
 			thread_read_speed: setting("PAKA_LAB_THREAD_READ", THREAD_READ_SPEED),
@@ -442,21 +694,32 @@ impl Lab {
 				end: setting("PAKA_LAB_FEED_END", f64::INFINITY),
 			},
 			probe: setting("PAKA_LAB_PROBE", 1.0) as usize,
+			pace: 1.0,
 		}
 	}
 }
 
 /// Picks the rung of each block and learns from what came of it.
 trait Picker {
-	fn pick(&mut self, block: usize, raw_len: u64, compressibility: f64) -> Advice;
+	fn pick(
+		&mut self,
+		block: usize,
+		raw_len: u64,
+		compressibility: f64,
+		read_end: Duration,
+	) -> Advice;
 	fn learn(&mut self, advice: Advice, trial: &Trial);
 
-	/// Whether packing measures the disks for the picker on the first reads.
+	/// Whether packing measures the disks for the picker.
 	fn learns_disk(&self) -> bool {
 		false
 	}
 
 	fn learn_disk(&mut self, _: DiskSpeed) {}
+
+	fn learn_pace(&mut self, _: f64) {}
+
+	fn learn_headway(&mut self, _: &mut Advice, _: u64, _: Headway) {}
 }
 
 /// What came of a block: of the rung picked, of the trial if any, and of packing.
@@ -470,21 +733,16 @@ struct Trial {
 struct Fixed(usize);
 
 impl Picker for Fixed {
-	fn pick(&mut self, _: usize, _: u64, compressibility: f64) -> Advice {
-		Advice {
-			rung: self.0,
-			trial: None,
-			compressibility,
-			moved: false,
-		}
+	fn pick(&mut self, _: usize, _: u64, compressibility: f64, _: Duration) -> Advice {
+		Advice::settled(self.0, compressibility)
 	}
 
 	fn learn(&mut self, _: Advice, _: &Trial) {}
 }
 
 impl Picker for Tuner {
-	fn pick(&mut self, _: usize, raw_len: u64, compressibility: f64) -> Advice {
-		self.advise(raw_len, compressibility)
+	fn pick(&mut self, _: usize, raw_len: u64, compressibility: f64, read_end: Duration) -> Advice {
+		self.advise(raw_len, compressibility, read_end)
 	}
 
 	fn learn(&mut self, advice: Advice, trial: &Trial) {
@@ -498,22 +756,46 @@ impl Picker for Tuner {
 	fn learn_disk(&mut self, disk: DiskSpeed) {
 		Tuner::learn_disk(self, disk);
 	}
+
+	fn learn_pace(&mut self, pace: f64) {
+		Tuner::learn_pace(self, pace);
+	}
+
+	fn learn_headway(&mut self, advice: &mut Advice, raw_len: u64, headway: Headway) {
+		Tuner::learn_headway(self, advice, raw_len, headway);
+	}
 }
 
 /// The rungs planned for the blocks.
 struct Planned(Vec<usize>);
 
 impl Picker for Planned {
-	fn pick(&mut self, block: usize, _: u64, compressibility: f64) -> Advice {
-		Advice {
-			rung: self.0[block],
-			trial: None,
-			compressibility,
-			moved: false,
-		}
+	fn pick(&mut self, block: usize, _: u64, compressibility: f64, _: Duration) -> Advice {
+		Advice::settled(self.0[block], compressibility)
 	}
 
 	fn learn(&mut self, _: Advice, _: &Trial) {}
+}
+
+/// The shares of a block at which it tells how far compressing it got.
+const HEADWAY_SHARES: [f64; 4] = [1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0];
+
+/// A block a thread is at.
+#[derive(Clone, Copy)]
+struct Job {
+	index: usize,
+	/// When the thread was free for the block, handed it out, and had it read.
+	free: f64,
+	handed_out: f64,
+	own_read_seconds: f64,
+	ready: f64,
+	advice: Advice,
+	/// When compressing with the rung of the advice started.
+	started: f64,
+	/// The seconds compressing took with a rung given up.
+	lost: f64,
+	/// How many times the block told how far it got.
+	checks: usize,
 }
 
 /// What packing the table came to.
@@ -525,6 +807,8 @@ struct Outcome {
 	/// The raw bytes every rung took.
 	uses: [f64; LADDER.len()],
 	trials: usize,
+	/// The blocks compressed again with a faster rung.
+	redone: usize,
 	/// The seconds of one thread the trials took.
 	trial_seconds: f64,
 	/// The seconds the last block finished after the one before.
@@ -572,10 +856,11 @@ impl Outcome {
 			.map(|bytes| format!("{:3.0}", 100.0 * bytes / raw as f64))
 			.collect();
 		format!(
-			"{}  trials {} of {:.1} s a thread, tail {:.1} s, {:.1} threads busy",
+			"{}  trials {} of {:.1} s a thread, {} redone, tail {:.1} s, {:.1} threads busy",
 			shares.join(" "),
 			self.trials,
 			self.trial_seconds,
+			self.redone,
 			self.tail_seconds,
 			self.busy_seconds / self.pack_seconds
 		)
@@ -625,6 +910,8 @@ impl Lab {
 	/// every block once it is done.
 	fn run(&self, picker: &mut dyn Picker) -> Outcome {
 		let mut lanes = vec![0.0_f64; self.threads];
+		let mut due = lanes.clone();
+		let mut jobs: Vec<Option<Job>> = vec![None; self.threads];
 		let starts: Vec<usize> = even_starts(self.threads, self.rows.len()).collect();
 		let order = Lanes::new(&starts, self.rows.len());
 		let mut disk = 0.0_f64;
@@ -635,34 +922,101 @@ impl Lab {
 		let mut outcome = Outcome::default();
 		if picker.learns_disk() && self.threads > 1 {
 			picker.learn_disk(self.measured_disk());
+			picker.learn_pace(self.pace);
 		}
+		let learn_until =
+			|picker: &mut dyn Picker, pending: &mut Vec<(f64, Advice, Trial)>, time: f64| {
+				pending.sort_by(|a, b| a.0.total_cmp(&b.0));
+				let done = pending.partition_point(|(finish, ..)| *finish <= time);
+				for (_, advice, trial) in pending.drain(..done) {
+					picker.learn(advice, &trial);
+				}
+			};
 		loop {
-			let (lane, &free) = lanes
+			let (lane, &free) = due
 				.iter()
 				.enumerate()
 				.min_by(|a, b| a.1.total_cmp(b.1))
 				.unwrap();
-			let Some(index) = order.claim(lane) else {
+			if free == f64::INFINITY {
 				break;
-			};
-			let row = &self.rows[index];
-			claimed_bytes += row.len as f64;
-			let handed_out = free.max(self.feed.handed_out(claimed_bytes));
-			let own_read_seconds = row.len as f64 / self.thread_read_speed;
-			let read_alone = handed_out + own_read_seconds;
-			let ready = if claimed < self.cached {
-				read_alone
-			} else {
-				disk = handed_out.max(disk) + row.len as f64 / self.disk_speed;
-				disk.max(read_alone)
-			};
-			claimed += 1;
-			pending.sort_by(|a, b| a.0.total_cmp(&b.0));
-			let done = pending.partition_point(|(finish, ..)| *finish <= ready);
-			for (_, advice, trial) in pending.drain(..done) {
-				picker.learn(advice, &trial);
 			}
-			let advice = picker.pick(index, row.len as u64, row.probes[self.probe]);
+			let job = match jobs[lane].take() {
+				Some(mut job) => {
+					// The block tells how far it got.
+					let row = &self.rows[job.index];
+					let share = HEADWAY_SHARES[job.checks];
+					let headway = Headway {
+						share,
+						seconds: share * row.rungs[job.advice.rung].1,
+						now: free,
+					};
+					learn_until(picker, &mut pending, free);
+					job.checks += 1;
+					let rung = job.advice.rung;
+					picker.learn_headway(&mut job.advice, row.len as u64, headway);
+					if job.advice.rung != rung {
+						job.lost += headway.seconds;
+						job.started = free;
+						job.checks = HEADWAY_SHARES.len();
+					}
+					job
+				}
+				None => {
+					let Some(index) = order.claim(lane) else {
+						due[lane] = f64::INFINITY;
+						continue;
+					};
+					let row = &self.rows[index];
+					claimed_bytes += row.len as f64;
+					let handed_out = free.max(self.feed.handed_out(claimed_bytes));
+					let own_read_seconds = row.len as f64 / self.thread_read_speed;
+					let read_alone = handed_out + own_read_seconds;
+					let ready = if claimed < self.cached {
+						read_alone
+					} else {
+						disk = handed_out.max(disk) + row.len as f64 / self.disk_speed;
+						disk.max(read_alone)
+					};
+					claimed += 1;
+					learn_until(picker, &mut pending, ready);
+					let advice = picker.pick(
+						index,
+						row.len as u64,
+						row.probes[self.probe],
+						Duration::from_secs_f64(ready),
+					);
+					Job {
+						index,
+						free,
+						handed_out,
+						own_read_seconds,
+						ready,
+						advice,
+						started: ready,
+						lost: 0.0,
+						checks: if advice.trial.is_some() {
+							HEADWAY_SHARES.len()
+						} else {
+							0
+						},
+					}
+				}
+			};
+			let row = &self.rows[job.index];
+			if let Some(share) = HEADWAY_SHARES.get(job.checks) {
+				due[lane] = job.started + share * row.rungs[job.advice.rung].1;
+				jobs[lane] = Some(job);
+				continue;
+			}
+			let Job {
+				free,
+				handed_out,
+				own_read_seconds,
+				ready,
+				advice,
+				..
+			} = job;
 			let measure = |rung: usize| {
 				let (size, seconds) = row.rungs[rung];
 				Measurement {
@@ -682,12 +1036,17 @@ impl Lab {
 				}
 				_ => (advice.rung, own),
 			};
-			let codec_time =
-				own.codec_time + trial.map_or(Duration::ZERO, |trial| trial.codec_time);
+			let codec_time = Duration::from_secs_f64(job.lost)
+				+ own.codec_time
+				+ trial.map_or(Duration::ZERO, |trial| trial.codec_time);
 			let compressed = ready + codec_time.as_secs_f64();
 			let own_write_time = kept.packed_bytes as f64 / self.write_speed;
 			let finish = book_write(&mut writes, compressed, own_write_time);
 			lanes[lane] = finish;
+			due[lane] = finish;
+			if job.lost > 0.0 {
+				outcome.redone += 1;
+			}
 			outcome.add(row, kept_rung, self.threads);
 			outcome.busy_seconds += own_read_seconds + codec_time.as_secs_f64() + own_write_time;
 			pending.push((

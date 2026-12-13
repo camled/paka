@@ -1,6 +1,7 @@
 //! Learns, block by block, what the rungs give on each class of data the probe
 //! tells apart, and picks the rung of each block from what it learned.
 
+use std::mem;
 use std::time::Duration;
 
 use crate::choice::{Estimate, Preference, choose};
@@ -11,12 +12,10 @@ use crate::progress::BlockReport;
 use crate::regulator::{Compression, PriceRegulator, Tuning};
 
 /// A block whose slices the probe cannot shrink below this share of their size
-/// is packed with [`INCOMPRESSIBLE_RUNG`], and teaches nothing: the codecs pass
-/// over such data far faster than over data that compresses.
+/// is packed with the fastest rung, which finds the repeats far apart in it, such
+/// as the same files packed twice, as every rung does, and teaches nothing: the
+/// codecs pass over such data far faster than over data that compresses.
 const INCOMPRESSIBLE: f64 = 0.95;
-/// The fastest rung: no stronger one shrinks the slices of an incompressible block,
-/// yet it finds repeats far apart in it, such as the same files packed twice.
-const INCOMPRESSIBLE_RUNG: usize = 0;
 /// Data that the strongest rung packs within this many seconds is packed with it:
 /// there is no time worth saving.
 const SMALL_DATA_SECONDS: f64 = 0.5;
@@ -45,15 +44,51 @@ const TRIALS: u32 = 2;
 /// take, at the rung of the block or at the speed packing kept so far, whichever
 /// is shorter: a longer one would hold up the end of packing.
 const TRIAL_SHARE: f64 = 0.25;
-/// How many pairs of blocks weigh as much as the ladder in what is expected of
-/// two neighbouring rungs, in size and in time.
-const SHRINKAGE: f64 = 16.0;
+/// Every this many blocks of a class, one is tried with a neighbouring rung, by
+/// turns above and below: the steps between the rungs shift as the data does,
+/// and a class learns them only from its own trials.
+const TRIAL_CADENCE: u32 = 8;
+/// What was learned of a class weighs this much less with each block advised:
+/// the blocks the probe puts in one class differ the more, the further apart
+/// they lie in the data, so what the last blocks showed tells most of the next.
+const FADING: f64 = 0.9;
+/// How far the neighbouring rungs compare off the ladder as a rule, in size and
+/// in time, as the logarithm of a ratio: the less the pairs of blocks scatter
+/// beside it, the more they weigh against the ladder.
+const SIZE_DEVIATION: f64 = 0.06;
+const TIME_DEVIATION: f64 = 0.2;
+/// What pairs that scatter little, and a lot, weigh against the ladder at most:
+/// that many pairs weigh as much as it.
+const PAIR_WEIGHTS: (f64, f64) = (0.25, 16.0);
 /// Blocks shorter than this tell too little of the rungs to learn from: the
 /// time of starting the codec weighs in them.
 const SHORTEST_LEARNED: u64 = 1 << 20;
+/// Of the two rungs a preference in between shares the blocks of a class between,
+/// a block of data that is one round of blocks takes the slower one though the
+/// rest of packing ends before it: within this share of the time the rung takes,
+/// from the first block. Longer data has rounds for the slower rung to end in,
+/// and there one block outlasting the rest leaves every other thread idle.
+const FIRST_ROUND_SLACK: f64 = 0.25;
+/// What the pairs of a class weigh in what another class expects of a step, for
+/// every class between the two in compressibility: the ladder is off by ranges
+/// of compressibility, not all along.
+const NEIGHBOUR_WEIGHT: f64 = 0.5;
+/// The ladder weighs as this many blocks in what all the blocks are taken to
+/// show of this computer and this data: the first blocks to end are the fast
+/// ones, and one of them tells little.
+const LADDER_BLOCKS: f64 = 4.0;
 /// What a block shows is taken as at most this many times what was expected,
 /// and at least its inverse.
 const LARGEST_SURPRISE: f64 = 4.0;
+/// The share of a block to compress before its time tells of the whole block.
+const EARLIEST_HEADWAY: f64 = 1.0 / 16.0;
+/// The share of a block to compress before it may be found late: the blocks
+/// started along with it have told when they end by then.
+const JUDGED_HEADWAY: f64 = 1.0 / 8.0;
+/// How many times longer a block has to hold packing up alone than the time its
+/// rung costs over a faster one, shared by the threads, for the faster one to
+/// take it over: what it compressed so far is lost, and its end is known roughly.
+const WORTH_REDOING: f64 = 2.0;
 
 /// Picks the rung of each block and learns from what came of it.
 #[derive(Debug)]
@@ -65,19 +100,26 @@ pub(crate) struct Tuner {
 	threads: f64,
 	/// Whether the strongest rung packs all the data in no time.
 	is_small: bool,
-	/// The bytes of the blocks not advised yet.
+	/// The bytes of the blocks not advised yet, with the copies of other files
+	/// not found yet.
 	remaining: f64,
-	/// The blocks advised a rung by what was learned.
-	blocks: u32,
+	/// What comparing found of the files that share a length with another.
+	copies: Copies,
+	/// The bytes of the blocks advised a rung by what was learned.
+	advised: f64,
+	/// When the first block was read, in seconds from the start of packing.
+	started: Option<f64>,
+	/// When the blocks advised and not recorded yet are expected to be done.
+	in_flight: Vec<f64>,
 	/// The trials wanted with the rung above a block's, and with the rung below.
 	wanted: Wanted,
 	has_learned: bool,
 	classes: Vec<Class>,
-	/// What the blocks of every class showed: what a class leans on until it shows
-	/// enough itself.
-	all: Class,
 	/// Prices the codec's time by how much of it shows in the packing time.
 	regulator: PriceRegulator,
+	/// How long compressing takes on this computer now over what the ladder
+	/// expects, as a logarithm: measured before packing, and nothing until then.
+	pace: f64,
 }
 
 /// The rung picked for a block, and what the tuner needs to learn from it.
@@ -90,10 +132,49 @@ pub(crate) struct Advice {
 	pub compressibility: f64,
 	/// Whether the class of the block moved to its rung with it.
 	pub moved: bool,
+	/// The rung of the fast choice, for a block shared out to a slower rung: one
+	/// that turns out late may be compressed again with a rung down to it.
+	fast: Option<usize>,
+	/// When the block is expected to be compressed, in seconds from the start of
+	/// packing.
+	done: f64,
+}
+
+/// How far compressing a block got.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Headway {
+	/// The share of the block compressed so far.
+	pub share: f64,
+	/// The seconds compressing it took so far.
+	pub seconds: f64,
+	/// The seconds since packing started.
+	pub now: f64,
+}
+
+/// A block the tuner picks the rung of.
+#[derive(Clone, Copy, Debug)]
+struct Block {
+	raw_len: f64,
+	compressibility: f64,
+	class: usize,
+	/// The seconds from the start of packing to the end of its read.
+	read_end: f64,
 }
 
 impl Advice {
-	/// Whether the block hardly compresses: it is packed with [`INCOMPRESSIBLE_RUNG`]
+	/// A rung picked for a block with nothing to learn from it.
+	pub fn settled(rung: usize, compressibility: f64) -> Self {
+		Advice {
+			rung,
+			trial: None,
+			compressibility,
+			moved: false,
+			fast: None,
+			done: 0.0,
+		}
+	}
+
+	/// Whether the block hardly compresses: it is packed with the fastest rung
 	/// and teaches nothing.
 	pub fn is_incompressible(&self) -> bool {
 		self.compressibility > INCOMPRESSIBLE
@@ -105,6 +186,30 @@ impl Advice {
 pub(crate) struct Measurement {
 	pub packed_bytes: u64,
 	pub codec_time: Duration,
+}
+
+/// The bytes that are copies of other files if the files of every length hold
+/// the same, and are left out of packing then.
+#[derive(Clone, Copy, Debug, Default)]
+struct Copies {
+	/// Of the files not compared yet.
+	doubtful: f64,
+	/// Of the files compared, and those of them that are copies.
+	compared: f64,
+	found: f64,
+}
+
+impl Copies {
+	/// The copies expected among the files not compared yet: as large a share of
+	/// them as of the files compared, and all of them before any is, so that the
+	/// rest of packing is rather taken for short than for long.
+	fn expected(&self) -> f64 {
+		if self.compared > 0.0 {
+			self.doubtful * self.found / self.compared
+		} else {
+			self.doubtful
+		}
+	}
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -126,6 +231,15 @@ struct Class {
 	/// The share of a block owed to the stronger of the two rungs the blocks of
 	/// the class are shared between.
 	owed: f64,
+	/// The bytes of the blocks advised each rung, by the rung the fast choice had
+	/// for them: what the preference saves is counted from what the fast one
+	/// would have made of each block.
+	packed: Vec<Vec<f64>>,
+	/// The seconds of a thread a byte of the blocks of the class left takes, as
+	/// they were shared between the rungs when the last one was advised.
+	planned: f64,
+	/// The blocks of the class advised.
+	blocks: u32,
 }
 
 /// The rung one of the two choices had for a class, and has now.
@@ -143,12 +257,20 @@ struct Learning {
 	levels: Vec<Mean>,
 	/// Between every rung and the one above it.
 	steps: Vec<Mean>,
+	/// What the other classes showed of every step.
+	priors: Vec<f64>,
+	/// How far the steps are off what is expected as a rule.
+	deviation: f64,
+	/// The steps the ladder tells nothing of: across one, a rung tells of the next
+	/// only as far as pairs measured it.
+	blind: Vec<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Mean {
 	sum: f64,
-	count: u32,
+	squares: f64,
+	count: f64,
 }
 
 impl Tuner {
@@ -168,19 +290,36 @@ impl Tuner {
 			threads: threads as f64,
 			is_small: total as f64 / strongest.encode_speed / threads as f64 <= SMALL_DATA_SECONDS,
 			remaining: total as f64,
-			blocks: 0,
+			copies: Copies::default(),
+			advised: 0.0,
+			started: None,
+			in_flight: Vec::new(),
 			wanted: Wanted::default(),
 			has_learned: false,
-			classes: (0..CLASS_COUNT).map(|_| Class::new(rungs.len())).collect(),
-			all: Class::new(rungs.len()),
+			classes: (0..CLASS_COUNT).map(|_| Class::new(rungs)).collect(),
 			regulator: PriceRegulator::new(threads, min_speed),
+			pace: 0.0,
 		}
 	}
 
-	/// Takes the `bytes` of files found to be copies of others out of what is to
-	/// be packed.
-	pub fn leave_out(&mut self, bytes: u64) {
-		self.remaining -= bytes as f64;
+	/// Expects up to `bytes` of the files to be found copies of others, and left
+	/// out of what is to be packed.
+	pub fn expect_copies(&mut self, bytes: u64) {
+		self.copies.doubtful = bytes as f64;
+	}
+
+	/// Takes the `copies` found among `compared` bytes of the copies expected out
+	/// of what is to be packed.
+	pub fn settle_copies(&mut self, compared: u64, copies: u64) {
+		self.remaining -= copies as f64;
+		self.copies.doubtful -= compared as f64;
+		self.copies.compared += compared as f64;
+		self.copies.found += copies as f64;
+	}
+
+	/// The bytes of the blocks not advised yet.
+	fn left(&self) -> f64 {
+		(self.remaining - self.copies.expected()).max(0.0)
 	}
 
 	/// The setting of a rung.
@@ -188,23 +327,35 @@ impl Tuner {
 		self.rungs[rung].setting
 	}
 
-	/// Picks the rung of the next block, of `raw_len` bytes, which the probe found
-	/// to compress to `compressibility`, and moves its class on.
-	pub fn advise(&mut self, raw_len: u64, compressibility: f64) -> Advice {
-		self.remaining -= raw_len as f64;
-		let settled = |rung| Advice {
-			rung,
-			trial: None,
+	/// Picks the rung of the next block, of `raw_len` bytes, read `read_end` after
+	/// packing started, which the probe found to compress to `compressibility`, and
+	/// moves its class on.
+	pub fn advise(&mut self, raw_len: u64, compressibility: f64, read_end: Duration) -> Advice {
+		let block = Block {
+			raw_len: raw_len as f64,
 			compressibility,
-			moved: false,
+			class: class_of(compressibility),
+			read_end: read_end.as_secs_f64(),
 		};
-		if compressibility > INCOMPRESSIBLE {
-			settled(INCOMPRESSIBLE_RUNG)
+		self.remaining -= block.raw_len;
+		self.started.get_or_insert(block.read_end);
+		let mut advice = if compressibility > INCOMPRESSIBLE {
+			self.classes[block.class].planned =
+				self.encode_seconds(block.class, 0, compressibility);
+			self.count(block, 0, 0);
+			Advice::settled(0, compressibility)
 		} else if self.is_small {
-			settled(self.rungs.len() - 1)
+			Advice::settled(self.rungs.len() - 1, compressibility)
 		} else {
-			self.next_rung(raw_len as f64, compressibility)
-		}
+			self.next_rung(block)
+		};
+		let codec_seconds: f64 = std::iter::once(advice.rung)
+			.chain(advice.trial)
+			.map(|rung| self.codec_seconds(block, rung))
+			.sum();
+		advice.done = block.read_end + codec_seconds;
+		self.in_flight.push(advice.done);
+		advice
 	}
 
 	/// Learns from what the rung advised, and the trial if any, made of a block, and
@@ -217,6 +368,9 @@ impl Tuner {
 		report: &BlockReport,
 	) {
 		self.regulator.observe(report);
+		if let Some(place) = self.in_flight.iter().position(|&done| done == advice.done) {
+			self.in_flight.swap_remove(place);
+		}
 		if report.bytes < SHORTEST_LEARNED || advice.is_incompressible() {
 			return;
 		}
@@ -234,9 +388,9 @@ impl Tuner {
 		if let (Some(other), Some(measurement)) = (advice.trial, trial) {
 			seen.push((other, ratios(other, measurement)));
 		}
-		let index = class_of(compressibility);
-		for class in [&mut self.classes[index], &mut self.all] {
-			class.learn(&seen);
+		self.classes[class_of(compressibility)].learn(&seen);
+		if let [(first, _), (second, _)] = seen[..] {
+			self.share_step(first.min(second));
 		}
 		if !self.has_learned {
 			self.has_learned = true;
@@ -245,6 +399,86 @@ impl Tuner {
 				below: TRIALS,
 			};
 		}
+	}
+
+	/// Learns from the `headway` of compressing a block when it ends, and moves it
+	/// to a faster rung, to be compressed again, once it would hold packing up
+	/// alone.
+	pub fn learn_headway(&mut self, advice: &mut Advice, raw_len: u64, headway: Headway) {
+		if headway.share < EARLIEST_HEADWAY || advice.trial.is_some() {
+			return;
+		}
+		let Some(place) = self.in_flight.iter().position(|&done| done == advice.done) else {
+			return;
+		};
+		self.in_flight.swap_remove(place);
+		let block = Block {
+			raw_len: raw_len as f64,
+			compressibility: advice.compressibility,
+			class: class_of(advice.compressibility),
+			read_end: headway.now,
+		};
+		let seconds = headway.seconds / headway.share;
+		advice.done = headway.now + seconds - headway.seconds;
+		let late = (headway.share >= JUDGED_HEADWAY)
+			.then(|| self.faster_rung(advice, block, seconds))
+			.flatten();
+		if let Some((fast, faster)) = late {
+			let ladder = self.rungs[advice.rung].encode_seconds(block.compressibility);
+			let class = &mut self.classes[block.class];
+			class
+				.times
+				.learn(advice.rung, seconds / block.raw_len / ladder);
+			class.packed[fast][advice.rung] -= block.raw_len;
+			class.packed[fast][faster] += block.raw_len;
+			advice.rung = faster;
+			advice.fast = None;
+			advice.done = headway.now + self.codec_seconds(block, faster);
+		}
+		self.in_flight.push(advice.done);
+	}
+
+	/// The rung of the fast choice of a block and the faster rung to compress it
+	/// again with, if the block, which takes `seconds` with its own rung and is not
+	/// among those in flight, ends after the rest of packing: the strongest rung
+	/// that ends with the rest, or the fast choice. A block that ends alone holds
+	/// all the threads up for what it saves, so the time it holds them has to buy
+	/// what the same time of every thread buys before.
+	fn faster_rung(&self, advice: &Advice, block: Block, seconds: f64) -> Option<(usize, usize)> {
+		let fast = advice.fast?;
+		let expected = self.codec_seconds(block, advice.rung);
+		let rest_end = self.rest_end(block, self.planned(block), expected);
+		let again = |rung: usize| self.codec_seconds(block, rung);
+		let faster = (fast..advice.rung)
+			.rev()
+			.find(|&rung| block.read_end + again(rung) <= rest_end)
+			.unwrap_or(fast);
+		let held_up = advice.done - rest_end.max(block.read_end + again(faster));
+		let bought = (seconds - again(faster)) / self.threads;
+		(held_up > WORTH_REDOING * bought).then_some((fast, faster))
+	}
+
+	/// Tells every class what the others showed of the step above the rung of
+	/// `edge`.
+	fn share_step(&mut self, edge: usize) {
+		let kinds: [fn(&mut Class) -> &mut Learning; 2] =
+			[|class| &mut class.sizes, |class| &mut class.times];
+		for learning in kinds {
+			let steps: Vec<Mean> = self
+				.classes
+				.iter_mut()
+				.map(|class| learning(class).steps[edge])
+				.collect();
+			for (index, class) in self.classes.iter_mut().enumerate() {
+				learning(class).priors[edge] = neighbours_level(index, &steps, 0.0);
+			}
+		}
+	}
+
+	/// Learns how long compressing takes on this computer now over what the
+	/// ladder expects, as measured before packing.
+	pub fn learn_pace(&mut self, pace: f64) {
+		self.pace = surprise(pace);
 	}
 
 	/// Learns what the disks gave when measured before packing.
@@ -258,13 +492,12 @@ impl Tuner {
 		self.regulator.tuning()
 	}
 
-	fn next_rung(&mut self, raw_len: f64, compressibility: f64) -> Advice {
-		let index = class_of(compressibility);
+	fn next_rung(&mut self, block: Block) -> Advice {
+		self.classes[block.class].fade();
 		let estimates: Vec<Estimate> = (0..self.rungs.len())
-			.map(|rung| self.estimate(rung, compressibility, raw_len))
+			.map(|rung| self.estimate(rung, block))
 			.collect();
-		self.blocks += 1;
-		let ends = [FAST, STRONG].map(|end| self.settle(index, end, &estimates));
+		let ends = [FAST, STRONG].map(|end| self.settle(block.class, end, &estimates));
 		// A choice the preference gives no share moves nothing worth trying.
 		let shares = [1.0 - self.gain_share, self.gain_share];
 		let moves = || {
@@ -278,23 +511,27 @@ impl Tuner {
 			self.wanted.below = TRIALS;
 		}
 		let moved = moves().any(|end| end.to != end.from);
-		let rung = self.rung_between(index, ends.map(|end| end.to), &estimates);
-		let trial = self.trial_rung(rung);
-		// A trial the rest of packing cannot afford counts as made: the rest only
-		// shrinks, so waiting for it would hold up the trials the other way for good.
-		match trial {
-			Some(trial) if trial > rung => self.wanted.above = self.wanted.above.saturating_sub(1),
-			Some(_) => self.wanted.below = self.wanted.below.saturating_sub(1),
-			None => {}
-		}
-		let trial =
-			trial.filter(|&trial| self.is_affordable(index, rung, trial, raw_len, compressibility));
+		let ends = ends.map(|end| end.to);
+		let rung = self.rung_between(block, ends, &estimates);
+		let trial = self.neighbour_trial(block, rung);
+		// The smaller result is kept: the stronger rung's, as a rule.
+		let kept = trial.map_or(rung, |trial| trial.max(rung));
+		self.count(block, ends[0], kept);
 		Advice {
 			rung,
 			trial,
-			compressibility,
+			compressibility: block.compressibility,
 			moved,
+			fast: (trial.is_none() && rung > ends[0] && self.gain_share < 1.0).then_some(ends[0]),
+			done: 0.0,
 		}
+	}
+
+	/// Counts a block as advised the rung of `kept` where the fast choice had the
+	/// rung of `fast`.
+	fn count(&mut self, block: Block, fast: usize, kept: usize) {
+		self.classes[block.class].packed[fast][kept] += block.raw_len;
+		self.advised += block.raw_len;
 	}
 
 	/// Moves the fast choice or the strong one of a class, by `end`, to the rung
@@ -323,35 +560,138 @@ impl Tuner {
 	/// and its strong one: the blocks are shared between the two rungs that give
 	/// the size the preference goes for in the least time, as that size lies
 	/// between theirs.
-	fn rung_between(&mut self, class: usize, ends: [usize; 2], estimates: &[Estimate]) -> usize {
+	fn rung_between(&mut self, block: Block, ends: [usize; 2], estimates: &[Estimate]) -> usize {
 		let [fast, strong] = ends;
 		if self.gain_share >= 1.0 {
 			return strong;
 		}
+		// Until the blocks of the class are shared between two rungs.
+		self.classes[block.class].planned =
+			self.encode_seconds(block.class, fast, block.compressibility);
 		if self.gain_share <= 0.0 || strong <= fast {
 			return fast;
 		}
 		let size = |rung: usize| estimates[rung].size;
-		let target = size(fast) - self.gain_share * (size(fast) - size(strong));
+		let owed = |fast: usize| self.gain_share * (size(fast) - size(strong));
+		let target = size(fast) - owed(fast);
 		let efficient = efficient_rungs(fast, strong, estimates);
 		let Some(pair) = efficient.windows(2).find(|pair| size(pair[1]) <= target) else {
 			return fast;
 		};
-		let owed = &mut self.classes[class].owed;
-		*owed += (size(pair[0]) - target) / (size(pair[0]) - size(pair[1]));
+		let [faster, slower] = [pair[0], pair[1]];
+		// What the blocks of the class have to save over the fast choice, less what
+		// those advised save, and what the rest saves with the faster rung: the
+		// slower one saves the difference.
+		let saved = |rung: usize| size(fast) - size(rung);
+		let class = &self.classes[block.class];
+		let share = (class.advised() + block.raw_len) / (self.advised + block.raw_len);
+		let left = share * (self.left() + block.raw_len);
+		// What the blocks advised owe yet, each counted from its own fast rung.
+		let short: f64 = (class.packed.iter().enumerate())
+			.flat_map(|(fast, packed)| {
+				let short = move |(rung, bytes): (usize, &f64)| {
+					bytes * (owed(fast) + size(rung) - size(fast))
+				};
+				packed.iter().enumerate().map(short)
+			})
+			.sum();
+		let wanted = short + left * (owed(fast) - saved(faster));
+		let slower_bytes = wanted / (size(faster) - size(slower));
+		let need = (slower_bytes / left).clamp(0.0, 1.0);
+		let seconds = [faster, slower].map(|rung| self.codec_seconds(block, rung));
+		// The rest of the class as planned: the slower rung for the share of it that
+		// needs it.
+		self.classes[block.class].planned =
+			(seconds[0] + need * (seconds[1] - seconds[0])) / block.raw_len;
+		let planned = self.planned(block);
+		let rest_end = self.rest_end(block, planned, seconds[1]);
+		if block.read_end + seconds[1] > rest_end {
+			return faster;
+		}
+		let closing = self.closing_bytes(block, planned, seconds[1]);
+		let open = share * ((self.left() - closing).max(0.0) + block.raw_len);
+		let slower_share = (slower_bytes / open).clamp(0.0, 1.0);
+		let owed = &mut self.classes[block.class].owed;
+		*owed += slower_share;
 		if *owed >= 0.5 {
 			*owed -= 1.0;
-			pair[1]
+			slower
 		} else {
-			pair[0]
+			faster
+		}
+	}
+
+	/// The seconds of a thread a byte of the blocks left takes as planned: they are
+	/// of the classes of the blocks advised and of `block`, as many of each.
+	fn planned(&self, block: Block) -> f64 {
+		let seconds: f64 = (self.classes.iter().enumerate())
+			.map(|(index, class)| {
+				let own = if index == block.class {
+					block.raw_len
+				} else {
+					0.0
+				};
+				(class.advised() + own) * class.planned
+			})
+			.sum();
+		seconds / (self.advised + block.raw_len)
+	}
+
+	/// When the rest of packing ends if a byte of the blocks left takes `planned`
+	/// seconds of a thread, in seconds from the start of packing: once the other
+	/// threads packed them after the blocks they are at, and no sooner than the
+	/// disks give them; where the data is one round of blocks, no sooner than a
+	/// block taking `slow_seconds` ends either.
+	fn rest_end(&self, block: Block, planned: f64, slow_seconds: f64) -> f64 {
+		let mut free: Vec<f64> = self
+			.in_flight
+			.iter()
+			.map(|done| done.max(block.read_end))
+			.collect();
+		let others = self.threads as usize - 1;
+		free.resize(free.len().max(others), block.read_end);
+		free.sort_by(f64::total_cmp);
+		let io_seconds = self.regulator.io_seconds(self.unread(block.raw_len), 1.0);
+		let end = shared_end(&free, self.left() * planned).max(block.read_end + io_seconds);
+		let data = self.advised + block.raw_len + self.left();
+		if data > self.threads * block.raw_len {
+			return end;
+		}
+		let started = self.started.unwrap_or(block.read_end);
+		end.max(started + (1.0 + FIRST_ROUND_SLACK) * slow_seconds)
+	}
+
+	/// The bytes left to pack when a block of the size of `block` taking
+	/// `slow_seconds` no longer ends before the rest does at `planned` seconds a
+	/// byte: what the other threads, halfway through their blocks, pack in that
+	/// time, or what the disks give in it if that is less.
+	fn closing_bytes(&self, block: Block, planned: f64, slow_seconds: f64) -> f64 {
+		let packed = (self.threads - 1.0) * (slow_seconds / planned - block.raw_len / 2.0).max(0.0);
+		let io_seconds = self.regulator.io_seconds(1.0, 1.0);
+		if io_seconds > 0.0 {
+			packed.min(slow_seconds / io_seconds)
+		} else {
+			packed
 		}
 	}
 
 	/// The neighbouring rung to try a block of `rung` with, if any: above or below
-	/// while trials are wanted there, and now and then by turns once every thread
-	/// had a block: the trials of the start are enough until then, and the blocks
-	/// of large data take long to try.
-	fn trial_rung(&mut self, rung: usize) -> Option<usize> {
+	/// while trials are wanted there, and by turns every few blocks of its class.
+	fn neighbour_trial(&mut self, block: Block, rung: usize) -> Option<usize> {
+		let trial = self.trial_rung(block.class, rung);
+		// A trial the rest of packing cannot afford counts as made: the rest only
+		// shrinks, so waiting for it would hold up the trials the other way for good.
+		match trial {
+			Some(trial) if trial > rung => self.wanted.above = self.wanted.above.saturating_sub(1),
+			Some(_) => self.wanted.below = self.wanted.below.saturating_sub(1),
+			None => {}
+		}
+		trial.filter(|&trial| self.is_affordable(block, rung, trial))
+	}
+
+	fn trial_rung(&mut self, class: usize, rung: usize) -> Option<usize> {
+		self.classes[class].blocks += 1;
+		let blocks = self.classes[class].blocks;
 		let above = Some(rung + 1).filter(|&other| other < self.rungs.len());
 		let below = rung.checked_sub(1);
 		if above.is_none() {
@@ -364,34 +704,25 @@ impl Tuner {
 			above
 		} else if self.wanted.below > 0 {
 			below
-		} else if self.blocks.is_power_of_two() && f64::from(self.blocks) >= self.threads {
-			if self.blocks.trailing_zeros().is_multiple_of(2) {
-				above.or(below)
-			} else {
-				below.or(above)
-			}
-		} else {
+		} else if !blocks.is_multiple_of(TRIAL_CADENCE) {
 			None
+		} else if (blocks / TRIAL_CADENCE).is_multiple_of(2) {
+			above.or(below)
+		} else {
+			below.or(above)
 		}
 	}
 
 	/// Whether compressing a block of `raw_len` bytes of a class with `trial` as
 	/// well as with `rung` takes a small share of what packing the rest is expected
 	/// to take: the rest may be data that packs much faster than the block.
-	fn is_affordable(
-		&self,
-		class: usize,
-		rung: usize,
-		trial: usize,
-		raw_len: f64,
-		compressibility: f64,
-	) -> bool {
-		let trial_seconds = raw_len * self.encode_seconds(class, trial, compressibility);
-		let at_rung =
-			self.remaining * self.encode_seconds(class, rung, compressibility) / self.threads;
+	fn is_affordable(&self, block: Block, rung: usize, trial: usize) -> bool {
+		let trial_seconds = self.codec_seconds(block, trial);
+		let at_rung = self.left() * self.encode_seconds(block.class, rung, block.compressibility)
+			/ self.threads;
 		let rest_seconds = self
 			.regulator
-			.seconds_left(self.remaining)
+			.seconds_left(self.left())
 			.map_or(at_rung, |at_speed| at_speed.min(at_rung));
 		trial_seconds <= TRIAL_SHARE * rest_seconds
 	}
@@ -399,17 +730,16 @@ impl Tuner {
 	/// What a rung is expected to give on a block of `raw_len` bytes, from what its
 	/// class showed so far, and all the classes. The price prices packing only:
 	/// extracting is another matter.
-	fn estimate(&self, rung: usize, compressibility: f64, raw_len: f64) -> Estimate {
-		let class = class_of(compressibility);
+	fn estimate(&self, rung: usize, block: Block) -> Estimate {
 		let ladder = &self.rungs[rung];
-		let size = self.classes[class].sizes.ratio(rung, &self.all.sizes);
+		let size = self.ratio(block.class, rung, |class| &class.sizes, 0.0);
 		let compression = Compression {
-			seconds: self.encode_seconds(class, rung, compressibility),
-			size: (ladder.size(compressibility) * size).min(1.0),
+			seconds: self.encode_seconds(block.class, rung, block.compressibility),
+			size: (ladder.size(block.compressibility) * size).min(1.0),
 		};
 		let encode = self
 			.regulator
-			.priced(compression, raw_len, self.unread(raw_len));
+			.priced(compression, block.raw_len, self.unread(block.raw_len));
 		Estimate {
 			size: compression.size,
 			seconds: (encode + 1.0 / ladder.decode_speed) / self.threads,
@@ -419,14 +749,53 @@ impl Tuner {
 	/// The bytes left to read once a block of `raw_len` bytes is read: the other
 	/// threads are halfway through reading blocks of about its size, on the whole.
 	fn unread(&self, raw_len: f64) -> f64 {
-		(self.remaining - (self.threads - 1.0) * raw_len / 2.0).max(0.0)
+		(self.left() - (self.threads - 1.0) * raw_len / 2.0).max(0.0)
+	}
+
+	/// The seconds one thread is expected to take to compress a block with a rung.
+	fn codec_seconds(&self, block: Block, rung: usize) -> f64 {
+		block.raw_len * self.encode_seconds(block.class, rung, block.compressibility)
 	}
 
 	/// The seconds one thread is expected to take to compress a byte of a block of
 	/// a class with a rung.
 	fn encode_seconds(&self, class: usize, rung: usize, compressibility: f64) -> f64 {
-		let time = self.classes[class].times.ratio(rung, &self.all.times);
+		let time = self.ratio(class, rung, |class| &class.times, self.pace);
 		time * self.rungs[rung].encode_seconds(compressibility)
+	}
+
+	/// The ratio a class expects of a rung over what the ladder expects, in what
+	/// `learning` picks of a class: its sizes or its times, which are off the
+	/// ladder by `offset`, a logarithm, before any block tells.
+	fn ratio(
+		&self,
+		class: usize,
+		rung: usize,
+		learning: fn(&Class) -> &Learning,
+		offset: f64,
+	) -> f64 {
+		learning(&self.classes[class]).ratio(rung, || self.beside(class, rung, learning, offset))
+	}
+
+	/// What the other classes showed of a rung, drawn toward what all the blocks
+	/// showed of all the rungs, and the ladder moved by `offset`: the ladder is off
+	/// by ranges of compressibility, and this computer, or this data, all along.
+	fn beside(
+		&self,
+		class: usize,
+		rung: usize,
+		learning: fn(&Class) -> &Learning,
+		offset: f64,
+	) -> f64 {
+		let levels =
+			|rung: usize| (self.classes.iter()).map(move |class| learning(class).levels[rung]);
+		let (sum, count) = (0..self.rungs.len())
+			.flat_map(levels)
+			.fold((0.0, 0.0), |(sum, count), level| {
+				(sum + level.sum, count + level.count)
+			});
+		let overall = (sum + LADDER_BLOCKS * offset) / (count + LADDER_BLOCKS);
+		neighbours_level(class, &levels(rung).collect::<Vec<Mean>>(), overall)
 	}
 }
 
@@ -434,17 +803,17 @@ impl Tuner {
 impl Tuner {
 	/// What the tuner learned of the class of `compressibility`.
 	pub fn learned(&self, compressibility: f64) -> Learned {
-		let class = &self.classes[class_of(compressibility)];
+		let index = class_of(compressibility);
 		let ratios = (0..self.rungs.len())
 			.map(|rung| {
 				(
-					class.sizes.ratio(rung, &self.all.sizes),
-					class.times.ratio(rung, &self.all.times),
+					self.ratio(index, rung, |class| &class.sizes, 0.0),
+					self.ratio(index, rung, |class| &class.times, self.pace),
 				)
 			})
 			.collect();
 		Learned {
-			ends: class.ends,
+			ends: self.classes[index].ends,
 			budget: self.regulator.budget(),
 			ratios,
 		}
@@ -463,13 +832,34 @@ pub(crate) struct Learned {
 }
 
 impl Class {
-	fn new(rung_count: usize) -> Self {
+	/// Nothing learned yet of `rungs`. The time a codec takes over what the ladder
+	/// expects tells nothing of another codec: Zstandard gives up on data that
+	/// hardly compresses, where LZMA2 takes its longest.
+	fn new(rungs: &[Rung]) -> Self {
+		let rung_count = rungs.len();
+		let other_codec = |pair: &[Rung]| {
+			mem::discriminant(&pair[0].setting) != mem::discriminant(&pair[1].setting)
+		};
 		Class {
-			sizes: Learning::new(rung_count),
-			times: Learning::new(rung_count),
+			sizes: Learning::new(SIZE_DEVIATION, vec![false; rung_count.saturating_sub(1)]),
+			times: Learning::new(TIME_DEVIATION, rungs.windows(2).map(other_codec).collect()),
 			ends: [None; 2],
 			owed: 0.0,
+			packed: vec![vec![0.0; rung_count]; rung_count],
+			planned: 0.0,
+			blocks: 0,
 		}
+	}
+
+	/// Lets what was learned weigh less, as a new block of the class comes.
+	fn fade(&mut self) {
+		self.sizes.fade();
+		self.times.fade();
+	}
+
+	/// The bytes of the blocks of the class advised.
+	fn advised(&self) -> f64 {
+		self.packed.iter().flatten().sum()
 	}
 
 	/// Learns the size and time ratios that rungs showed on one block.
@@ -492,11 +882,20 @@ impl Class {
 }
 
 impl Learning {
-	fn new(rung_count: usize) -> Self {
+	/// Nothing learned yet of the rungs that the steps of `blind` lie between.
+	fn new(deviation: f64, blind: Vec<bool>) -> Self {
+		let edge_count = blind.len();
 		Learning {
-			levels: vec![Mean::default(); rung_count],
-			steps: vec![Mean::default(); rung_count.saturating_sub(1)],
+			levels: vec![Mean::default(); edge_count + 1],
+			steps: vec![Mean::default(); edge_count],
+			priors: vec![0.0; edge_count],
+			deviation,
+			blind,
 		}
+	}
+
+	fn fade(&mut self) {
+		(self.levels.iter_mut().chain(&mut self.steps)).for_each(Mean::fade);
 	}
 
 	fn learn(&mut self, rung: usize, ratio: f64) {
@@ -512,70 +911,83 @@ impl Learning {
 		}
 	}
 
-	/// The ratio expected of a rung: what was learned here, steps drawn toward what
-	/// `wider` learned; with nothing learned here, what `wider` learned.
-	fn ratio(&self, rung: usize, wider: &Learning) -> f64 {
-		if self.levels.iter().any(|level| level.count > 0) {
-			self.expected(rung, Some(wider))
-		} else {
-			wider.expected(rung, None)
-		}
-	}
-
-	/// What the rungs that blocks showed something of showed, each carried over to
-	/// the rung by what pairs of neighbouring rungs showed, drawn toward what `wider`
-	/// learned of them or else toward the ladder, and weighed by its blocks; with
-	/// nothing learned, 1. Rungs compare by the pairs alone, which the probe cannot
-	/// blur, and what is expected moves smoothly as the blocks shift from rung to
-	/// rung: taken from one rung, it would jump when another overtook it.
-	fn expected(&self, rung: usize, wider: Option<&Learning>) -> f64 {
-		let step = |edge: usize| {
-			let prior = wider.map_or(0.0, |wider| wider.step(edge));
-			self.steps[edge].drawn_toward(prior, SHRINKAGE)
-		};
-		let carried = |anchor: usize, level: f64| {
-			if rung > anchor {
-				level + (anchor..rung).map(step).sum::<f64>()
+	/// The ratio expected of a rung: what every rung showed, carried over to it by
+	/// what pairs of neighbouring rungs showed, drawn toward what the other classes
+	/// showed of them, and weighed by its blocks and by how far it tells of the
+	/// rung; where no block of the class tells of the rung, what the other classes
+	/// have of it `beside`, as a logarithm. Rungs compare by the pairs alone, which
+	/// the probe cannot blur, and what is expected moves smoothly as the blocks
+	/// shift from rung to rung: taken from one rung, it would jump when another
+	/// overtook it.
+	fn ratio(&self, rung: usize, beside: impl FnOnce() -> f64) -> f64 {
+		let step = |edge: usize| self.steps[edge].drawn_toward(self.priors[edge], self.deviation);
+		let between = |anchor: usize| anchor.min(rung)..anchor.max(rung);
+		let carried = |(anchor, level): (usize, &Mean)| {
+			let steps: f64 = between(anchor).map(step).sum();
+			let value = if rung > anchor {
+				level.mean()? + steps
 			} else {
-				level - (rung..anchor).map(step).sum::<f64>()
-			}
+				level.mean()? - steps
+			};
+			let reach: f64 = between(anchor).map(|edge| self.trust(edge)).product();
+			Some((value, reach, level.count * reach))
 		};
-		let (sum, count) = (0..self.levels.len())
-			.filter_map(|anchor| {
-				let level = self.levels[anchor];
-				let mean = level.mean()?;
-				let weight = f64::from(level.count);
-				Some((weight * carried(anchor, mean), weight))
-			})
-			.fold((0.0, 0.0), |(sum, count), (ln, weight)| {
-				(sum + ln, count + weight)
-			});
-		match count {
-			0.0 => 1.0,
-			_ => (sum / count).exp(),
+		let (sum, reached, weight) = (self.levels.iter().enumerate()).filter_map(carried).fold(
+			(0.0, 0.0_f64, 0.0),
+			|(sum, reached, all), (value, reach, weight)| {
+				(sum + weight * value, reached.max(reach), all + weight)
+			},
+		);
+		if reached >= 1.0 {
+			return (sum / weight).exp();
 		}
+		let unreached = 1.0 - reached;
+		((sum + unreached * beside()) / (weight + unreached)).exp()
 	}
 
-	/// The logarithm of the ratio expected between a rung and the one above it,
-	/// drawn toward the ladder's.
-	fn step(&self, edge: usize) -> f64 {
-		self.steps[edge].drawn_toward(0.0, SHRINKAGE)
+	/// How far what a rung showed tells of the rung across a step: all the way, or
+	/// across a blind step as far as the pairs measured it.
+	fn trust(&self, edge: usize) -> f64 {
+		if !self.blind[edge] {
+			return 1.0;
+		}
+		let pairs = self.steps[edge].count;
+		pairs / (pairs + 1.0)
 	}
 }
 
 impl Mean {
 	fn add(&mut self, value: f64) {
 		self.sum += value;
-		self.count += 1;
+		self.squares += value * value;
+		self.count += 1.0;
+	}
+
+	fn fade(&mut self) {
+		self.sum *= FADING;
+		self.squares *= FADING;
+		self.count *= FADING;
+	}
+
+	/// How far the values scatter about their mean, squared; none of fewer than two.
+	fn variance(&self) -> Option<f64> {
+		let count = self.count;
+		(count > 1.0).then(|| (self.squares - self.sum * self.sum / count).max(0.0) / (count - 1.0))
 	}
 
 	fn mean(&self) -> Option<f64> {
-		(self.count > 0).then(|| self.sum / f64::from(self.count))
+		(self.count > 0.0).then(|| self.sum / self.count)
 	}
 
-	/// The mean, drawn toward `prior` as if `weight` values of it had been added.
-	fn drawn_toward(&self, prior: f64, weight: f64) -> f64 {
-		(self.sum + weight * prior) / (f64::from(self.count) + weight)
+	/// The mean, drawn toward `prior`, itself off by about `deviation`: the more,
+	/// the more the values scatter.
+	fn drawn_toward(&self, prior: f64, deviation: f64) -> f64 {
+		let (least, most) = PAIR_WEIGHTS;
+		let weight = self
+			.variance()
+			.map_or(1.0, |variance| variance / (deviation * deviation))
+			.clamp(least, most);
+		(self.sum + weight * prior) / (self.count + weight)
 	}
 }
 
@@ -585,7 +997,46 @@ fn surprise(ratio: f64) -> f64 {
 	ratio.clamp(1.0 / LARGEST_SURPRISE, LARGEST_SURPRISE).ln()
 }
 
-/// The class of a block the probe found to compress to `compressibility`.
+/// What a class expects where its own blocks tell nothing, given what every
+/// class showed in `means`: each other class by its values, the nearer in
+/// compressibility the more, and the ladder as one class more. It weighs as the other classes do: a
+/// block or two of another class, packed while the threads were still reading,
+/// tell little of this one.
+fn neighbours_level(class: usize, means: &[Mean], prior: f64) -> f64 {
+	let (sum, weight) = means
+		.iter()
+		.enumerate()
+		.filter(|&(other, _)| other != class)
+		.filter_map(|(other, mean)| {
+			let nearness = NEIGHBOUR_WEIGHT.powi(other.abs_diff(class) as i32);
+			let weight = nearness * mean.count / (mean.count + 1.0);
+			Some((weight * mean.mean()?, weight))
+		})
+		.fold((0.0, 0.0), |(sum, all), (value, weight)| {
+			(sum + value, all + weight)
+		});
+	(sum + prior) / (1.0 + weight)
+}
+
+/// When threads free at the times of `free`, in order, are done with `work`
+/// seconds of work shared between them: no sooner than the last of them is free,
+/// and never with no thread.
+fn shared_end(free: &[f64], work: f64) -> f64 {
+	let Some(&last) = free.last() else {
+		return f64::INFINITY;
+	};
+	let mut left = work;
+	for (place, pair) in free.windows(2).enumerate() {
+		let threads = (place + 1) as f64;
+		let room = threads * (pair[1] - pair[0]);
+		if room >= left {
+			return last;
+		}
+		left -= room;
+	}
+	last + left / free.len() as f64
+}
+
 /// The rungs from `fast` to `strong` that no mix of two others beats: each
 /// smaller than the one before, and saving less a second than it did.
 fn efficient_rungs(fast: usize, strong: usize, estimates: &[Estimate]) -> Vec<usize> {
@@ -636,8 +1087,11 @@ mod tests {
 		archive_speed: f64,
 	}
 
+	/// A world where the sizes are what the ladder expects.
+	type LadderWorld = World<fn(usize) -> f64>;
+
 	/// A world where the ladder is right about everything.
-	fn as_measured(compressibility: f64) -> World<fn(usize) -> f64> {
+	fn as_measured(compressibility: f64) -> LadderWorld {
 		World {
 			compressibility,
 			size_truth: |_| 1.0,
@@ -651,11 +1105,10 @@ mod tests {
 	}
 
 	#[test]
-	fn an_incompressible_block_takes_the_fastest_rung_when_the_memory_leaves_no_other() {
-		let fastest = &LADDER[..1];
-		let mut tuner = Tuner::new(Preference::Normal, fastest, 8, 1 << 40, None);
+	fn an_incompressible_block_takes_the_fastest_rung() {
+		let mut tuner = tuner(Preference::Strong, 1 << 40);
 
-		let advice = tuner.advise(BLOCK as u64, 1.0);
+		let advice = tuner.advise(BLOCK as u64, 1.0, Duration::ZERO);
 
 		assert_eq!(advice.rung, 0);
 	}
@@ -668,7 +1121,7 @@ mod tests {
 	) -> Vec<Advice> {
 		(0..blocks)
 			.map(|_| {
-				let advice = tuner.advise(BLOCK as u64, world.compressibility);
+				let advice = tuner.advise(BLOCK as u64, world.compressibility, Duration::ZERO);
 				let measure = |index: usize| {
 					let rung = &tuner.rungs[index];
 					let size = rung.size(world.compressibility) * (world.size_truth)(index);
@@ -702,7 +1155,7 @@ mod tests {
 
 	fn first_rung(preference: Preference, compressibility: f64) -> usize {
 		tuner(preference, ENDLESS)
-			.advise(BLOCK as u64, compressibility)
+			.advise(BLOCK as u64, compressibility, Duration::ZERO)
 			.rung
 	}
 
@@ -751,6 +1204,87 @@ mod tests {
 	}
 
 	#[test]
+	fn a_computer_measured_slower_takes_faster_rungs_from_the_first_block() {
+		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		tuner.learn_pace(20.0);
+
+		let advice = tuner.advise(BLOCK as u64, 0.2, Duration::ZERO);
+
+		assert!(advice.rung < first_rung(Preference::Strong, 0.2));
+	}
+
+	/// The first round of long data under the good preference: the tuner, and
+	/// the blocks it shared out to the slower of two rungs.
+	fn first_round_shared_out() -> (Tuner, Vec<Advice>) {
+		let mut tuner = tuner(Preference::Good, 64 * BLOCK as u64);
+		let advices: Vec<Advice> = (0..8)
+			.map(|_| tuner.advise(BLOCK as u64, 0.3, Duration::ZERO))
+			.filter(|advice| advice.fast.is_some())
+			.collect();
+		assert!(advices.len() > 1, "{advices:?}");
+		(tuner, advices)
+	}
+
+	/// The headway of a block of the first round at a `share` of it, its rung
+	/// `slowness` times slower than the ladder says.
+	fn headway(advice: &Advice, share: f64, slowness: f64) -> Headway {
+		let ladder = BLOCK as f64 * LADDER[advice.rung].encode_seconds(0.3);
+		Headway {
+			share,
+			seconds: share * slowness * ladder,
+			now: share * slowness * ladder,
+		}
+	}
+
+	/// The rung of a block once it told its headway at a `share` of it, its rung
+	/// `slowness` times slower than the ladder says.
+	fn rung_at_headway(tuner: &mut Tuner, mut advice: Advice, share: f64, slowness: f64) -> usize {
+		let headway = headway(&advice, share, slowness);
+		tuner.learn_headway(&mut advice, BLOCK as u64, headway);
+		advice.rung
+	}
+
+	#[test]
+	fn a_block_that_would_end_alone_long_after_the_rest_moves_to_a_faster_rung() {
+		let (mut tuner, advices) = first_round_shared_out();
+
+		let rung = rung_at_headway(&mut tuner, advices[0], 0.25, 100.0);
+
+		assert!(rung < advices[0].rung);
+	}
+
+	#[test]
+	fn a_block_as_fast_as_expected_keeps_its_rung() {
+		let (mut tuner, advices) = first_round_shared_out();
+
+		let rung = rung_at_headway(&mut tuner, advices[0], 0.25, 1.0);
+
+		assert_eq!(rung, advices[0].rung);
+	}
+
+	#[test]
+	fn a_block_is_not_found_late_before_the_blocks_started_with_it_told_their_ends() {
+		let (mut tuner, advices) = first_round_shared_out();
+
+		let rung = rung_at_headway(&mut tuner, advices[0], 0.1, 100.0);
+
+		assert_eq!(rung, advices[0].rung);
+	}
+
+	#[test]
+	fn blocks_that_run_late_alike_keep_their_rungs() {
+		let (mut tuner, mut advices) = first_round_shared_out();
+		for advice in &mut advices {
+			let early = headway(advice, 0.1, 100.0);
+			tuner.learn_headway(advice, BLOCK as u64, early);
+		}
+
+		let rung = rung_at_headway(&mut tuner, advices[0], 0.25, 100.0);
+
+		assert_eq!(rung, advices[0].rung);
+	}
+
+	#[test]
 	fn a_slow_archive_takes_stronger_rungs() {
 		let mut tuner = tuner(Preference::Fast, ENDLESS);
 		let first = first_rung(Preference::Fast, 0.3);
@@ -778,32 +1312,217 @@ mod tests {
 		};
 		pack(&mut tuner, 64, &world);
 
-		assert_eq!(tuner.advise(BLOCK as u64, 0.6).rung, other);
+		assert_eq!(tuner.advise(BLOCK as u64, 0.6, Duration::ZERO).rung, other);
 	}
 
-	fn packed_share(preference: Preference) -> f64 {
-		let mut tuner = tuner(preference, ENDLESS);
-		let advices = pack(&mut tuner, 96, &as_measured(0.2));
-		advices
+	#[test]
+	fn what_a_class_learned_of_its_new_blocks_outweighs_its_old_ones() {
+		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		let old = World {
+			compressibility: 0.2,
+			size_truth: |_| 0.5,
+			slowness: 1.0,
+			archive_speed: f64::INFINITY,
+		};
+		pack(&mut tuner, 64, &old);
+		let rung = rungs(&pack(&mut tuner, 16, &as_measured(0.2)))[15];
+
+		let (size, _) = tuner.learned(0.2).ratios[rung];
+
+		assert!(size > 0.8, "{size}");
+	}
+
+	/// The time a tuner expects the rungs to take on blocks compressing to 0.6,
+	/// over what the ladder expects, once it packed `blocks` blocks compressing to
+	/// 0.45 on a computer four times as fast as the ladder's.
+	fn time_expected_beside_a_fast_class(blocks: usize) -> f64 {
+		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		let world = World {
+			slowness: 0.25,
+			..as_measured(0.45)
+		};
+		pack(&mut tuner, blocks, &world);
+		let (_, time) = tuner.learned(0.6).ratios[0];
+		time
+	}
+
+	#[test]
+	fn one_block_of_another_class_tells_a_class_little_of_the_time_its_rungs_take() {
+		let time = time_expected_beside_a_fast_class(1);
+
+		assert!(time > 0.7, "{time}");
+		assert!(time < 1.0, "{time}");
+	}
+
+	#[test]
+	fn the_blocks_of_another_class_tell_a_class_the_more_the_more_they_are() {
+		let [one, many] = [1, 64].map(time_expected_beside_a_fast_class);
+
+		assert!(many < one, "{one} {many}");
+	}
+
+	/// The rungs good takes for eight blocks compressing to 0.45 that are read
+	/// late, after 32 blocks that compress to 0.1 and pack much faster, with
+	/// `left` blocks to pack after them.
+	fn rungs_of_slow_blocks_after_fast_ones(left: usize) -> Vec<usize> {
+		let total = (32 + 8 + left) * BLOCK;
+		let mut tuner = tuner(Preference::Good, total as u64);
+		pack(&mut tuner, 32, &as_measured(0.1));
+		(0..8)
+			.map(|_| {
+				let read_end = Duration::from_secs(60);
+				let advice = tuner.advise(BLOCK as u64, 0.45, read_end);
+				// Too short a block to learn from: it only ends.
+				let ended = Measurement {
+					packed_bytes: 0,
+					codec_time: Duration::ZERO,
+				};
+				tuner.record(advice, ended, None, &BlockReport::default());
+				advice.rung
+			})
+			.collect()
+	}
+
+	#[test]
+	fn a_block_ending_after_the_rest_as_the_classes_before_it_pack_takes_the_faster_rung() {
+		let [ample, late] = [4096, 12].map(rungs_of_slow_blocks_after_fast_ones);
+
+		let slower = *ample.iter().max().unwrap();
+		assert!(late.iter().all(|&rung| rung < slower), "{ample:?} {late:?}");
+	}
+
+	/// The size `blocks` blocks take, relative to the raw one, in each of the
+	/// `worlds` in turn, of `total` bytes to pack.
+	fn packed_size(
+		preference: Preference,
+		total: u64,
+		blocks: usize,
+		worlds: &[LadderWorld],
+	) -> f64 {
+		let mut tuner = tuner(preference, total);
+		let advices = worlds
 			.iter()
-			.map(|advice| LADDER[advice.rung].size(0.2))
-			.sum::<f64>()
-			/ advices.len() as f64
+			.flat_map(|world| pack(&mut tuner, blocks, world));
+		let sizes = advices.map(|advice| LADDER[advice.rung].size(0.2));
+		sizes.sum::<f64>() / (blocks * worlds.len()) as f64
+	}
+
+	/// The shares of what strong saves over fast that normal and good save, given
+	/// the sizes the four preferences pack to.
+	fn saved_shares(sizes: [f64; 4]) -> [f64; 2] {
+		let [fast, normal, good, strong] = sizes;
+		assert!(fast > strong, "{fast} {strong}");
+		[normal, good].map(|packed| (fast - packed) / (fast - strong))
+	}
+
+	fn assert_even_shares(shares: [f64; 2]) {
+		let [normal, good] = shares;
+		assert!((normal - 1.0 / 3.0).abs() < 0.05, "{normal}");
+		assert!((good - 2.0 / 3.0).abs() < 0.05, "{good}");
+	}
+
+	/// The rungs of the first block of every thread, all read at once, where the
+	/// data is `rounds` such rounds of blocks.
+	fn rungs_of_the_first_round(rounds: usize) -> Vec<usize> {
+		let mut tuner = tuner(Preference::Normal, (rounds * 8 * BLOCK) as u64);
+		(0..8)
+			.map(|_| tuner.advise(BLOCK as u64, 0.6, Duration::ZERO).rung)
+			.collect()
+	}
+
+	#[test]
+	fn data_of_one_round_shares_its_blocks_between_two_rungs() {
+		let rungs = rungs_of_the_first_round(1);
+
+		assert!(rungs.iter().max() > rungs.iter().min(), "{rungs:?}");
+	}
+
+	#[test]
+	fn the_first_round_of_longer_data_takes_no_rung_that_outlasts_the_rest() {
+		let rungs = rungs_of_the_first_round(2);
+
+		assert!(rungs.iter().max() == rungs.iter().min(), "{rungs:?}");
 	}
 
 	#[test]
 	fn the_preferences_in_between_save_even_shares_of_what_strong_saves_over_fast() {
-		let [fast, normal, good, strong] = Preference::ALL.map(packed_share);
+		let worlds = [as_measured(0.2)];
 
-		let share = |packed: f64| (fast - packed) / (fast - strong);
+		let sizes = Preference::ALL.map(|preference| packed_size(preference, ENDLESS, 96, &worlds));
 
-		assert!(fast > strong, "{fast} {strong}");
-		assert!(
-			(share(normal) - 1.0 / 3.0).abs() < 0.05,
-			"{}",
-			share(normal)
-		);
-		assert!((share(good) - 2.0 / 3.0).abs() < 0.05, "{}", share(good));
+		assert_even_shares(saved_shares(sizes));
+	}
+
+	#[test]
+	fn the_blocks_that_end_packing_take_the_faster_rung_of_a_preference_in_between() {
+		let blocks = 96;
+		let mut tuner = tuner(Preference::Normal, (blocks * BLOCK) as u64);
+
+		let rungs = rungs(&pack(&mut tuner, blocks, &as_measured(0.2)));
+
+		let faster = *rungs.iter().min().unwrap();
+		let last = &rungs[blocks - 4..];
+		assert!(last.iter().all(|&rung| rung == faster), "{rungs:?}");
+	}
+
+	/// The rungs of 96 blocks packed as normal out of files that hold as much
+	/// again `spare` times over in files of the same lengths, once `settle` told
+	/// the tuner what comparing found of them.
+	fn rungs_beside_files_of_the_same_lengths(
+		spare: u64,
+		settle: fn(&mut Tuner, u64),
+	) -> Vec<usize> {
+		let blocks = 96;
+		let packed = (blocks * BLOCK) as u64;
+		let mut tuner = tuner(Preference::Normal, (1 + spare) * packed);
+		tuner.expect_copies(spare * packed);
+		settle(&mut tuner, packed);
+		rungs(&pack(&mut tuner, blocks, &as_measured(0.2)))
+	}
+
+	#[test]
+	fn files_not_compared_yet_that_may_be_copies_count_as_none_left_to_pack() {
+		let rungs = rungs_beside_files_of_the_same_lengths(4, |_, _| {});
+
+		let faster = *rungs.iter().min().unwrap();
+		let last = &rungs[rungs.len() - 4..];
+		assert!(last.iter().all(|&rung| rung == faster), "{rungs:?}");
+	}
+
+	#[test]
+	fn files_not_compared_yet_count_as_left_to_pack_once_those_compared_were_no_copies() {
+		let rungs = rungs_beside_files_of_the_same_lengths(2, |tuner, packed| {
+			tuner.settle_copies(packed, 0);
+		});
+
+		let faster = *rungs.iter().min().unwrap();
+		let last = &rungs[rungs.len() - 8..];
+		assert!(last.iter().any(|&rung| rung != faster), "{rungs:?}");
+	}
+
+	#[test]
+	fn a_preference_in_between_saves_its_share_ahead_of_the_blocks_that_end_packing() {
+		let blocks = 96;
+		let total = (blocks * BLOCK) as u64;
+		let worlds = [as_measured(0.2)];
+
+		let sizes =
+			Preference::ALL.map(|preference| packed_size(preference, total, blocks, &worlds));
+
+		assert_even_shares(saved_shares(sizes));
+	}
+
+	#[test]
+	fn a_preference_in_between_counts_its_share_from_the_fast_rung_each_block_had() {
+		let slow_archive = World {
+			archive_speed: 20e6,
+			..as_measured(0.2)
+		};
+		let worlds = [as_measured(0.2), slow_archive];
+
+		let sizes = Preference::ALL.map(|preference| packed_size(preference, ENDLESS, 48, &worlds));
+
+		assert_even_shares(saved_shares(sizes));
 	}
 
 	#[test]
@@ -813,6 +1532,20 @@ mod tests {
 		let advices = pack(&mut tuner, 16, &as_measured(0.2));
 
 		assert!(advices.iter().any(|advice| advice.trial.is_some()));
+	}
+
+	#[test]
+	fn a_class_tries_a_neighbouring_rung_every_eight_of_its_blocks() {
+		let mut tuner = tuner(Preference::Normal, ENDLESS);
+		pack(&mut tuner, 16, &as_measured(0.2));
+
+		let advices = pack(&mut tuner, 64, &as_measured(0.2));
+
+		let trials = advices
+			.iter()
+			.filter(|advice| advice.trial.is_some())
+			.count();
+		assert_eq!(trials, 8);
 	}
 
 	#[test]
@@ -827,7 +1560,7 @@ mod tests {
 	#[test]
 	fn a_trial_longer_than_packing_has_left_at_the_speed_it_kept_is_not_made() {
 		let mut tuner = tuner(Preference::Normal, ENDLESS);
-		let first = tuner.advise(BLOCK as u64, 0.2);
+		let first = tuner.advise(BLOCK as u64, 0.2, Duration::ZERO);
 		let measurement = Measurement {
 			packed_bytes: BLOCK as u64 / 5,
 			codec_time: Duration::from_millis(10),
@@ -840,7 +1573,7 @@ mod tests {
 		};
 		tuner.record(first, measurement, None, &read_at_once);
 
-		let advice = tuner.advise(BLOCK as u64, 0.2);
+		let advice = tuner.advise(BLOCK as u64, 0.2, Duration::ZERO);
 
 		assert_eq!(advice.trial, None);
 	}
@@ -886,7 +1619,7 @@ mod tests {
 		};
 		pack(&mut tuner, 64, &world);
 
-		let other = tuner.advise(BLOCK as u64, 0.45).rung;
+		let other = tuner.advise(BLOCK as u64, 0.45, Duration::ZERO).rung;
 
 		assert_eq!(other, first_rung(Preference::Normal, 0.45));
 	}
@@ -895,7 +1628,7 @@ mod tests {
 	fn small_data_takes_the_strongest_rung() {
 		let mut tuner = tuner(Preference::Fast, 1 << 20);
 
-		let advice = tuner.advise(BLOCK as u64, 0.3);
+		let advice = tuner.advise(BLOCK as u64, 0.3, Duration::ZERO);
 
 		assert_eq!(advice.rung, LADDER.len() - 1);
 	}
@@ -913,7 +1646,7 @@ mod tests {
 
 	/// Learning on three rungs, with as many pairs as make a step all but certain.
 	fn learning() -> Learning {
-		Learning::new(3)
+		Learning::new(SIZE_DEVIATION, vec![false; 2])
 	}
 
 	fn learn_steps(learning: &mut Learning, first: usize, second: usize, ratio: f64) {
@@ -929,7 +1662,7 @@ mod tests {
 
 		learn_steps(&mut learning, 0, 1, 0.5);
 
-		assert!((learning.ratio(1, &self::learning()) - 0.4).abs() < 1e-3);
+		assert!((learning.ratio(1, || 0.0) - 0.4).abs() < 1e-3);
 	}
 
 	#[test]
@@ -939,7 +1672,7 @@ mod tests {
 
 		learn_steps(&mut learning, 1, 0, 2.0);
 
-		assert!((learning.ratio(2, &self::learning()) - 0.4).abs() < 1e-3);
+		assert!((learning.ratio(2, || 0.0) - 0.4).abs() < 1e-3);
 	}
 
 	#[test]
@@ -950,31 +1683,96 @@ mod tests {
 				learning.learn(rung, 0.5_f64.powi(rung as i32));
 			}
 		}
-		let before = learning.ratio(0, &self::learning());
+		let before = learning.ratio(0, || 0.0);
 
 		for _ in 0..2 {
 			learning.learn(1, 0.5);
 		}
 
-		assert!(learning.ratio(0, &self::learning()) / before > 0.9);
+		assert!(learning.ratio(0, || 0.0) / before > 0.9);
 	}
 
 	#[test]
-	fn a_class_without_pairs_takes_the_steps_all_the_classes_showed() {
-		let mut all = learning();
-		learn_steps(&mut all, 0, 1, 0.5);
+	fn pairs_that_scatter_weigh_less_against_the_ladder() {
+		let mean_of = |values: [f64; 4]| {
+			let mut mean = Mean::default();
+			values.into_iter().for_each(|value| mean.add(value));
+			mean
+		};
+		let steady = mean_of([-0.5; 4]);
+		let scattered = mean_of([-1.0, 0.0, -1.0, 0.0]);
+
+		let drawn = [steady, scattered].map(|mean| mean.drawn_toward(0.0, SIZE_DEVIATION));
+
+		assert!(drawn[0] < drawn[1], "{drawn:?}");
+	}
+
+	/// What the class at 4 expects of a step where `pairs` of the class at `place`
+	/// halved the size and the others showed nothing.
+	fn step_beside_halving_at(place: usize, pairs: u32) -> f64 {
+		let mut steps = vec![Mean::default(); CLASS_COUNT];
+		for _ in 0..pairs {
+			steps[place].add(surprise(0.5));
+		}
+		neighbours_level(4, &steps, 0.0)
+	}
+
+	#[test]
+	fn a_class_without_pairs_leans_toward_the_step_its_neighbour_showed() {
+		let step = step_beside_halving_at(5, 100);
+
+		assert!(step < 0.2 * surprise(0.5), "{step}");
+		assert!(step > surprise(0.5), "{step}");
+	}
+
+	#[test]
+	fn a_class_far_away_in_compressibility_tells_little_of_a_step() {
+		let near = step_beside_halving_at(5, 100);
+		let far = step_beside_halving_at(9, 100);
+
+		assert!(far > 0.2 * near, "{near} {far}");
+	}
+
+	#[test]
+	fn the_pairs_of_a_class_are_not_what_the_others_showed_it() {
+		assert_eq!(step_beside_halving_at(4, 100), 0.0);
+	}
+
+	#[test]
+	fn a_class_without_pairs_takes_the_steps_the_others_showed_it() {
 		let mut class = learning();
 		class.learn(0, 0.8);
 
-		assert!((class.ratio(1, &all) - 0.4).abs() < 1e-3);
+		class.priors[0] = surprise(0.5);
+
+		assert!((class.ratio(1, || 0.0) - 0.4).abs() < 1e-9);
 	}
 
 	#[test]
 	fn a_class_that_showed_nothing_takes_what_the_others_showed() {
-		let mut all = learning();
-		all.learn(1, 2.0);
+		assert!((learning().ratio(1, || surprise(2.0)) - 2.0).abs() < 1e-9);
+	}
 
-		assert!((learning().ratio(1, &all) - 2.0).abs() < 1e-9);
+	/// A rung that took a quarter of the time expected, below a blind step.
+	fn learning_below_a_blind_step() -> Learning {
+		let mut learning = Learning::new(TIME_DEVIATION, vec![true]);
+		learning.learn(0, 0.25);
+		learning
+	}
+
+	#[test]
+	fn a_rung_tells_nothing_of_the_rung_across_a_blind_step() {
+		let learning = learning_below_a_blind_step();
+
+		assert!((learning.ratio(1, || 0.0) - 1.0).abs() < 1e-9);
+	}
+
+	#[test]
+	fn a_rung_tells_of_the_rung_across_a_blind_step_once_a_pair_measured_it() {
+		let mut learning = learning_below_a_blind_step();
+		learning.learn_step(0, 1, 1.0);
+
+		assert!(learning.ratio(1, || 0.0) < 0.75);
 	}
 
 	#[test]
@@ -983,6 +1781,6 @@ mod tests {
 
 		learning.learn(0, 1000.0);
 
-		assert!((learning.ratio(0, &self::learning()) - LARGEST_SURPRISE).abs() < 1e-9);
+		assert!((learning.ratio(0, || 0.0) - LARGEST_SURPRISE).abs() < 1e-9);
 	}
 }

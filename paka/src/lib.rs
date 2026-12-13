@@ -25,6 +25,7 @@ mod lab;
 mod ladder;
 mod lanes;
 mod layout;
+mod pace;
 mod pack;
 mod path_key;
 mod positional;

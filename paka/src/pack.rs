@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::iter;
-use std::ops::RangeInclusive;
+use std::ops::{ControlFlow, RangeInclusive};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -19,7 +19,7 @@ use zstd::zstd_safe::CParameter;
 
 use crate::archive::Archive;
 use crate::archive_path::ArchivePath;
-use crate::choice::{Policy, Preference};
+use crate::choice::{Choice, Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, packed_bound};
 use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
@@ -31,8 +31,8 @@ use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
 use crate::resources::{CodecMemory, MemoryPlan, block_size_near};
 use crate::scan::{Scan, SourceFile};
-use crate::tuner::{Measurement, Tuner};
-use crate::{default_threads, disk_gauge, duplicates, report, win32, workers};
+use crate::tuner::{Headway, Measurement, Tuner};
+use crate::{default_threads, disk_gauge, duplicates, pace, report, win32, workers};
 
 /// Block sizes accepted by [`PackOptions::block_size`], in bytes.
 pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
@@ -371,11 +371,16 @@ impl Scan {
 				Policy::Auto(Box::new(Mutex::new(tuner)))
 			}
 		};
+		policy.expect_copies(candidates.most_copies(self));
 		if policy.learns_disk() && workers > 1 {
 			let samples = disk_gauge::samples(&plan.sizes(), workers);
-			let disk = samples.and_then(|samples| disk_gauge::measure(self, &samples, progress));
-			if let Some(disk) = disk {
+			let measured =
+				samples.and_then(|samples| disk_gauge::measure(self, &samples, progress));
+			if let Some((disk, samples)) = measured {
 				policy.learn_disk(disk, progress);
+				if let Some(pace) = pace::measure(&samples, &LADDER[0], progress) {
+					policy.learn_pace(pace);
+				}
 			}
 		}
 		let packer = Packer {
@@ -779,11 +784,13 @@ impl<'a> Packer<'a> {
 	/// none when it ended before every file was placed.
 	fn plan(&self, mut plan: Plan, settled: Receiver<Vec<Verdict>>) -> Option<Index> {
 		for verdicts in settled {
-			let (files, bytes) = plan.take_in(&verdicts);
-			if files > 0 {
-				self.progress.duplicates_found(files, bytes);
-				self.policy.leave_out(bytes);
+			let compared = plan.take_in(&verdicts);
+			if compared.copies > 0 {
+				self.progress
+					.duplicates_found(compared.copies, compared.copy_bytes);
 			}
+			self.policy
+				.settle_copies(compared.most_copy_bytes, compared.copy_bytes);
 			self.hand_out(plan.advance());
 		}
 		self.planned.lock().expect(POISONED).is_over = true;
@@ -949,15 +956,10 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		let raw_len = block.raw_len as usize;
 		let compress_started = Instant::now();
 		let raw = &self.raw[..raw_len];
-		let choice = packer.policy.choose(raw, &mut self.probe)?;
-		let own = {
-			// The memory is taken before the codec is timed: waiting for it tells
-			// nothing of the codec.
-			let _memory = packer
-				.codec_memory
-				.lease(choice.setting.block_memory(raw_len));
-			measure(&mut self.encoder, choice.setting, raw, &mut self.packed)?
-		};
+		let read_end = compress_started - packer.started;
+		let mut choice = packer.policy.choose(raw, &mut self.probe, read_end)?;
+		let own = self.compress_chosen(&mut choice, raw_len)?;
+		let raw = &self.raw[..raw_len];
 		let (mut setting, mut kept) = (choice.setting, own);
 		let trial = match choice.trial {
 			Some(other) => {
@@ -988,7 +990,7 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			codec_time: write_started - compress_started,
 			write_time: write_started.elapsed(),
 			own_write_time,
-			read_end: compress_started - packer.started,
+			read_end,
 			planning_wait,
 			is_incompressible: choice.is_incompressible(),
 			is_trial: trial.is_some(),
@@ -1000,6 +1002,49 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			.record(choice, own, trial, &report, packer.progress);
 		packer.progress.block_done(&report);
 		Ok(())
+	}
+
+	/// Compresses the block in the raw buffer with the setting chosen, telling the
+	/// policy of the headway; and again with the setting the policy moves the
+	/// block to on the way.
+	fn compress_chosen(
+		&mut self,
+		choice: &mut Choice,
+		raw_len: usize,
+	) -> Result<Measurement, Error> {
+		let packer = self.packer;
+		loop {
+			let setting = choice.setting;
+			// The memory is taken before the codec is timed: waiting for it tells
+			// nothing of the codec.
+			let _memory = packer.codec_memory.lease(setting.block_memory(raw_len));
+			let started = Instant::now();
+			let mut tell_headway = |compressed: usize| {
+				let headway = Headway {
+					share: compressed as f64 / raw_len as f64,
+					seconds: started.elapsed().as_secs_f64(),
+					now: packer.started.elapsed().as_secs_f64(),
+				};
+				packer.policy.learn_headway(choice, raw_len as u64, headway);
+				if choice.setting == setting {
+					ControlFlow::Continue(())
+				} else {
+					ControlFlow::Break(())
+				}
+			};
+			let encoded = self.encoder.encode_watched(
+				setting,
+				&self.raw[..raw_len],
+				&mut self.packed,
+				&mut tell_headway,
+			)?;
+			if let Some(packed_len) = encoded {
+				return Ok(Measurement {
+					packed_bytes: packed_len as u64,
+					codec_time: started.elapsed(),
+				});
+			}
+		}
 	}
 
 	/// Fills the raw buffer with the data of the block.

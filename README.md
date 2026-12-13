@@ -45,6 +45,9 @@ zstd level 5 to strong LZMA2:
 - **The disk's waiting is free**: Paka measures the disk before packing, on samples spread over the files, and
   shows what it measured. While the threads would wait for a slow disk anyway, the codec takes that time for a
   smaller archive at no cost; on a fast disk, or on data the system has in its cache, it chooses faster settings.
+- **The computer as it is now**: before packing Paka measures how fast the computer compresses at the moment, so
+  a slower or busy one starts with faster settings; and a block that would finish alone after the rest of the
+  archive is packed again with a faster setting, so that a few slow blocks do not hold the end up.
 - **Data that does not compress**, such as photos, videos or archives, is packed with the fastest setting,
   which still finds the same files packed twice.
 - **Block size** follows the data and the threads: from 64 MB to 256 MB for Fast and Normal and to 128 MB for

@@ -148,12 +148,17 @@ impl PriceRegulator {
 	pub fn priced(&self, compression: Compression, len: f64, unread: f64) -> f64 {
 		let Compression { seconds, size } = compression;
 		let waiting = self.waiting(size);
-		let left = self
-			.reading_seconds(unread)
-			.max(self.writing_seconds(size * unread));
+		let left = self.io_seconds(unread, size);
 		let within = seconds.min(waiting.min(left / len));
 		let writing = (self.writing_seconds(size) - self.reading_seconds(1.0)).max(0.0);
 		self.urgency * (seconds - within + self.threads * writing)
+	}
+
+	/// The seconds the disks take to give `unread` bytes, or the archive to take
+	/// them compressed to `size`, whichever is longer; none until they are measured.
+	pub fn io_seconds(&self, unread: f64, size: f64) -> f64 {
+		self.reading_seconds(unread)
+			.max(self.writing_seconds(size * unread))
 	}
 
 	/// The seconds packing `bytes` more takes at the speed packing kept so far; none

@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::io;
-use std::ops::RangeInclusive;
+use std::ops::{ControlFlow, RangeInclusive};
 use std::str::FromStr;
 
 use liblzma::stream::{Action, Check, Filters, LzmaOptions, MatchFinder, Mode, Status, Stream};
@@ -254,11 +254,26 @@ impl<'a> Encoder<'a> {
 		raw: &[u8],
 		packed: &mut [u8],
 	) -> Result<usize, Error> {
+		let encoded = self.encode_watched(setting, raw, packed, &mut |_| ControlFlow::Continue(()));
+		Ok(encoded?.expect("nothing breaks the compression off"))
+	}
+
+	/// Compresses a block as [`Self::encode`] does, telling `watch` how many bytes
+	/// are compressed so far where the codec takes the block by steps; gives no
+	/// length once `watch` breaks the compression off.
+	pub fn encode_watched(
+		&mut self,
+		setting: CodecSetting,
+		raw: &[u8],
+		packed: &mut [u8],
+		watch: &mut dyn FnMut(usize) -> ControlFlow<()>,
+	) -> Result<Option<usize>, Error> {
 		match setting {
 			CodecSetting::Zstd { level } => self
 				.encode_zstd(level, raw, packed)
+				.map(Some)
 				.map_err(compression_failed),
-			CodecSetting::Lzma2(level) => self.encode_lzma2(level, raw, packed),
+			CodecSetting::Lzma2(level) => self.encode_lzma2(level, raw, packed, watch),
 		}
 	}
 
@@ -269,13 +284,15 @@ impl<'a> Encoder<'a> {
 	}
 
 	/// LZMA2 takes seconds over a large block, so it is fed a step at a time, and
-	/// stops between steps once the operation is cancelled.
+	/// stops between steps once the operation is cancelled or `watch` breaks it
+	/// off.
 	fn encode_lzma2(
 		&self,
 		level: Lzma2Level,
 		raw: &[u8],
 		packed: &mut [u8],
-	) -> Result<usize, Error> {
+		watch: &mut dyn FnMut(usize) -> ControlFlow<()>,
+	) -> Result<Option<usize>, Error> {
 		let mut filters = Filters::new();
 		filters.lzma2(&level.options(raw.len()));
 		let mut stream = Stream::new_stream_encoder(&filters, Check::Crc64)
@@ -285,8 +302,13 @@ impl<'a> Encoder<'a> {
 				return Err(Error::Cancelled);
 			}
 			feed(&mut stream, &raw[..step_end], packed).map_err(compression_failed)?;
+			if watch(step_end).is_break() {
+				return Ok(None);
+			}
 		}
-		finish(&mut stream, raw, packed).map_err(compression_failed)
+		finish(&mut stream, raw, packed)
+			.map(Some)
+			.map_err(compression_failed)
 	}
 }
 
@@ -452,6 +474,29 @@ mod tests {
 			&mut packed,
 		);
 		assert!(matches!(encoded, Err(Error::Cancelled)));
+	}
+
+	#[test]
+	fn watched_compression_tells_how_far_an_lzma2_block_got_until_broken_off() {
+		let raw: Vec<u8> = sample().repeat(3);
+		let mut packed = vec![0; packed_bound(raw.len())];
+		let progress = Progress::new();
+		let mut told = Vec::new();
+
+		let encoded = Encoder::new(raw.len(), &progress)
+			.unwrap()
+			.encode_watched(
+				CodecSetting::Lzma2(Lzma2Level::Fast),
+				&raw,
+				&mut packed,
+				&mut |compressed| {
+					told.push(compressed);
+					ControlFlow::Break(())
+				},
+			)
+			.unwrap();
+
+		assert_eq!((encoded, told), (None, vec![LZMA2_STEP]));
 	}
 
 	#[test]

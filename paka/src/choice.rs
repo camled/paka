@@ -3,13 +3,14 @@
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::codec::CodecSetting;
 use crate::disk_gauge::DiskSpeed;
 use crate::error::Error;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
-use crate::tuner::{Advice, Measurement, Tuner};
+use crate::tuner::{Advice, Headway, Measurement, Tuner};
 
 const POISONED: &str = "a packing thread panicked while holding the tuner";
 
@@ -140,7 +141,12 @@ impl Choice {
 
 impl Policy {
 	/// Picks the setting of a block; the probe measures it if the policy needs that.
-	pub fn choose(&self, raw: &[u8], probe: &mut Probe) -> Result<Choice, Error> {
+	pub fn choose(
+		&self,
+		raw: &[u8],
+		probe: &mut Probe,
+		read_end: Duration,
+	) -> Result<Choice, Error> {
 		Ok(match self {
 			Policy::Fixed(setting) => Choice {
 				setting: *setting,
@@ -150,7 +156,7 @@ impl Policy {
 			Policy::Auto(tuner) => {
 				let compressibility = probe.compressibility(raw)?;
 				let mut tuner = tuner.lock().expect(POISONED);
-				let advice = tuner.advise(raw.len() as u64, compressibility);
+				let advice = tuner.advise(raw.len() as u64, compressibility, read_end);
 				Choice {
 					setting: tuner.setting(advice.rung),
 					trial: advice.trial.map(|rung| tuner.setting(rung)),
@@ -158,6 +164,17 @@ impl Policy {
 				}
 			}
 		})
+	}
+
+	/// Learns from the `headway` of compressing a block of `raw_len` bytes, and
+	/// moves the block to a faster setting, to be compressed again, once it would
+	/// hold packing up.
+	pub fn learn_headway(&self, choice: &mut Choice, raw_len: u64, headway: Headway) {
+		if let (Policy::Auto(tuner), Some(advice)) = (self, choice.advice.as_mut()) {
+			let mut tuner = tuner.lock().expect(POISONED);
+			tuner.learn_headway(advice, raw_len, headway);
+			choice.setting = tuner.setting(advice.rung);
+		}
 	}
 
 	/// Learns what the disks gave when measured; tells `progress` what the
@@ -170,11 +187,30 @@ impl Policy {
 		}
 	}
 
-	/// Takes the `bytes` of files found to be copies of others out of what is to
-	/// be packed.
-	pub fn leave_out(&self, bytes: u64) {
+	/// Learns how long compressing takes on this computer now over what the
+	/// ladder expects, as measured.
+	pub fn learn_pace(&self, pace: f64) {
 		if let Policy::Auto(tuner) = self {
-			tuner.lock().expect(POISONED).leave_out(bytes);
+			tuner.lock().expect(POISONED).learn_pace(pace);
+		}
+	}
+
+	/// Expects up to `bytes` of the files to be found copies of others, and left
+	/// out of what is to be packed.
+	pub fn expect_copies(&self, bytes: u64) {
+		if let Policy::Auto(tuner) = self {
+			tuner.lock().expect(POISONED).expect_copies(bytes);
+		}
+	}
+
+	/// Takes the `copies` found among `compared` bytes of the copies expected out
+	/// of what is to be packed.
+	pub fn settle_copies(&self, compared: u64, copies: u64) {
+		if let Policy::Auto(tuner) = self {
+			tuner
+				.lock()
+				.expect(POISONED)
+				.settle_copies(compared, copies);
 		}
 	}
 

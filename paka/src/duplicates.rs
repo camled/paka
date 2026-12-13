@@ -61,6 +61,14 @@ impl Candidates {
 		self.0.iter().flatten().copied()
 	}
 
+	/// The bytes of the files that are copies if the files of every length hold the
+	/// same: those of every group but one file.
+	pub fn most_copies(&self, scan: &Scan) -> u64 {
+		let spare =
+			|group: &Vec<u32>| (group.len() as u64 - 1) * scan.files()[group[0] as usize].size();
+		self.0.iter().map(spare).sum()
+	}
+
 	/// The groups in the order of the earliest `rank` of their files.
 	pub fn ordered_by(mut self, rank: impl Fn(u32) -> u32) -> Self {
 		self.0

@@ -6,6 +6,7 @@
 //! threads do not wait. Neither do they where the system copies the data from its
 //! cache: the processors do the reading.
 
+use std::iter;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -97,13 +98,13 @@ fn parts_within<'a>(
 }
 
 /// Reads the `samples` of the files, one on each thread: the first alone, then the
-/// others at once; gives what the disks gave. None when they told nothing, as when
-/// packing was cancelled.
+/// others at once; gives what the disks gave, and what each thread read. None
+/// when they told nothing, as when packing was cancelled.
 pub(crate) fn measure(
 	scan: &Scan,
 	samples: &[Vec<Part>],
 	progress: &Progress,
-) -> Option<DiskSpeed> {
+) -> Option<(DiskSpeed, Vec<Vec<u8>>)> {
 	let (alone, round) = samples.split_first()?;
 	let alone = read_timed(scan, alone, progress);
 	let round = workers::run(
@@ -111,7 +112,9 @@ pub(crate) fn measure(
 		"a thread measuring the disks panicked",
 		|thread| read_timed(scan, &round[thread], progress),
 	);
-	DiskSpeed::of(&alone, &round).filter(|_| !progress.is_cancelled())
+	let disk = DiskSpeed::of(&alone, &round).filter(|_| !progress.is_cancelled())?;
+	let raw = iter::once(alone).chain(round).map(|read| read.raw);
+	Some((disk, raw.collect()))
 }
 
 /// The read of a sample on a thread.
