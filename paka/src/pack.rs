@@ -959,6 +959,9 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		let read_end = compress_started - packer.started;
 		let mut choice = packer.policy.choose(raw, &mut self.probe, read_end)?;
 		let own = self.compress_chosen(&mut choice, raw_len)?;
+		packer
+			.policy
+			.add_unnoticed_trial(&mut choice, raw_len as u64, own);
 		let raw = &self.raw[..raw_len];
 		let (mut setting, mut kept) = (choice.setting, own);
 		let trial = match choice.trial {

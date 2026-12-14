@@ -42,6 +42,10 @@ zstd level 5 to strong LZMA2:
   and Good save a third and two thirds of what Strong saves over Fast, on any kind of data, by sharing its blocks
   between two settings; none goes on where a second of packing saves too little, which the Custom preset is
   for. `--min-speed` keeps packing at a speed at least.
+- **Seconds no one notices are free**: packing that takes up to 5 seconds feels no longer than packing that takes
+  none, and so does extracting. A block that packs within them is compressed first with the fastest setting,
+  which shows what the data compresses to, where the probe can miss it far; then again with the setting the
+  preset picks from that, the rest of those seconds free, and the smaller result is kept.
 - **The disk's waiting is free**: Paka measures the disk before packing, on samples spread over the files, and
   shows what it measured. While the threads would wait for a slow disk anyway, the codec takes that time for a
   smaller archive at no cost; on a fast disk, or on data the system has in its cache, it chooses faster settings.
@@ -84,7 +88,7 @@ paka extract <archive> <destination> [path]... [options]
 |--------------------|-------------------------------------------------------------------------------|
 | `-t, --threads N`  | worker threads; default: one per logical processor                            |
 | `-p, --priority P` | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
-| `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `good` or `strong`, from the fastest packing to the smallest archive; default `normal`. Blocks are sized to the data and the threads, from 4M to 64M |
+| `--prefer P`       | the codec and its setting are chosen for each block from its data: `fast`, `normal`, `good` or `strong`, from the fastest packing to the smallest archive; default `normal`. Blocks are sized to the data and the threads, from 64M to 256M |
 | `--min-speed SIZE` | with the choice above: keep packing at SIZE a second at least, at the cost of the size of the archive |
 | `-c, --codec C`    | fixed compression, the same for every block, as with `-l` and `-b`, which do not go with `--prefer` and `--min-speed`: `zstd` (fast) or `lzma` (LZMA2: slower, but packs databases and similar data far smaller); default `zstd` |
 | `-l, --level L`    | zstd: from -7 (fastest) to 22 (strongest), default 5; lzma: `fast`, `normal`, `strong` or `max`, default `normal` |

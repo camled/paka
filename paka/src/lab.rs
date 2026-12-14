@@ -720,6 +720,10 @@ trait Picker {
 	fn learn_pace(&mut self, _: f64) {}
 
 	fn learn_headway(&mut self, _: &mut Advice, _: u64, _: Headway) {}
+
+	fn unnoticed_trial(&self, _: &Advice, _: u64, _: Measurement) -> Option<usize> {
+		None
+	}
 }
 
 /// What came of a block: of the rung picked, of the trial if any, and of packing.
@@ -763,6 +767,10 @@ impl Picker for Tuner {
 
 	fn learn_headway(&mut self, advice: &mut Advice, raw_len: u64, headway: Headway) {
 		Tuner::learn_headway(self, advice, raw_len, headway);
+	}
+
+	fn unnoticed_trial(&self, advice: &Advice, raw_len: u64, own: Measurement) -> Option<usize> {
+		Tuner::unnoticed_trial(self, advice, raw_len, own)
 	}
 }
 
@@ -1014,7 +1022,7 @@ impl Lab {
 				handed_out,
 				own_read_seconds,
 				ready,
-				advice,
+				mut advice,
 				..
 			} = job;
 			let measure = |rung: usize| {
@@ -1025,6 +1033,9 @@ impl Lab {
 				}
 			};
 			let own = measure(advice.rung);
+			if advice.trial.is_none() {
+				advice.trial = picker.unnoticed_trial(&advice, row.len as u64, own);
+			}
 			let trial = advice.trial.map(measure);
 			if let Some(trial) = trial {
 				outcome.trials += 1;

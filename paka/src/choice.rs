@@ -177,6 +177,19 @@ impl Policy {
 		}
 	}
 
+	/// Adds a trial of a stronger setting to a block of `raw_len` bytes that the
+	/// setting chosen compressed as `own`, where the two fit in the seconds no one
+	/// notices.
+	pub fn add_unnoticed_trial(&self, choice: &mut Choice, raw_len: u64, own: Measurement) {
+		if let (Policy::Auto(tuner), Some(advice)) = (self, choice.advice.as_mut())
+			&& advice.trial.is_none()
+		{
+			let tuner = tuner.lock().expect(POISONED);
+			advice.trial = tuner.unnoticed_trial(advice, raw_len, own);
+			choice.trial = advice.trial.map(|rung| tuner.setting(rung));
+		}
+	}
+
 	/// Learns what the disks gave when measured; tells `progress` what the
 	/// price of the codec's time comes from.
 	pub fn learn_disk(&self, disk: DiskSpeed, progress: &Progress) {

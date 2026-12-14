@@ -99,6 +99,18 @@ impl Rung {
 		(logarithm * (self.size_exponent + self.size_curvature * logarithm)).exp()
 	}
 
+	/// What the probe would find on a block that the rung compresses to `size`
+	/// relative to the raw one: the inverse of [`Rung::size`].
+	pub fn compressibility(&self, size: f64) -> f64 {
+		let logarithm = size.ln();
+		let root = (self.size_exponent.powi(2) + 4.0 * self.size_curvature * logarithm)
+			.max(0.0)
+			.sqrt();
+		(2.0 * logarithm / (self.size_exponent + root))
+			.exp()
+			.clamp(LOWEST_COMPRESSIBILITY, 1.0)
+	}
+
 	/// The seconds one thread takes to compress a byte of a block that the probe
 	/// found to compress to `compressibility`: the time goes mostly into what is
 	/// left after the matches, and past the turn toward what data that does not
@@ -120,6 +132,16 @@ mod tests {
 
 	/// What the probe finds on the data the rungs were measured on.
 	const MEASURED_RANGE: [f64; 5] = [0.15, 0.25, 0.35, 0.5, 0.7];
+
+	#[test]
+	fn the_compressibility_of_a_size_is_the_one_that_gives_it() {
+		for rung in &LADDER {
+			for compressibility in MEASURED_RANGE {
+				let found = rung.compressibility(rung.size(compressibility));
+				assert!((found - compressibility).abs() < 1e-9, "{rung:?}: {found}");
+			}
+		}
+	}
 
 	#[test]
 	fn data_that_compresses_worse_takes_longer_to_compress() {
