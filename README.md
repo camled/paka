@@ -3,9 +3,67 @@
 A fast file archiver for Windows, with its own `.paka` format built on [zstd](https://github.com/facebook/zstd) and
 [LZMA2](https://tukaani.org/xz/).
 
-Paka packs files and folders on all processor cores, stores files with the same contents once, and opens even
-large archives at once: it reads only the index at the end of the file, so listing, searching and extracting a
-single file do not touch the rest of the archive.
+Paka packs files and folders on every processor core, and works out by itself how to compress each part of them.
+
+## Why Paka
+
+- **No settings to guess.** Most archivers ask for a method and a level up front and pack everything with them:
+  a database dump, a folder of source code and a pile of photos alike. Paka picks the codec and its setting for
+  every block, from what the block holds, how fast the disk gives it and how fast the computer compresses at the
+  moment. All you choose is how much time a smaller archive is worth: Fast, Normal, Good or Strong.
+- **It learns as it packs.** Paka does not trust a table made for an average computer and average data: it
+  measures what each setting really gives on blocks like the one at hand, and corrects itself block by block.
+- **Small archives come out small.** A few seconds of packing feel no longer than none, so Paka spends them on a
+  smaller archive, whichever preset packs it.
+- **A slow disk costs nothing.** Where the cores would wait for the disk anyway, they spend that time on stronger
+  compression; on a fast disk Paka picks faster settings instead.
+- **Large archives open at once.** The index sits at the end of the archive: listing and searching read only it,
+  and extracting one file reads only the blocks that hold it, not everything stored before it, as a `.tar.gz`
+  or a solid archive needs.
+- **Every copy stored once.** Files with the same contents take the space of one, and so do parts that files
+  share, such as the files an installer package holds or two versions of one log, however far apart they lie in
+  the archive.
+- **Drag files straight out** to the Explorer: they come from the archive with no temporary copy.
+- **It stays out of the way.** Paka runs at low priority, so the computer stays as quick to use as before, and
+  on an idle one packing goes just as fast.
+- **Free and open**, under the MIT license.
+
+## Compared with 7-Zip
+
+Archive size and packing time on a 24-thread Intel Core Ultra 7, data read from the system cache, archives written
+to a RAM disk; 7-Zip 26.02 with its default `.7z` settings of each level, Paka with its default threads at normal
+priority. The median of two or three runs. Each Paka preset stands beside the 7-Zip level of a like name or place.
+
+| Data | Paka Fast | 7-Zip 3 (Fast) | Paka Normal | 7-Zip 5 (Normal) | Paka Good | 7-Zip 7 (Maximum) | Paka Strong | 7-Zip 9 (Ultra) |
+|---|---|---|---|---|---|---|---|---|
+| Source code of 720 libraries, 1.0 GiB | 80.4 MiB, 6.1 s | 89.7 MiB, 4.6 s | 71.8 MiB, 12 s | 72.4 MiB, 21 s | 68.5 MiB, 16 s | 62.7 MiB, 42 s | 68.5 MiB, 16 s | 62.3 MiB, 44 s |
+| Android app with its build, 251 MiB | 23.9 MiB, 3.5 s | 41.1 MiB, 1.4 s | 23.1 MiB, 7.6 s | 35.1 MiB, 10 s | 23.1 MiB, 7.6 s | 22.1 MiB, 24 s | 23.1 MiB, 7.6 s | 22.1 MiB, 24 s |
+| .NET solution with its builds, 1.8 GiB | 325 MiB, 3.0 s | 423 MiB, 12 s | 288 MiB, 12 s | 331 MiB, 41 s | 287 MiB, 12 s | 283 MiB, 86 s | 264 MiB, 18 s | 275 MiB, 86 s |
+| Rust project with its builds, 4.5 GiB | 785 MiB, 3.8 s | 957 MiB, 16 s | 560 MiB, 12 s | 606 MiB, 64 s | 512 MiB, 22 s | 471 MiB, 116 s | 459 MiB, 38 s | 448 MiB, 119 s |
+| Installed command-line tools, 393 MiB | 73.5 MiB, 4.1 s | 102.8 MiB, 3.1 s | 67.8 MiB, 6.9 s | 84.9 MiB, 31 s | 67.0 MiB, 13 s | 62.5 MiB, 63 s | 62.8 MiB, 13 s | 57.0 MiB, 57 s |
+| Database backup, 2.7 GiB | 842 MiB, 3.9 s | 818 MiB, 13 s | 752 MiB, 20 s | 706 MiB, 40 s | 746 MiB, 20 s | 681 MiB, 45 s | 716 MiB, 31 s | 678 MiB, 47 s |
+
+- Paka Fast packs 3.3 to 4.2 times faster than 7-Zip Fast and into archives up to 42% smaller; on data of a few
+  seconds' work it spends those seconds on a smaller archive, and the database backup comes out 3% larger.
+- Paka Normal packs 1.3 to 5 times faster than 7-Zip Normal, into smaller archives but for the database backup,
+  7% larger.
+- Paka Good packs 2.2 to 7 times faster than 7-Zip Maximum, into archives from 1% to 10% larger.
+- Paka Strong packs 1.5 to 4.7 times faster than 7-Zip Ultra, into archives from 4% smaller to 10% larger.
+
+Extracting the whole archive, over the files of an earlier extraction:
+
+| Data | Paka Normal | Paka Good | Paka Strong | 7-Zip 3 (Fast) | 7-Zip 5 (Normal) | 7-Zip 7 (Maximum) | 7-Zip 9 (Ultra) |
+|---|---|---|---|---|---|---|---|
+| Source code of 720 libraries | 2.2 s | 2.2 s | 2.2 s | 5.7 s | 6.1 s | 6.1 s | 6.2 s |
+| Android app with its build | 0.6 s | 0.6 s | 0.6 s | 0.7 s | 1.1 s | 1.2 s | 1.2 s |
+| .NET solution with its builds | 1.7 s | 1.8 s | 1.7 s | 3.2 s | 4.5 s | 4.9 s | 5.1 s |
+| Rust project with its builds | 1.9 s | 2.3 s | 2.2 s | 4.7 s | 5.2 s | 5.4 s | 5.3 s |
+| Installed command-line tools | 1.1 s | 1.1 s | 1.0 s | 1.7 s | 2.5 s | 2.8 s | 2.7 s |
+| Database backup | 2.0 s | 2.1 s | 2.0 s | 1.5 s | 2.2 s | 3.0 s | 3.1 s |
+
+A small folder takes Paka a few seconds whichever preset packs it, because Paka spends them on a smaller
+archive: C++ build output of 143 MiB takes Paka Fast 4.3 s, packed to 11.4 MiB, and 7-Zip Fast 1.0 s, packed to
+16.9 MiB.
 
 ## Features
 
