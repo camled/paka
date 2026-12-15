@@ -357,7 +357,8 @@ impl Scan {
 		// The blocks are planned, and packed, as comparing finds which files are
 		// copies of others, in the order of storage.
 		let candidates = duplicates::candidates(self);
-		let mut plan = Plan::new(self, blocks, candidates.files())?;
+		let order = self.storage_order(blocks.small, options.threads, progress);
+		let mut plan = Plan::new(self, blocks, order, candidates.files())?;
 		let ranks = plan.ranks();
 		let candidates = candidates.ordered_by(|file| ranks[file as usize]);
 		let most_blocks = plan.most_blocks();

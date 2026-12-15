@@ -39,6 +39,7 @@ mod resources;
 pub mod ribbon;
 mod scan;
 mod search;
+mod similar;
 mod statistics;
 mod task;
 mod tuner;

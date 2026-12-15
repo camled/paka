@@ -146,6 +146,11 @@ fn keep_stored(data: &mut [u8], repeats: &[Repeat]) {
 /// What tells a piece by its contents: the start of their hash.
 pub(crate) type PieceKey = [u8; 16];
 
+/// The keys of the pieces of the data, in their order.
+pub(crate) fn piece_keys(data: &[u8]) -> Vec<PieceKey> {
+	pieces(data).into_iter().map(|(_, key)| key).collect()
+}
+
 /// The pieces of the data, each as its range and the key of its contents.
 fn pieces(data: &[u8]) -> Vec<((usize, usize), PieceKey)> {
 	let mut pieces = Vec::with_capacity(data.len() / (1 << BOUNDARY_BITS) + 1);

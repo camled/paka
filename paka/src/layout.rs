@@ -44,9 +44,6 @@ pub(crate) struct Compared {
 /// storage, as far as it is known which files are copies of others. The blocks
 /// come out as they would if that were known of every file from the start.
 ///
-/// Files of one type, and among them files of one name, are stored next to each
-/// other: similar data in one block compresses better than the mix of types that a
-/// directory holds.
 pub(crate) struct Plan {
 	index: Index,
 	/// Every file, in the order of storage.
@@ -68,16 +65,16 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-	/// A plan of the scanned files in blocks of the given sizes, in which the
-	/// originals of the `compared` files are not known yet: the others are their own.
+	/// A plan of the scanned files in blocks of the given sizes, stored in the given
+	/// `order`, in which the originals of the `compared` files are not known yet:
+	/// the others are their own.
 	pub fn new(
 		scan: &Scan,
 		blocks: BlockSizes,
+		order: Vec<u32>,
 		compared: impl Iterator<Item = u32>,
 	) -> Result<Self, Error> {
 		let index = describe(scan, blocks)?;
-		let mut order: Vec<u32> = (0..index.file_count()).collect();
-		order.sort_by_cached_key(|&file| (storage_key(&index, file), file));
 		let mut originals: Vec<Option<u32>> = (0..index.file_count()).map(Some).collect();
 		for file in compared {
 			originals[file as usize] = None;
@@ -308,14 +305,4 @@ fn describe(scan: &Scan, blocks: BlockSizes) -> Result<Index, Error> {
 	index.file_block = vec![NO_BLOCK; scan.files().len()];
 	index.file_offset = vec![0; scan.files().len()];
 	Ok(index)
-}
-
-/// What the stored files are ordered by: the files with blocks of their own come
-/// first, so that they do not cut the shared blocks of their type short; then the
-/// extension and the name. Files with the same key follow in the order of their
-/// numbers, which is the order of their paths and far cheaper to compare.
-fn storage_key(index: &Index, file: u32) -> (bool, &str, &str) {
-	let name = index.path(file).name();
-	let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-	(!index.is_chunked(file), extension, name)
 }
