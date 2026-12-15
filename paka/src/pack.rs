@@ -23,12 +23,15 @@ use crate::choice::{Choice, Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, packed_bound};
 use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
-use crate::format::{Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, encode_header};
+use crate::format::{
+	Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, Repeat, Repeats, encode_header,
+};
 use crate::ladder::LADDER;
 use crate::layout::{Piece, Plan, PlannedBlock};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
+use crate::repeats::RepeatFinder;
 use crate::resources::{CodecMemory, MemoryPlan, block_size_near};
 use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Headway, Measurement, Tuner};
@@ -388,6 +391,7 @@ impl Scan {
 			policy,
 			largest_block,
 			codec_memory: CodecMemory::new(memory.codec_memory),
+			repeats: RepeatFinder::default(),
 			progress,
 			planned: Mutex::new(Planned {
 				blocks: plan.advance().into(),
@@ -404,6 +408,7 @@ impl Scan {
 		index.block_position = packed.block_position;
 		index.block_packed = packed.block_packed;
 		index.block_codec = packed.block_codec;
+		index.repeats = packed.repeats;
 		let settings = progress.settings();
 		progress.enter(Stage::Indexing);
 		leave_out(&mut index, packed.skipped.keys().copied());
@@ -655,6 +660,8 @@ struct Output<'a> {
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
 	block_codec: Vec<Codec>,
+	/// For every block, its parts that other blocks store.
+	block_repeats: Vec<Vec<Repeat>>,
 }
 
 /// What the packing threads produced besides the block data.
@@ -662,8 +669,16 @@ struct Packed {
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
 	block_codec: Vec<Codec>,
+	repeats: Repeats,
 	/// Unreadable files and why, by file number.
 	skipped: BTreeMap<u32, SkipReason>,
+}
+
+/// What a block stores itself: its length before compression, and the bytes it
+/// was compressed to.
+struct Stored<'a> {
+	raw_len: usize,
+	packed: &'a [u8],
 }
 
 /// The blocks planned for good that no packing thread has taken yet.
@@ -681,6 +696,8 @@ struct Packer<'a> {
 	largest_block: usize,
 	/// What the codecs of the threads take for one block at a time.
 	codec_memory: CodecMemory,
+	/// The pieces of the blocks stored so far.
+	repeats: RepeatFinder,
 	progress: &'a Progress,
 	planned: Mutex<Planned>,
 	/// Signalled when planning hands out blocks, or ends.
@@ -699,15 +716,18 @@ impl<'a> Output<'a> {
 			block_position: Vec::new(),
 			block_packed: Vec::new(),
 			block_codec: Vec::new(),
+			block_repeats: Vec::new(),
 		}
 	}
 
-	/// Notes where a block lands and how it was packed; the blocks come in any order.
-	fn record(&mut self, block: usize, packed_len: u32, codec: Codec) {
+	/// Notes where a block lands, how it was packed and which of its parts other
+	/// blocks store; the blocks come in any order.
+	fn record(&mut self, block: usize, packed_len: u32, codec: Codec, repeats: Vec<Repeat>) {
 		self.cover(block + 1);
 		self.block_position[block] = self.writer.position;
 		self.block_packed[block] = packed_len;
 		self.block_codec[block] = codec;
+		self.block_repeats[block] = repeats;
 	}
 
 	/// Makes room for `blocks` blocks.
@@ -716,6 +736,7 @@ impl<'a> Output<'a> {
 			self.block_position.resize(blocks, 0);
 			self.block_packed.resize(blocks, 0);
 			self.block_codec.resize(blocks, Codec::Zstd);
+			self.block_repeats.resize_with(blocks, Vec::new);
 		}
 	}
 }
@@ -866,11 +887,17 @@ impl<'a> Packer<'a> {
 		&self,
 		block: u32,
 		setting: CodecSetting,
-		raw_len: usize,
-		packed: &[u8],
+		stored: Stored<'_>,
+		repeats: Vec<Repeat>,
 	) -> Result<Duration, Error> {
+		let Stored { raw_len, packed } = stored;
 		let mut output = self.output.lock().expect(POISONED);
-		output.record(block as usize, packed.len() as u32, setting.codec());
+		output.record(
+			block as usize,
+			packed.len() as u32,
+			setting.codec(),
+			repeats,
+		);
 		self.progress.count_blocks(SettingUse {
 			setting,
 			blocks: 1,
@@ -890,6 +917,7 @@ impl<'a> Packer<'a> {
 			block_position: output.block_position,
 			block_packed: output.block_packed,
 			block_codec: output.block_codec,
+			repeats: Repeats::new(output.block_repeats.into_iter().flatten().collect()),
 			skipped: self.skipped.into_inner().expect(POISONED),
 		}
 	}
@@ -953,23 +981,28 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		planning_wait: Duration,
 	) -> Result<(), Error> {
 		let packer = self.packer;
-		let raw_len = block.raw_len as usize;
 		let compress_started = Instant::now();
-		let raw = &self.raw[..raw_len];
+		let repeats = packer
+			.repeats
+			.take_out(block.number, &mut self.raw[..block.raw_len as usize]);
+		let repeated: u32 = repeats.iter().map(|repeat| repeat.len).sum();
+		// What the block stores itself is all the codec sees of it.
+		let stored_len = (block.raw_len - repeated) as usize;
+		let raw = &self.raw[..stored_len];
 		let read_end = compress_started - packer.started;
 		let mut choice = packer.policy.choose(raw, &mut self.probe, read_end)?;
-		let own = self.compress_chosen(&mut choice, raw_len)?;
+		let own = self.compress_chosen(&mut choice, stored_len)?;
 		packer
 			.policy
-			.add_unnoticed_trial(&mut choice, raw_len as u64, own);
-		let raw = &self.raw[..raw_len];
+			.add_unnoticed_trial(&mut choice, stored_len as u64, own);
+		let raw = &self.raw[..stored_len];
 		let (mut setting, mut kept) = (choice.setting, own);
 		let trial = match choice.trial {
 			Some(other) => {
 				// A trial compresses the block once more, into a buffer it keeps
 				// only if its result is the smaller one.
 				let buffer = self.packed.len();
-				let memory = other.block_memory(raw_len) + buffer as u64;
+				let memory = other.block_memory(stored_len) + buffer as u64;
 				let _memory = packer.codec_memory.lease(memory);
 				let mut tried = vec![0; buffer];
 				let trial = measure(&mut self.encoder, other, raw, &mut tried)?;
@@ -983,11 +1016,15 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		};
 		let packed_len = kept.packed_bytes as usize;
 		let write_started = Instant::now();
-		let own_write_time =
-			packer.append(block.number, setting, raw_len, &self.packed[..packed_len])?;
+		let stored = Stored {
+			raw_len: stored_len,
+			packed: &self.packed[..packed_len],
+		};
+		let own_write_time = packer.append(block.number, setting, stored, repeats)?;
 		let report = BlockReport {
 			files: block.files_ending,
-			bytes: raw_len as u64,
+			bytes: u64::from(block.raw_len),
+			coded_bytes: stored_len as u64,
 			packed_bytes: packed_len as u64,
 			read_time,
 			codec_time: write_started - compress_started,

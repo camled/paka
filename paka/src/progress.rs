@@ -152,6 +152,9 @@ pub struct SettingUse {
 pub(crate) struct BlockReport {
 	pub files: u64,
 	pub bytes: u64,
+	/// The bytes the codec compressed: those of the block but the parts that other
+	/// blocks store.
+	pub coded_bytes: u64,
 	pub packed_bytes: u64,
 	pub read_time: Duration,
 	pub codec_time: Duration,

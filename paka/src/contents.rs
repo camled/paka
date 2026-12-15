@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::archive::Archive;
-use crate::block::BlockLoader;
+use crate::block::{BlockLoader, SharedStores};
 use crate::error::{Error, InvalidInput};
 use crate::format::NO_BLOCK;
 
@@ -49,7 +49,8 @@ impl ContentReader {
 		};
 		if self.loaded != Some(piece.block) {
 			self.loaded = None;
-			self.loader.load(&self.archive, piece.block)?;
+			self.loader
+				.load(&self.archive, &SharedStores::default(), piece.block)?;
 			self.loaded = Some(piece.block);
 		}
 		let len = piece.len.min(target.len());

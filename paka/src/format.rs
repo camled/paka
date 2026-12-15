@@ -11,7 +11,9 @@
 //! Blocks are independent frames of the [`Codec`] they name, the index is a frame
 //! of Zstandard. The file table is sorted by path, so the files below a directory
 //! are a contiguous range of it. Where the data of a file lies is up to the
-//! packer: every file names its block and its place there.
+//! packer: every file names its block and its place there. A block may leave
+//! parts of its data to other blocks that store the same bytes: the index lists
+//! them, and the block stores only the rest.
 //!
 //! The format grows so that a reader knows what it cannot read:
 //! - a new codec takes a new number, and a reader refuses a codec it does not know;
@@ -55,11 +57,12 @@ const UNLISTED: u32 = 0;
 /// The longest block an archive may have, before compression.
 pub(crate) const MAX_BLOCK_LEN: u32 = 1 << 30;
 /// Encoded sizes of the fixed-width parts of the index.
-const COUNTS_LEN: usize = 10 * 4;
+const COUNTS_LEN: usize = 11 * 4;
 const FILE_RECORD_LEN: usize = 4 + 4 + 8 + 8 + 8 + 4 + 4 + 4;
 const BLOCK_RECORD_LEN: usize = 8 + 4 + 4 + 1;
 const DIRECTORY_RECORD_LEN: usize = 4 + 4 + 8 + 8 + 4;
 const LINK_RECORD_LEN: usize = 4 + 4 + 1 + 1;
+const REPEAT_RECORD_LEN: usize = 5 * 4;
 
 /// The header of an archive of `len` bytes that this version writes.
 pub(crate) fn encode_header(len: u64) -> [u8; HEADER_LEN] {
@@ -515,6 +518,118 @@ impl Links {
 	}
 }
 
+/// A part of a block that another block stores: the block holds the rest of its
+/// data itself, and the archive the part only once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Repeat {
+	/// The block the part belongs to.
+	pub block: u32,
+	/// Where the part lies in the data of that block.
+	pub position: u32,
+	pub len: u32,
+	/// The block that stores it, and where the part lies among what that block
+	/// stores itself.
+	pub source: u32,
+	pub source_offset: u32,
+}
+
+/// The parts of blocks that other blocks store, in the order of their blocks and,
+/// within a block, of their positions.
+#[derive(Default)]
+pub(crate) struct Repeats {
+	items: Vec<Repeat>,
+}
+
+impl Repeats {
+	/// The parts, which come in the order of their blocks and positions.
+	pub fn new(items: Vec<Repeat>) -> Self {
+		Repeats { items }
+	}
+
+	/// The parts of the block that other blocks store.
+	pub fn of(&self, block: u32) -> &[Repeat] {
+		let start = self.items.partition_point(|repeat| repeat.block < block);
+		let end = self.items.partition_point(|repeat| repeat.block <= block);
+		&self.items[start..end]
+	}
+
+	/// The bytes that the parts of the block take.
+	pub fn len_in(&self, block: u32) -> u32 {
+		self.of(block).iter().map(|repeat| repeat.len).sum()
+	}
+
+	/// These parts followed by those of `added`, whose blocks start at `first_block`.
+	fn followed_by(&self, added: &Repeats, first_block: u32) -> Repeats {
+		let moved = added.items.iter().map(|&repeat| Repeat {
+			block: repeat.block + first_block,
+			source: repeat.source + first_block,
+			..repeat
+		});
+		Repeats::new(self.items.iter().copied().chain(moved).collect())
+	}
+
+	fn encode_into(&self, out: &mut Vec<u8>) {
+		let column = |field: fn(&Repeat) -> u32| self.items.iter().map(field).collect::<Vec<_>>();
+		put_steps(out, &column(|repeat| repeat.block));
+		put(out, &column(|repeat| repeat.position), u32::to_le_bytes);
+		put(out, &column(|repeat| repeat.len), u32::to_le_bytes);
+		put(out, &column(|repeat| repeat.source), u32::to_le_bytes);
+		put(
+			out,
+			&column(|repeat| repeat.source_offset),
+			u32::to_le_bytes,
+		);
+	}
+
+	fn decode(reader: &mut Reader, count: u32) -> Result<Self, Error> {
+		let blocks = reader.steps(count)?;
+		let positions = reader.numbers(count, u32::from_le_bytes)?;
+		let lens = reader.numbers(count, u32::from_le_bytes)?;
+		let sources = reader.numbers(count, u32::from_le_bytes)?;
+		let source_offsets = reader.numbers(count, u32::from_le_bytes)?;
+		let items = (0..count as usize)
+			.map(|at| Repeat {
+				block: blocks[at],
+				position: positions[at],
+				len: lens[at],
+				source: sources[at],
+				source_offset: source_offsets[at],
+			})
+			.collect();
+		Ok(Repeats::new(items))
+	}
+
+	/// Whether every part lies in its block after the one before it, and among
+	/// what another block stores itself.
+	fn is_consistent(&self, block_raw: &[u32]) -> bool {
+		let blocks = block_raw.len() as u32;
+		let mut stored = vec![0_u64; block_raw.len()];
+		let mut previous_end = (0, 0_u64);
+		for repeat in &self.items {
+			let end = u64::from(repeat.position) + u64::from(repeat.len);
+			let follows = (repeat.block, u64::from(repeat.position)) >= previous_end;
+			if !follows
+				|| repeat.len == 0
+				|| repeat.block >= blocks
+				|| repeat.source >= blocks
+				|| repeat.source == repeat.block
+				|| end > u64::from(block_raw[repeat.block as usize])
+			{
+				return false;
+			}
+			stored[repeat.block as usize] += u64::from(repeat.len);
+			previous_end = (repeat.block, end);
+		}
+		for (left, &raw) in stored.iter_mut().zip(block_raw) {
+			*left = u64::from(raw) - *left;
+		}
+		self.items.iter().all(|repeat| {
+			u64::from(repeat.source_offset) + u64::from(repeat.len)
+				<= stored[repeat.source as usize]
+		})
+	}
+}
+
 /// The rows of two tables in the order of their paths, each given by its table and
 /// its place there: every row of `new`, and the rows of `old` whose paths are not
 /// replaced.
@@ -553,6 +668,8 @@ pub(crate) struct Index {
 	pub block_packed: Vec<u32>,
 	pub block_raw: Vec<u32>,
 	pub block_codec: Vec<Codec>,
+	/// The parts of blocks that other blocks store.
+	pub repeats: Repeats,
 	pub directories: Directories,
 	pub links: Links,
 	/// Whether the index has sections this version does not know.
@@ -573,6 +690,7 @@ impl Index {
 			block_packed: Vec::new(),
 			block_raw: Vec::new(),
 			block_codec: Vec::new(),
+			repeats: Repeats::default(),
 			directories: Directories::default(),
 			links: Links::default(),
 			has_unknown_sections: false,
@@ -651,6 +769,7 @@ impl Index {
 		merged.block_raw = [&self.block_raw[..], &added.block_raw].concat();
 		merged.block_codec = [&self.block_codec[..], &added.block_codec].concat();
 		let first_added_block = self.block_count();
+		merged.repeats = self.repeats.followed_by(&added.repeats, first_added_block);
 		let directories: HashSet<PathKey> =
 			added.directories.paths.iter().map(PathKey::of).collect();
 		for (from, at) in merged_by_path(
@@ -766,6 +885,7 @@ impl Index {
 			COUNTS_LEN
 				+ self.lengths.len() * FILE_RECORD_LEN
 				+ self.block_raw.len() * BLOCK_RECORD_LEN
+				+ self.repeats.items.len() * REPEAT_RECORD_LEN
 				+ self.directories.len() * DIRECTORY_RECORD_LEN
 				+ self.links.len() * LINK_RECORD_LEN
 				+ texts.iter().map(|text| text.len()).sum::<usize>(),
@@ -783,6 +903,7 @@ impl Index {
 				self.links.len() as u32,
 				self.links.paths.text.len() as u32,
 				self.links.targets.text.len() as u32,
+				self.repeats.items.len() as u32,
 			],
 			u32::to_le_bytes,
 		);
@@ -799,6 +920,7 @@ impl Index {
 		put(&mut out, &self.block_packed, u32::to_le_bytes);
 		put(&mut out, &self.block_raw, u32::to_le_bytes);
 		put(&mut out, &self.block_codec, |codec| [codec as u8]);
+		self.repeats.encode_into(&mut out);
 		put_steps(&mut out, &directories.parents);
 		put_steps(&mut out, &directories.names.ends);
 		self.directories.stamps.encode_into(&mut out);
@@ -841,6 +963,7 @@ impl Index {
 		let links = reader.number(u32::from_le_bytes)?;
 		let link_paths_len = reader.number(u32::from_le_bytes)?;
 		let link_targets_len = reader.number(u32::from_le_bytes)?;
+		let repeats = reader.number(u32::from_le_bytes)?;
 		let file_parents = reader.steps(files)?;
 		let name_ends = reader.steps(files)?;
 		let lengths = reader.numbers(files, u64::from_le_bytes)?;
@@ -851,6 +974,7 @@ impl Index {
 		let block_packed = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_raw = reader.numbers(blocks, u32::from_le_bytes)?;
 		let block_codec = reader.numbers(blocks, u8::from_le_bytes)?;
+		let repeats = Repeats::decode(&mut reader, repeats)?;
 		let directory_parents = reader.steps(directories)?;
 		let directory_name_ends = reader.steps(directories)?;
 		let directory_stamps = Stamps::decode(&mut reader, directories)?;
@@ -881,6 +1005,7 @@ impl Index {
 				.into_iter()
 				.map(Codec::decode)
 				.collect::<Result<_, _>>()?,
+			repeats,
 			directories: Directories {
 				paths: directory_paths,
 				stamps: directory_stamps,
@@ -951,7 +1076,10 @@ impl Index {
 				"a block lies outside the data area",
 			)?;
 		}
-		Ok(())
+		ensure(
+			self.repeats.is_consistent(&self.block_raw),
+			"invalid parts of blocks",
+		)
 	}
 
 	/// A block that was never written (its file was skipped) has no packed bytes.
@@ -1411,5 +1539,40 @@ mod tests {
 		let result = Index::decode(&encoded[..encoded.len() - 1], DATA_END);
 
 		assert!(matches!(result, Err(Error::Corrupt(_))));
+	}
+	/// An index of two blocks of 100 bytes without files, the second of which has
+	/// the given part stored in the first.
+	fn index_with_repeat(source_offset: u32, len: u32) -> (Index, Repeat) {
+		let mut index = Index::new(1 << 20, 4 << 20);
+		index.block_raw = vec![100, 100];
+		index.block_position = vec![HEADER_LEN as u64; 2];
+		index.block_packed = vec![12; 2];
+		index.block_codec = vec![Codec::Zstd; 2];
+		let repeat = Repeat {
+			block: 1,
+			position: 10,
+			len,
+			source: 0,
+			source_offset,
+		};
+		index.repeats = Repeats::new(vec![repeat]);
+		(index, repeat)
+	}
+
+	#[test]
+	fn decoding_restores_the_parts_of_blocks_that_others_store() {
+		let (index, repeat) = index_with_repeat(60, 40);
+
+		let decoded = decode(&index).unwrap();
+
+		assert_eq!(decoded.repeats.of(1), [repeat]);
+		assert!(decoded.repeats.of(0).is_empty());
+	}
+
+	#[test]
+	fn decoding_rejects_a_part_beyond_what_its_source_stores() {
+		let (index, _) = index_with_repeat(61, 40);
+
+		assert!(matches!(decode(&index), Err(Error::Corrupt(_))));
 	}
 }

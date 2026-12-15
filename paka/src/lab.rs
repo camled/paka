@@ -1068,6 +1068,7 @@ impl Lab {
 					trial,
 					report: BlockReport {
 						bytes: row.len as u64,
+						coded_bytes: row.len as u64,
 						packed_bytes: kept.packed_bytes,
 						read_time: Duration::from_secs_f64(ready - handed_out),
 						codec_time,

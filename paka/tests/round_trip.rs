@@ -565,3 +565,52 @@ fn the_summary_counts_the_bytes_of_the_files_and_of_the_archive() {
 	);
 	assert!(summary.failures.is_empty());
 }
+
+/// Two files that hold the same data after different beginnings, each too large to
+/// share a block with the other: neither is a copy of the other.
+fn files_with_a_shared_part(fixture: &Fixture) -> usize {
+	let shared = noise(3 * MEBIBYTE, 1);
+	fixture.write("source\\first.bin", &shared);
+	fixture.write(
+		"source\\second.bin",
+		&[noise(10 * KIBIBYTE, 2), shared].concat(),
+	);
+	3 * MEBIBYTE
+}
+
+#[test]
+fn files_whose_parts_another_block_stores_are_restored_byte_for_byte() {
+	let fixture = Fixture::new();
+	files_with_a_shared_part(&fixture);
+
+	fixture.pack_with(&fixed(DEFAULT_CODEC, SHARED_LIMIT as u32));
+	let failures = fixture.extract_all();
+
+	assert!(failures.is_empty());
+	assert_eq!(fixture.extracted_tree(), fixture.source_tree());
+}
+
+#[test]
+fn the_part_of_a_file_that_another_block_stores_is_stored_once() {
+	let fixture = Fixture::new();
+	let shared = files_with_a_shared_part(&fixture);
+
+	let summary = fixture.pack_with(&fixed(DEFAULT_CODEC, SHARED_LIMIT as u32));
+
+	assert!(summary.archive_bytes < (shared + shared / 2) as u64);
+}
+
+#[test]
+fn a_file_alone_is_restored_from_its_block_and_the_one_that_stores_its_part() {
+	let fixture = Fixture::new();
+	files_with_a_shared_part(&fixture);
+	fixture.pack_with(&fixed(DEFAULT_CODEC, SHARED_LIMIT as u32));
+
+	let failures = fixture.extract_paths(&["source\\second.bin"]);
+
+	assert!(failures.is_empty());
+	assert_eq!(
+		fs::read(fixture.path("extracted\\source\\second.bin")).unwrap(),
+		fs::read(fixture.path("source\\second.bin")).unwrap()
+	);
+}

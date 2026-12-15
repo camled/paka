@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::archive::{Archive, Selection};
 use crate::archive_path::ArchivePath;
-use crate::block::BlockLoader;
-use crate::codec::decoding_memory;
+use crate::block::{BlockLoader, SharedStores, loading_memory};
 use crate::error::{Error, Failure, IoAction, SkipReason};
 use crate::format::{Index, LinkKind, NO_BLOCK};
 use crate::lanes::{Lanes, even_starts};
@@ -85,6 +84,9 @@ pub(crate) fn extract(
 	fs::create_dir_all(&destination).map_err(cannot_create)?;
 	let plan = Plan::new(&archive.index, &selection.files);
 	let workers = options.threads.min(plan.jobs.len());
+	let index = &archive.index;
+	let blocks = plan.jobs.iter().map(|job| plan.block(index, job));
+	let shared = SharedStores::new(index, blocks, shared_memory(index, &plan) * workers as u64);
 	progress.set_threads(options.threads);
 	progress.set_totals(plan.files.len() as u64, plan.bytes);
 	progress.enter(Stage::Extracting);
@@ -95,6 +97,7 @@ pub(crate) fn extract(
 		progress,
 		lanes: Lanes::new(&plan.lane_starts(workers), plan.jobs.len()),
 		plan,
+		shared,
 		has_failed: AtomicBool::new(false),
 		failures: Mutex::default(),
 	};
@@ -113,7 +116,8 @@ pub(crate) fn extract(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExtractMemory {
 	/// What one thread takes at most: the largest block it may meet, compressed and
-	/// decompressed, and its decoder.
+	/// decompressed, and its decoder, and its share of what the blocks keep for one
+	/// another.
 	per_thread: u64,
 	/// No more threads run than there are jobs.
 	jobs: usize,
@@ -129,16 +133,23 @@ impl ExtractMemory {
 /// The memory extracting the files of selection takes.
 pub(crate) fn memory(index: &Index, selection: &Selection) -> ExtractMemory {
 	let plan = Plan::new(index, &selection.files);
-	let job_memory = |job: &Job| {
-		let block = plan.block(index, job) as usize;
-		let raw = index.block_raw[block] as usize;
-		let packed = u64::from(index.block_packed[block]);
-		raw as u64 + packed + decoding_memory(index.block_codec[block], raw)
-	};
+	let job_memory = |job: &Job| loading_memory(index, plan.block(index, job));
 	ExtractMemory {
-		per_thread: plan.jobs.iter().map(job_memory).max().unwrap_or(0),
+		per_thread: plan.jobs.iter().map(job_memory).max().unwrap_or(0)
+			+ shared_memory(index, &plan),
 		jobs: plan.jobs.len(),
 	}
+}
+
+/// The memory one thread may add to what the loads of blocks keep for one another:
+/// the largest block it loads, if any block takes parts of its data from others.
+fn shared_memory(index: &Index, plan: &Plan) -> u64 {
+	let blocks = || plan.jobs.iter().map(|job| plan.block(index, job));
+	if blocks().all(|block| index.repeats.of(block).is_empty()) {
+		return 0;
+	}
+	let block_raw = |block: u32| u64::from(index.block_raw[block as usize]);
+	blocks().map(block_raw).max().unwrap_or(0)
 }
 
 /// A unit of work for one thread.
@@ -266,6 +277,8 @@ struct Extractor<'a> {
 	existing: ExistingFiles,
 	progress: &'a Progress,
 	plan: Plan,
+	/// What the loads of the blocks need of one another.
+	shared: SharedStores,
 	lanes: Lanes,
 	has_failed: AtomicBool,
 	failures: Mutex<Vec<Failure>>,
@@ -585,7 +598,7 @@ impl<'a> BlockExtractor<'a> {
 	/// returned report covers the reading and the decompression.
 	fn load(&mut self, block: u32) -> Result<BlockReport, Error> {
 		let archive = self.extractor.archive;
-		let times = self.loader.load(archive, block)?;
+		let times = self.loader.load(archive, &self.extractor.shared, block)?;
 		Ok(BlockReport {
 			packed_bytes: u64::from(archive.index.block_packed[block as usize]),
 			read_time: times.read,

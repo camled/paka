@@ -373,10 +373,10 @@ impl Tuner {
 		if let Some(place) = self.in_flight.iter().position(|&done| done == advice.done) {
 			self.in_flight.swap_remove(place);
 		}
-		if report.bytes < SHORTEST_LEARNED || advice.is_incompressible() {
+		if report.coded_bytes < SHORTEST_LEARNED || advice.is_incompressible() {
 			return;
 		}
-		let raw_len = report.bytes as f64;
+		let raw_len = report.coded_bytes as f64;
 		let compressibility = advice.compressibility;
 		let ratios = |rung: usize, measurement: Measurement| {
 			let ladder = &self.rungs[rung];
@@ -1215,6 +1215,7 @@ mod tests {
 				let trial = advice.trial.map(measure);
 				let report = BlockReport {
 					bytes: BLOCK as u64,
+					coded_bytes: BLOCK as u64,
 					packed_bytes: own.packed_bytes,
 					codec_time: own.codec_time,
 					own_write_time: Duration::from_secs_f64(
@@ -1647,6 +1648,7 @@ mod tests {
 		// The block was read in no time: at that speed the rest is packed at once.
 		let read_at_once = BlockReport {
 			bytes: BLOCK as u64,
+			coded_bytes: BLOCK as u64,
 			read_end: Duration::from_nanos(1),
 			..BlockReport::default()
 		};

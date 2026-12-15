@@ -33,6 +33,7 @@ mod priority;
 mod probe;
 mod progress;
 mod regulator;
+mod repeats;
 pub mod report;
 mod resources;
 pub mod ribbon;
