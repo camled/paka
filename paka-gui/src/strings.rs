@@ -239,10 +239,42 @@ impl Text {
 
 	/// The text with `%1`, `%2`… replaced by the arguments.
 	pub fn format(self, arguments: &[&str]) -> String {
-		let mut text = self.load();
-		for (position, argument) in arguments.iter().enumerate() {
-			text = text.replace(&format!("%{}", position + 1), argument);
+		filled(&self.load(), arguments)
+	}
+}
+
+/// The text with `%1`, `%2`… replaced by the arguments, whose own `%1` or `%2`
+/// stay as they are.
+fn filled(text: &str, arguments: &[&str]) -> String {
+	let mut parts = text.split('%');
+	let mut filled = parts.next().unwrap_or_default().to_owned();
+	for part in parts {
+		let place: Option<usize> = part.get(..1).and_then(|digit| digit.parse().ok());
+		let argument = place.and_then(|place| arguments.get(place.checked_sub(1)?));
+		match argument {
+			Some(argument) => filled.extend([argument, &part[1..]]),
+			None => filled.extend(["%", part]),
 		}
-		text
+	}
+	filled
+}
+
+#[cfg(test)]
+mod tests {
+	use super::filled;
+
+	#[test]
+	fn the_arguments_take_their_places_in_the_text() {
+		assert_eq!(filled("%2 of %1", &["ten", "one"]), "one of ten");
+	}
+
+	#[test]
+	fn an_argument_that_looks_like_a_place_stays_as_it_is() {
+		assert_eq!(filled("%1 → %2", &["a%2", "b"]), "a%2 → b");
+	}
+
+	#[test]
+	fn a_percent_sign_that_is_no_place_stays_as_it_is() {
+		assert_eq!(filled("50% of %1", &["ten"]), "50% of ten");
 	}
 }
