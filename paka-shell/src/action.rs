@@ -66,12 +66,12 @@ impl Action {
 		match self {
 			Action::Add { .. } => Text::Add.load(),
 			Action::AddTo { archive } => {
-				Text::AddTo.format(archive.file_name().unwrap_or_default())
+				Text::AddTo.format(&menu_text(archive.file_name().unwrap_or_default()))
 			}
 			Action::Extract => Text::Extract.load(),
 			Action::ExtractHere { .. } => Text::ExtractHere.load(),
 			Action::ExtractIntoFolders { .. } => {
-				Text::ExtractIntoFolders.format(extraction_folder_name(items))
+				Text::ExtractIntoFolders.format(&menu_text(extraction_folder_name(items)))
 			}
 		}
 	}
@@ -116,6 +116,12 @@ fn extraction_folder_name(archives: &[PathBuf]) -> &OsStr {
 		[archive] => archive.file_stem().unwrap_or_default(),
 		_ => OsStr::new(EVERY_ARCHIVE),
 	}
+}
+
+/// A name as the text of a menu item gives it: an `&` alone would underline the
+/// letter after it.
+fn menu_text(name: &OsStr) -> OsString {
+	name.to_string_lossy().replace('&', "&&").into()
 }
 
 fn are_archives(items: &[PathBuf]) -> bool {
@@ -200,6 +206,11 @@ mod tests {
 	fn the_folders_of_several_archives_are_shown_as_a_star() {
 		let archives = paths(&[r"C:\a.paka", r"C:\b.paka"]);
 		assert_eq!(extraction_folder_name(&archives), EVERY_ARCHIVE);
+	}
+
+	#[test]
+	fn an_ampersand_of_a_name_is_doubled_in_the_menu() {
+		assert_eq!(menu_text(OsStr::new("Q&A.paka")), "Q&&A.paka");
 	}
 
 	#[test]

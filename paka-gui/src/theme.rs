@@ -16,10 +16,10 @@ use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowA
 use windows::Win32::Graphics::Gdi::{
 	BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateHatchBrush, CreatePen,
 	CreateRoundRectRgn, CreateSolidBrush, DC_BRUSH, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS,
-	DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW,
-	Ellipse, FillRect, GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HGDIOBJ, HS_BDIAGONAL,
-	NULL_BRUSH, PEN_STYLE, PS_DASH, PS_DOT, PS_SOLID, Polyline, RoundRect, SRCCOPY, SelectClipRgn,
-	SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
+	DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DeleteDC, DeleteObject,
+	DrawTextW, Ellipse, FillRect, GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HGDIOBJ,
+	HS_BDIAGONAL, NULL_BRUSH, PEN_STYLE, PS_DASH, PS_DOT, PS_SOLID, Polyline, RoundRect, SRCCOPY,
+	SelectClipRgn, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
 	CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
@@ -1247,7 +1247,8 @@ impl Painter {
 				self.hdc,
 				&mut text,
 				&mut area,
-				alignment | DT_SINGLELINE | DT_END_ELLIPSIS,
+				// Names may hold an `&`, which would underline the letter after it.
+				alignment | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
 			);
 			SelectObject(self.hdc, previous_font);
 		}
