@@ -63,21 +63,21 @@ fn remembered(name: &str) -> Option<Placement> {
 	}
 }
 
-/// Shows the window `size` big in the middle of the work area of the monitor
-/// with the mouse.
+/// Shows the window `size` big, or as big as fits, in the middle of the work area
+/// of the monitor with the mouse.
 fn show_centered(window: HWND, size: POINT) -> Result<()> {
 	let area = work_area_under_cursor()?;
-	let x = area.left + (area.right - area.left - size.x) / 2;
-	let y = area.top + (area.bottom - area.top - size.y) / 2;
+	let (area_width, area_height) = (area.right - area.left, area.bottom - area.top);
+	let (width, height) = (size.x.min(area_width), size.y.min(area_height));
 	// SAFETY: the window is live and belongs to this thread.
 	unsafe {
 		SetWindowPos(
 			window,
 			None,
-			x.max(area.left),
-			y.max(area.top),
-			size.x,
-			size.y,
+			area.left + (area_width - width) / 2,
+			area.top + (area_height - height) / 2,
+			width,
+			height,
 			SWP_NOZORDER | SWP_SHOWWINDOW,
 		)
 	}
