@@ -280,6 +280,22 @@ fn an_archive_after_an_interrupted_addition_holds_what_it_held_before() {
 }
 
 #[test]
+fn an_unfinished_addition_shows_until_files_are_added_again() {
+	let fixture = Fixture::new();
+	fixture.write("source\\kept.txt", b"kept");
+	fixture.pack();
+	let is_unfinished = || Archive::has_unfinished_addition(&fixture.archive()).unwrap();
+	assert!(!is_unfinished());
+
+	append_unfinished_data(&fixture);
+	assert!(is_unfinished());
+
+	fixture.write("extra\\added.txt", b"added");
+	add(&fixture, &["extra"]);
+	assert!(!is_unfinished());
+}
+
+#[test]
 fn adding_after_an_interrupted_addition_drops_what_it_left() {
 	let fixture = Fixture::new();
 	fixture.write("source\\kept.txt", b"kept");

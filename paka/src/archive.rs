@@ -112,6 +112,15 @@ impl Archive {
 		})
 	}
 
+	/// Whether the file at `path` goes on after the end of its archive: files are
+	/// being added to it, or adding them was interrupted. The archive holds what it
+	/// held before.
+	pub fn has_unfinished_addition(path: &Path) -> Result<bool, Error> {
+		let file = File::open(path).map_err(|error| cannot_read(path, error))?;
+		let loader = IndexLoader { file: &file, path };
+		Ok(loader.archive_len()? < loader.file_len()?)
+	}
+
 	/// Number of files in the archive. Files are numbered from zero in path order.
 	pub fn file_count(&self) -> u32 {
 		self.index.file_count()
@@ -436,14 +445,17 @@ impl IndexLoader<'_> {
 		let len = decode_header(&header)?;
 		// The size after the header: adding files writes the header last, so a file
 		// read in this order is never shorter than its header says.
-		let metadata = self.file.metadata();
-		let file_len = metadata
-			.map_err(|error| cannot_read(self.path, error))?
-			.len();
-		match len <= file_len {
+		match len <= self.file_len()? {
 			true => Ok(len),
 			false => Err(Error::Corrupt("the archive is incomplete".into())),
 		}
+	}
+
+	fn file_len(&self) -> Result<u64, Error> {
+		let metadata = self.file.metadata();
+		metadata
+			.map(|metadata| metadata.len())
+			.map_err(|error| cannot_read(self.path, error))
 	}
 
 	fn load(&self, len: u64) -> Result<Index, Error> {

@@ -177,9 +177,11 @@ impl Listing {
 	}
 
 	/// Whether the archive file has been written since it was opened, as adding
-	/// files writes it.
+	/// files writes it; not before the adding ends, as until then the archive holds
+	/// what it held.
 	pub fn is_outdated(&self) -> bool {
 		file_stamp(&self.path) != self.stamp
+			&& !Archive::has_unfinished_addition(&self.path).unwrap_or(false)
 	}
 
 	/// Takes the archive file as it is now for the one listed: the listing is not
