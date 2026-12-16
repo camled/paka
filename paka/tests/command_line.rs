@@ -437,6 +437,17 @@ fn help_asked_for_after_a_command_prints_the_usage_and_exits_with_zero() {
 }
 
 #[test]
+fn the_version_is_printed_when_asked_for_and_exits_with_zero() {
+	let run = paka(["--version"]);
+
+	assert_eq!(run.status.code(), Some(0));
+	assert_eq!(
+		stdout(&run).trim_end(),
+		concat!("paka ", env!("CARGO_PKG_VERSION"))
+	);
+}
+
+#[test]
 fn no_arguments_print_the_usage_and_exit_with_zero() {
 	let run = paka::<&str>([]);
 

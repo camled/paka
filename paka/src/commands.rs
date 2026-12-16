@@ -46,6 +46,7 @@ Options:
   -p, --priority P         low lets other programs have the processor first, normal
                            competes with them; default low
   -h, --help               show this text
+      --version            show the version of Paka
 
 Options of extract:
       --existing E         what becomes of the files already at the destination:
@@ -85,6 +86,16 @@ pub struct Help;
 impl Command for Help {
 	fn run(&self) -> Result<Completion, Error> {
 		println!("{}", usage());
+		Ok(Completion::Whole)
+	}
+}
+
+/// `paka --version`
+pub struct Version;
+
+impl Command for Version {
+	fn run(&self) -> Result<Completion, Error> {
+		println!("paka {}", env!("CARGO_PKG_VERSION"));
 		Ok(Completion::Whole)
 	}
 }

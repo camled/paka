@@ -12,7 +12,7 @@ use paka::{
 	Lzma2Level, PackOptions, PackTask, Preference, Priority, default_threads,
 };
 
-use crate::commands::{Command, Extract, Find, Help, List, Pack, Prioritized};
+use crate::commands::{Command, Extract, Find, Help, List, Pack, Prioritized, Version};
 
 type Parsed = Result<Box<dyn Command>, Error>;
 
@@ -34,6 +34,7 @@ pub fn parse() -> Parsed {
 		return Ok(Box::new(Help));
 	};
 	match first {
+		Long("version") => Ok(Box::new(Version)),
 		Value(name) => match name.string()?.as_str() {
 			"pack" => pack(parser),
 			"list" => list(parser),
