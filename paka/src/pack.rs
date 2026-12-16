@@ -32,7 +32,7 @@ use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
 use crate::repeats::RepeatFinder;
-use crate::resources::{CodecMemory, MemoryPlan, block_size_near};
+use crate::resources::{CodecMemory, MemoryBudget, ThreadMemory, block_size_near};
 use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Headway, Measurement, Tuner};
 use crate::{default_threads, disk_gauge, duplicates, pace, report, win32, workers};
@@ -125,29 +125,37 @@ pub struct PackMemory {
 	/// Bytes the threads take at most, roughly; automatic compression is taken at
 	/// its largest blocks.
 	pub bytes: u64,
-	/// Threads that run: fewer than asked when the buffers of more do not fit in
-	/// the memory.
+	/// Threads that run: fewer than asked when more do not fit in the memory.
 	pub threads: usize,
 }
 
 impl PackOptions {
 	/// The memory packing with these options takes, within four fifths of the memory
-	/// available now: the threads whose buffers do not fit are left out, and the
-	/// codecs that take much wait for one another.
+	/// available now: automatic compression takes smaller blocks for all the threads
+	/// to fit, those that still do not are left out, and the codecs that take much
+	/// wait for one another.
 	pub fn memory(&self) -> Result<PackMemory, Error> {
+		let budget = MemoryBudget::available()?;
 		let largest_block = match self.compression {
 			Compression::Fixed(fixed) => fixed.block_size as usize,
-			Compression::Auto(auto) => auto.preference.largest_block(),
+			Compression::Auto(auto) => self.block_within(budget, auto.preference.largest_block()),
 		};
-		let per_worker = worker_memory(self.compression, largest_block);
-		let plan = MemoryPlan::for_threads(self.threads, per_worker)?;
+		let per_thread = thread_memory(self.compression, largest_block);
+		let plan = budget.plan(self.threads, per_thread);
 		let workers = plan.workers as u64;
 		let per_codec = codec_memory(self.compression, largest_block);
 		// A codec that takes more than is left to the codecs still runs, alone.
 		let codecs = (workers * per_codec).min(plan.codec_memory.max(per_codec));
 		Ok(PackMemory {
-			bytes: workers * per_worker + codecs,
+			bytes: workers * per_thread.kept + codecs,
 			threads: plan.workers,
+		})
+	}
+
+	/// The largest block up to `largest` in which `budget` holds all the threads.
+	fn block_within(&self, budget: MemoryBudget, largest: usize) -> usize {
+		budget.largest_block(self.threads, largest, |block| {
+			thread_memory(self.compression, block)
 		})
 	}
 
@@ -255,7 +263,7 @@ impl Scan {
 		options.validate()?;
 		let mut writer = ArchiveWriter::create(archive)?;
 		writer.append(&encode_header(0))?;
-		let blocks = BlockSizes::equal(self.block_size(options));
+		let blocks = BlockSizes::equal(self.block_size(options)?);
 		let written = self.write_current_blocks(&mut writer, options, blocks, progress)?;
 		write_index(&mut writer, &written.index)?;
 		writer.seal()?;
@@ -333,15 +341,15 @@ impl Scan {
 	}
 
 	/// The size of the blocks of a new archive.
-	fn block_size(&self, options: &PackOptions) -> u32 {
-		match options.compression {
-			Compression::Auto(auto) => {
-				let total: u64 = self.files().iter().map(|file| file.size()).sum();
-				let blocks = auto.preference.blocks_per_thread() * options.threads.max(1) as u64;
-				block_size_near(total / blocks, auto.preference.largest_block())
-			}
-			Compression::Fixed(fixed) => fixed.block_size,
-		}
+	fn block_size(&self, options: &PackOptions) -> Result<u32, Error> {
+		let preference = match options.compression {
+			Compression::Fixed(fixed) => return Ok(fixed.block_size),
+			Compression::Auto(auto) => auto.preference,
+		};
+		let total: u64 = self.files().iter().map(SourceFile::size).sum();
+		let blocks = preference.blocks_per_thread() * options.threads as u64;
+		let wanted = block_size_near(total / blocks, preference.largest_block());
+		Ok(options.block_within(MemoryBudget::available()?, wanted as usize) as u32)
 	}
 
 	/// Writes the blocks of the scanned files like [`Scan::write_blocks`], and then
@@ -393,8 +401,8 @@ impl Scan {
 		let largest_block = plan.largest_block();
 		let total = self.files().iter().map(SourceFile::size).sum();
 		let threads = options.threads.min(most_blocks);
-		let memory =
-			MemoryPlan::for_threads(threads, worker_memory(options.compression, largest_block))?;
+		let per_thread = thread_memory(options.compression, largest_block);
+		let memory = MemoryBudget::available()?.plan(threads, per_thread);
 		let workers = memory.workers;
 		let policy = match options.compression {
 			Compression::Fixed(fixed) => Policy::Fixed(fixed.codec),
@@ -567,10 +575,18 @@ fn index_compressor() -> io::Result<Compressor<'static>> {
 	Ok(compressor)
 }
 
-/// The memory a worker keeps for the whole run, at most, for blocks of up to
-/// `largest_block` bytes.
-fn worker_memory(compression: Compression, largest_block: usize) -> u64 {
-	block_buffers(largest_block) + most_memory(compression, |codec| codec.kept_memory())
+/// The memory a worker is counted to take for blocks of up to `largest_block`
+/// bytes.
+fn thread_memory(compression: Compression, largest_block: usize) -> ThreadMemory {
+	let most_taken = codec_memory(compression, largest_block);
+	ThreadMemory {
+		kept: block_buffers(largest_block) + most_memory(compression, |codec| codec.kept_memory()),
+		codec: match compression {
+			Compression::Fixed(_) => most_taken,
+			// Zstandard packs a part of the blocks, and takes nothing for a block.
+			Compression::Auto(_) => most_taken / 2,
+		},
+	}
 }
 
 /// The memory the codec of a worker takes at most while it compresses a block of
@@ -1132,14 +1148,14 @@ mod tests {
 
 	#[test]
 	fn automatic_compression_keeps_the_memory_of_the_rung_that_keeps_the_most() {
-		let automatic = worker_memory(PackOptions::default().compression, BLOCK);
+		let automatic = thread_memory(PackOptions::default().compression, BLOCK).kept;
 
 		let alone = Preference::NORMAL.rungs().iter().map(|rung| {
 			let fixed = Compression::Fixed(FixedCompression {
 				codec: rung.setting,
 				block_size: BLOCK as u32,
 			});
-			worker_memory(fixed, BLOCK)
+			thread_memory(fixed, BLOCK).kept
 		});
 		assert_eq!(Some(automatic), alone.max());
 	}

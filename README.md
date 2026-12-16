@@ -132,8 +132,8 @@ as well, and packs nearly all with it.
   that the first compression leaves more than 60% of is not tried with LZMA2, which would take many times as long
   for 3% at most.
 - **Block size** follows the data and the threads: from 64 MB to 256 MB for a1 to a3, and to 128 MB for a4 and a5.
-- **Memory**: packing takes at most four fifths of the free memory. When little is free, the blocks packed with
-  LZMA2 wait for one another while the other threads go on.
+- **Memory**: packing takes at most four fifths of the free memory. When little is free, an adaptive level takes
+  smaller blocks, then fewer threads pack, and the blocks packed with LZMA2 wait for one another.
 
 The fixed levels pack every block with one setting: 1 and 2 with zstd 5 and 9, in blocks of 64 MB; 3, 4 and 5 with
 LZMA2 fast, normal and max, in blocks of 128 MB.

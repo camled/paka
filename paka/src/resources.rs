@@ -10,37 +10,75 @@ use crate::win32;
 pub(crate) const SMALLEST_AUTO_BLOCK: u64 = 64 << 20;
 const POISONED: &str = "a packing thread panicked while holding the memory of the codecs";
 
+/// The bytes a packing thread is counted to take.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ThreadMemory {
+	/// Kept for the whole run.
+	pub kept: u64,
+	/// Taken by the codec while it compresses a block, on average of the threads.
+	pub codec: u64,
+}
+
+impl ThreadMemory {
+	fn total(&self) -> u64 {
+		self.kept + self.codec
+	}
+}
+
 /// The memory packing may take: four fifths of what is available, the rest is left
 /// to the system and the other programs. What packing is counted to take is the
 /// most it can, about twice what it does take.
-fn memory_budget() -> Result<u64, Error> {
-	let available =
-		win32::available_memory().map_err(|error| Error::io(IoAction::LearnMemory, error))?;
-	Ok(available / 5 * 4)
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MemoryBudget(u64);
+
+impl MemoryBudget {
+	/// The budget of the memory available now.
+	pub(crate) fn available() -> Result<Self, Error> {
+		let available =
+			win32::available_memory().map_err(|error| Error::io(IoAction::LearnMemory, error))?;
+		Ok(MemoryBudget(available / 5 * 4))
+	}
+
+	/// The plan for up to `threads` that take `per_thread` each.
+	pub(crate) fn plan(&self, threads: usize, per_thread: ThreadMemory) -> MemoryPlan {
+		let workers = threads.min(self.threads_fitting(per_thread));
+		MemoryPlan {
+			workers,
+			codec_memory: self.0.saturating_sub(workers as u64 * per_thread.kept),
+		}
+	}
+
+	/// The largest block, `largest` or a half, a quarter… of it, in which all the
+	/// `threads` fit, each taking what `per_thread` tells of the block; the smallest
+	/// block of automatic compression when they fit in none.
+	pub(crate) fn largest_block(
+		&self,
+		threads: usize,
+		largest: usize,
+		per_thread: impl Fn(usize) -> ThreadMemory,
+	) -> usize {
+		let mut block = largest;
+		while block as u64 > SMALLEST_AUTO_BLOCK
+			&& self.threads_fitting(per_thread(block)) < threads
+		{
+			block /= 2;
+		}
+		block
+	}
+
+	/// How many threads that take `per_thread` each fit, at least one.
+	fn threads_fitting(&self, per_thread: ThreadMemory) -> usize {
+		(self.0 / per_thread.total().max(1)).max(1) as usize
+	}
 }
 
 /// How packing shares the memory budget.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct MemoryPlan {
-	/// The threads that run: fewer than asked when the buffers of more do not fit.
+	/// The threads that run: fewer than asked when more do not fit.
 	pub workers: usize,
 	/// What the buffers leave to the codecs of all the threads together.
 	pub codec_memory: u64,
-}
-
-impl MemoryPlan {
-	/// The plan for `threads` that keep `per_worker` bytes each for the whole run.
-	pub(crate) fn for_threads(threads: usize, per_worker: u64) -> Result<Self, Error> {
-		Ok(MemoryPlan::within(memory_budget()?, threads, per_worker))
-	}
-
-	fn within(budget: u64, threads: usize, per_worker: u64) -> Self {
-		let workers = threads.min(threads_fitting(budget, per_worker));
-		MemoryPlan {
-			workers,
-			codec_memory: budget.saturating_sub(workers as u64 * per_worker),
-		}
-	}
 }
 
 /// The memory the codecs of the packing threads share. A thread whose codec needs
@@ -91,11 +129,6 @@ impl Drop for CodecLease<'_> {
 	}
 }
 
-/// How many threads taking `per_thread` bytes each fit in `budget`, at least one.
-fn threads_fitting(budget: u64, per_thread: u64) -> usize {
-	(budget / per_thread.max(1)).max(1) as usize
-}
-
 /// The block size of automatic compression: the power of two nearest `wanted`,
 /// within 64 MiB and `largest`.
 pub(crate) fn block_size_near(wanted: u64, largest: usize) -> u32 {
@@ -110,6 +143,22 @@ mod tests {
 	use super::*;
 
 	const LARGEST: usize = 256 << 20;
+	const GIB: u64 = 1 << 30;
+	const BUDGET: MemoryBudget = MemoryBudget(10 * GIB);
+
+	/// A thread that keeps as much as its codec takes.
+	const THREAD: ThreadMemory = ThreadMemory {
+		kept: GIB,
+		codec: GIB,
+	};
+
+	/// A thread that takes four times its block.
+	fn four_blocks(block: usize) -> ThreadMemory {
+		ThreadMemory {
+			kept: 2 * block as u64,
+			codec: 2 * block as u64,
+		}
+	}
 
 	#[test]
 	fn a_block_wanted_smaller_than_the_smallest_is_the_smallest() {
@@ -134,28 +183,44 @@ mod tests {
 
 	#[test]
 	fn the_codecs_get_what_the_buffers_of_the_threads_leave() {
-		let plan = MemoryPlan::within(10 << 30, 4, 1 << 30);
+		let plan = BUDGET.plan(4, THREAD);
 
 		assert_eq!(
 			plan,
 			MemoryPlan {
 				workers: 4,
-				codec_memory: 6 << 30
+				codec_memory: 6 * GIB
 			}
 		);
 	}
 
 	#[test]
-	fn threads_whose_buffers_do_not_fit_are_left_out() {
-		let plan = MemoryPlan::within(10 << 30, 24, 1 << 30);
+	fn threads_whose_buffers_and_codecs_do_not_fit_are_left_out() {
+		let plan = BUDGET.plan(24, THREAD);
 
 		assert_eq!(
 			plan,
 			MemoryPlan {
-				workers: 10,
-				codec_memory: 0
+				workers: 5,
+				codec_memory: 5 * GIB
 			}
 		);
+	}
+
+	#[test]
+	fn at_least_one_thread_runs() {
+		assert_eq!(MemoryBudget(GIB).plan(24, THREAD).workers, 1);
+	}
+
+	#[test]
+	fn blocks_are_halved_until_all_the_threads_fit() {
+		assert_eq!(BUDGET.largest_block(10, LARGEST, four_blocks), 256 << 20);
+		assert_eq!(BUDGET.largest_block(11, LARGEST, four_blocks), 128 << 20);
+	}
+
+	#[test]
+	fn blocks_are_no_smaller_than_the_smallest_where_the_threads_do_not_fit() {
+		assert_eq!(BUDGET.largest_block(1000, LARGEST, four_blocks), 64 << 20);
 	}
 
 	#[test]
@@ -190,11 +255,5 @@ mod tests {
 		});
 
 		assert_eq!(*memory.free.lock().unwrap(), 100);
-	}
-
-	#[test]
-	fn at_least_one_thread_fits() {
-		assert_eq!(threads_fitting(1 << 20, 1 << 30), 1);
-		assert_eq!(threads_fitting(10 << 30, 1 << 30), 10);
 	}
 }
