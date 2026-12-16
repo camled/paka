@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use paka::{Archive, ContentReader, DirectoryStamp};
 use windows::Win32::Foundation::{
 	DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
-	DV_E_FORMATETC, E_NOTIMPL, FILETIME, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK,
+	DV_E_FORMATETC, E_FAIL, E_NOTIMPL, FILETIME, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK,
 	STG_E_INVALIDFUNCTION, STG_E_INVALIDPOINTER, STG_E_READFAULT,
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
@@ -40,6 +40,7 @@ use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
 use crate::debug_log;
 use crate::dialogs::Handled;
 use crate::strings::Text;
+use crate::top_window::KeptRunning;
 
 /// The longest name a file descriptor holds, in UTF-16 units, without the NUL.
 const LONGEST_NAME: usize = 259;
@@ -185,7 +186,9 @@ struct VirtualFiles {
 	contents_format: u16,
 	/// Whether the drop target copies the files after the drop, on its own thread.
 	is_async: AtomicBool,
-	is_in_operation: AtomicBool,
+	/// While the drop target copies the files: the program hands them over even after
+	/// its last window is closed. Copying begins and ends on threads of the system.
+	operation: Mutex<Option<KeptRunning>>,
 }
 
 impl VirtualFiles {
@@ -199,7 +202,7 @@ impl VirtualFiles {
 			descriptor_format,
 			contents_format,
 			is_async: AtomicBool::new(true),
-			is_in_operation: AtomicBool::new(false),
+			operation: Mutex::default(),
 		}
 	}
 
@@ -392,16 +395,17 @@ impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
 	}
 
 	fn StartOperation(&self, _context: Ref<IBindCtx>) -> Result<()> {
-		self.is_in_operation.store(true, Relaxed);
+		*self.operation.lock().map_err(|_| E_FAIL)? = Some(KeptRunning::new());
 		Ok(())
 	}
 
 	fn InOperation(&self) -> Result<BOOL> {
-		Ok(self.is_in_operation.load(Relaxed).into())
+		let operation = self.operation.lock().map_err(|_| E_FAIL)?;
+		Ok(operation.is_some().into())
 	}
 
 	fn EndOperation(&self, _result: HRESULT, _context: Ref<IBindCtx>, _effects: u32) -> Result<()> {
-		self.is_in_operation.store(false, Relaxed);
+		*self.operation.lock().map_err(|_| E_FAIL)? = None;
 		Ok(())
 	}
 }

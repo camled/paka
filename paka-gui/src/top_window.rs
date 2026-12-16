@@ -1,9 +1,13 @@
 //! The plumbing every top-level window of the program shares: its class, its
 //! procedure, its theme and the state the procedure hands the messages to. A
 //! window opens where it was when it closed last, as far as its class remembers;
-//! the program ends when its last top-level window is closed.
+//! the program ends when its last top-level window is closed and nothing else
+//! keeps it running.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 
 use paka::report;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -11,13 +15,15 @@ use windows::Win32::Graphics::Gdi::{
 	RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW};
 use windows::Win32::UI::WindowsAndMessaging::{
 	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
 	GetPropW, GetWindowLongPtrW, HACCEL, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW,
-	MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW, RemovePropW, SetPropW, SetWindowLongPtrW,
-	TranslateAcceleratorW, WM_DESTROY, WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY,
-	WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+	MINMAXINFO, MSG, PostThreadMessageW, RegisterClassExW, RemovePropW, SetPropW,
+	SetWindowLongPtrW, TranslateAcceleratorW, WM_DESTROY, WM_DRAWITEM, WM_GETMINMAXINFO,
+	WM_NCDESTROY, WM_NOTIFY, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN,
+	WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -35,10 +41,36 @@ const SHORTCUTS_PROPERTY: PCWSTR = w!("PakaShortcuts");
 /// The notification code of a `WM_COMMAND` message that a shortcut sends.
 pub const SHORTCUT: u32 = 1;
 
-thread_local! {
-	/// Top-level windows that are open; all of them belong to the thread of the
-	/// message loop.
-	static OPEN_WINDOWS: Cell<usize> = const { Cell::new(0) };
+/// How many [`KeptRunning`] there are.
+static KEPT_RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The thread of the message loop, which opens the first window.
+static MESSAGE_LOOP: OnceLock<u32> = OnceLock::new();
+
+/// Keeps the program running, as every open window does: the program ends when the
+/// last of these is dropped, on any thread.
+pub struct KeptRunning {
+	message_loop: u32,
+}
+
+impl KeptRunning {
+	pub fn new() -> Self {
+		KEPT_RUNNING.fetch_add(1, Relaxed);
+		KeptRunning {
+			// SAFETY: the function only tells the thread it runs on.
+			message_loop: *MESSAGE_LOOP.get_or_init(|| unsafe { GetCurrentThreadId() }),
+		}
+	}
+}
+
+impl Drop for KeptRunning {
+	fn drop(&mut self) {
+		if KEPT_RUNNING.fetch_sub(1, Relaxed) == 1 {
+			// SAFETY: the message carries no pointers.
+			let ending =
+				unsafe { PostThreadMessageW(self.message_loop, WM_QUIT, WPARAM(0), LPARAM(0)) };
+			ending.expect("the thread of the message loop takes messages");
+		}
+	}
 }
 
 /// The program, its version and when it was built: every window shows it, so
@@ -133,6 +165,7 @@ struct Window<H> {
 	minimum: POINT,
 	/// The name of the class, under which the place of the window is kept.
 	class_name: String,
+	_kept_running: KeptRunning,
 }
 
 /// Creates and shows a window whose messages go to the state `make` builds.
@@ -170,7 +203,7 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			None,
 		)?
 	};
-	OPEN_WINDOWS.set(OPEN_WINDOWS.get() + 1);
+	let kept_running = KeptRunning::new();
 	// SAFETY: the class is a NUL-terminated string that outlives the call.
 	let class_name = unsafe { blueprint.class.to_hstring() }.to_string_lossy();
 	let scale = Scale::of(window);
@@ -183,6 +216,7 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			y: scale.pixels(blueprint.minimum_height),
 		},
 		class_name: class_name.clone(),
+		_kept_running: kept_running,
 	});
 	let size = POINT {
 		x: scale.pixels(blueprint.width),
@@ -267,7 +301,6 @@ unsafe extern "system" fn window_procedure<H: Handler>(
 		if message == WM_NCDESTROY && !state.is_null() {
 			SetWindowLongPtrW(window, GWLP_USERDATA, 0);
 			drop(Box::from_raw(state));
-			close_window();
 		} else if let Some(state) = state.as_ref()
 			&& let Some(result) = state.handle(window, message, wparam, lparam)
 		{
@@ -277,12 +310,31 @@ unsafe extern "system" fn window_procedure<H: Handler>(
 	}
 }
 
-/// Ends the program after its last window.
-fn close_window() {
-	let open = OPEN_WINDOWS.get() - 1;
-	OPEN_WINDOWS.set(open);
-	if open == 0 {
-		// SAFETY: the function only takes the exit code.
-		unsafe { PostQuitMessage(0) };
+#[cfg(test)]
+mod tests {
+	use std::thread;
+
+	use windows::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+
+	use super::*;
+
+	/// Whether the message loop of this thread was told to end.
+	fn is_ending() -> bool {
+		let mut message = MSG::default();
+		// SAFETY: the message structure is a live variable.
+		let is_there = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) };
+		is_there.as_bool() && message.message == WM_QUIT
+	}
+
+	#[test]
+	fn the_program_runs_until_no_thread_keeps_it_running() {
+		let window = KeptRunning::new();
+		let copying = thread::spawn(KeptRunning::new).join().unwrap();
+
+		drop(window);
+		assert!(!is_ending());
+
+		thread::spawn(|| drop(copying)).join().unwrap();
+		assert!(is_ending());
 	}
 }
