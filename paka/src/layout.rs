@@ -43,7 +43,6 @@ pub(crate) struct Compared {
 /// Plans where the data of every scanned file goes in the archive, in the order of
 /// storage, as far as it is known which files are copies of others. The blocks
 /// come out as they would if that were known of every file from the start.
-///
 pub(crate) struct Plan {
 	index: Index,
 	/// Every file, in the order of storage.

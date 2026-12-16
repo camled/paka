@@ -380,29 +380,14 @@ fn setting_shares(settings: &[SettingUse]) -> Vec<Figure> {
 	let labels = iter::once(Text::CodecsLabel.load()).chain(iter::repeat(String::new()));
 	let figure = |(label, used): (String, &SettingUse)| Figure {
 		label,
-		value: share_value(&CodecShare {
-			name: preset::setting_name(used.setting),
-			bytes: used.bytes,
-			packed_bytes: used.packed_bytes,
-		}),
+		value: format!(
+			"{}: {}",
+			preset::setting_name(used.setting),
+			size_change(used.bytes, used.packed_bytes)
+		),
 		mark: Some(Mark::Setting(used.setting)),
 	};
 	labels.zip(most_used_first(settings)).map(figure).collect()
-}
-
-/// The data a codec, or a setting of one, packed.
-pub struct CodecShare {
-	pub name: String,
-	/// The bytes it packed.
-	pub bytes: u64,
-	/// What it packed them to.
-	pub packed_bytes: u64,
-}
-
-/// The name of the codec of the share, the bytes it packed and what to.
-fn share_value(share: &CodecShare) -> String {
-	let change = size_change(share.bytes, share.packed_bytes);
-	format!("{}: {change}", share.name)
 }
 
 /// The bytes packed, what to, and what part of them that is.
