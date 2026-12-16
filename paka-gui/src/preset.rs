@@ -1,7 +1,9 @@
 //! Presets: how to compress, picked by what the user wants of the archive; and the
 //! names of the settings of compression.
 
-use paka::{Codec, CodecSetting, FixedCompression, Lzma2Level, Preference};
+use paka::{
+	AutoCompression, Codec, CodecSetting, Compression, FixedCompression, Lzma2Level, Preference,
+};
 
 use crate::strings::Text;
 
@@ -15,46 +17,56 @@ pub const CUSTOM: FixedCompression = FixedCompression {
 /// How to compress, picked by its name.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Preset {
-	Fast,
-	Normal,
-	Good,
-	Strong,
+	/// The setting of each block chosen from its data, by an adaptive level.
+	Adaptive(Preference),
+	/// One of [`FixedCompression::LEVELS`], by its number from 1: the same setting
+	/// for every block.
+	Fixed(usize),
 	/// Settings the user chooses, the same for every block.
 	Custom,
 }
 
 impl Preset {
-	/// In the order of the list.
-	pub const ALL: [Preset; 5] = [
-		Preset::Fast,
-		Preset::Normal,
-		Preset::Good,
-		Preset::Strong,
-		Preset::Custom,
-	];
+	/// Every preset, in the order of the list.
+	pub fn all() -> impl Iterator<Item = Preset> {
+		let adaptive = Preference::ALL.into_iter().map(Preset::Adaptive);
+		let fixed = (1..=FixedCompression::LEVELS.len()).map(Preset::Fixed);
+		adaptive.chain(fixed).chain([Preset::Custom])
+	}
 
 	pub fn name(self) -> String {
 		match self {
-			Preset::Fast => Text::PresetFast,
-			Preset::Normal => Text::PresetNormal,
-			Preset::Good => Text::PresetGood,
-			Preset::Strong => Text::PresetStrong,
-			Preset::Custom => Text::PresetCustom,
+			Preset::Adaptive(preference) => adaptive_name(preference),
+			Preset::Fixed(level) => format!("{} {level}", Text::PresetFixed.load()),
+			Preset::Custom => Text::PresetCustom.load(),
 		}
-		.load()
 	}
 
-	/// What the setting of each block is chosen for; nothing for the custom
-	/// preset, whose settings the user chooses.
-	pub fn preference(self) -> Option<Preference> {
+	/// The compression the preset stands for; nothing for the custom one, whose
+	/// settings the user chooses.
+	pub fn compression(self) -> Option<Compression> {
 		match self {
-			Preset::Fast => Some(Preference::Fast),
-			Preset::Normal => Some(Preference::Normal),
-			Preset::Good => Some(Preference::Good),
-			Preset::Strong => Some(Preference::Strong),
+			Preset::Adaptive(preference) => Some(Compression::Auto(AutoCompression {
+				preference,
+				min_speed: None,
+			})),
+			Preset::Fixed(level) => Some(Compression::Fixed(FixedCompression::LEVELS[level - 1])),
 			Preset::Custom => None,
 		}
 	}
+}
+
+/// The name of an adaptive level: its number, and what the first, the middle and
+/// the last one are for.
+fn adaptive_name(preference: Preference) -> String {
+	let level = format!("{} {}", Text::PresetAdaptive.load(), preference.level());
+	let purpose = match preference {
+		Preference::FAST => Text::PresetFast,
+		Preference::NORMAL => Text::PresetNormal,
+		Preference::STRONG => Text::PresetStrong,
+		_ => return level,
+	};
+	format!("{level} ({})", purpose.load().to_lowercase())
 }
 
 /// The name of a codec, the same in every language.
@@ -84,12 +96,22 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn the_presets_choose_from_the_fastest_to_the_strongest_and_then_let_the_user_choose() {
-		let preferences: Vec<Option<Preference>> =
-			Preset::ALL.into_iter().map(Preset::preference).collect();
-		let mut expected: Vec<Option<Preference>> = Preference::ALL.into_iter().map(Some).collect();
-		expected.push(None);
+	fn the_presets_are_the_adaptive_levels_then_the_fixed_ones_then_the_users_own() {
+		let presets: Vec<Option<Compression>> = Preset::all().map(Preset::compression).collect();
+		let adaptive = Preference::ALL.map(|preference| {
+			Compression::Auto(AutoCompression {
+				preference,
+				min_speed: None,
+			})
+		});
+		let fixed = FixedCompression::LEVELS.map(Compression::Fixed);
+		let expected: Vec<Option<Compression>> = adaptive
+			.into_iter()
+			.chain(fixed)
+			.map(Some)
+			.chain([None])
+			.collect();
 
-		assert_eq!(preferences, expected);
+		assert_eq!(presets, expected);
 	}
 }

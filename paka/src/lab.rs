@@ -22,7 +22,7 @@ use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
 use crate::tuner::{
-	Advice, CLASS_COUNT, FAST_RATE, Headway, Learned, Measurement, STRONG_RATE, Tuner, class_of,
+	Advice, CLASS_COUNT, FAST_RATE, Headway, Learned, Measurement, Tuner, class_of,
 };
 
 const BLOCK_LEN: usize = 128 << 20;
@@ -208,7 +208,10 @@ fn read_table(path: &str) -> Vec<Row> {
 		.iter()
 		.map(|rung| {
 			let size = format!("{} size", column_name(rung));
-			header.split(',').position(|column| column == size).unwrap()
+			header
+				.split(',')
+				.position(|column| column == size)
+				.unwrap_or_else(|| panic!("no {size} in {path}: measure the table again"))
 		})
 		.collect();
 	lines
@@ -269,7 +272,7 @@ fn replay() {
 	}
 	let mut autos = Vec::new();
 	for preference in Preference::ALL {
-		let mut tuner = Tuner::new(preference, &LADDER, lab.threads, raw as u64, None);
+		let mut tuner = Tuner::new(preference, lab.threads, raw as u64, None);
 		let auto = lab.run(&mut tuner);
 		println!("== {preference}");
 		println!("{:40} {}", "auto", auto.describe(raw, 0.0));
@@ -495,13 +498,7 @@ impl Lab {
 		let autos: Vec<Outcome> = Preference::ALL
 			.iter()
 			.map(|&preference| {
-				self.run(&mut Tuner::new(
-					preference,
-					&LADDER,
-					self.threads,
-					raw as u64,
-					None,
-				))
+				self.run(&mut Tuner::new(preference, self.threads, raw as u64, None))
 			})
 			.collect();
 		let fixed_line: Vec<String> = fixed
@@ -544,9 +541,9 @@ impl Lab {
 /// The bytes a second has to save under a preference that prices the second.
 fn end_rate(preference: Preference) -> Option<f64> {
 	match preference {
-		Preference::Fast => Some(FAST_RATE),
-		Preference::Strong => Some(STRONG_RATE),
-		Preference::Normal | Preference::Good => None,
+		Preference::FAST => Some(FAST_RATE),
+		Preference::STRONG => Some(preference.strong_rate()),
+		_ => None,
 	}
 }
 
@@ -834,7 +831,7 @@ fn verdict(preference: Preference, rate: f64, fixed: &[Outcome], auto: &Outcome)
 	let cost = percent_over(auto.cost(rate), least(&|outcome| outcome.cost(rate)));
 	let time = percent_over(auto.pack_seconds, least(&|outcome| outcome.pack_seconds));
 	let passes =
-		cost <= COST_TOLERANCE && (preference != Preference::Fast || time <= TIME_TOLERANCE);
+		cost <= COST_TOLERANCE && (preference != Preference::FAST || time <= TIME_TOLERANCE);
 	format!(
 		"{}: cost {cost:+.1}% of the best fixed, time {time:+.1}% of the fastest fixed",
 		if passes { "PASS" } else { "FAIL" }

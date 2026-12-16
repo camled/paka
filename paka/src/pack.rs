@@ -20,7 +20,7 @@ use zstd::zstd_safe::CParameter;
 use crate::archive::Archive;
 use crate::archive_path::ArchivePath;
 use crate::choice::{Choice, Policy, Preference};
-use crate::codec::{CodecSetting, Encoder, packed_bound};
+use crate::codec::{CodecSetting, Encoder, Lzma2Level, packed_bound};
 use crate::duplicates::{Candidates, Comparing, Verdict};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{
@@ -111,7 +111,7 @@ impl Default for PackOptions {
 	fn default() -> Self {
 		PackOptions {
 			compression: Compression::Auto(AutoCompression {
-				preference: Preference::Normal,
+				preference: Preference::NORMAL,
 				min_speed: None,
 			}),
 			threads: default_threads(),
@@ -163,6 +163,32 @@ impl PackOptions {
 }
 
 impl FixedCompression {
+	/// The fixed levels, from 1, the fastest, to 5, the smallest archive: the
+	/// settings the adaptive levels choose from, ZSTD in blocks of 64 MiB and LZMA2,
+	/// which finds no more past twice its dictionary, in blocks of 128 MiB.
+	pub const LEVELS: [FixedCompression; 5] = [
+		FixedCompression {
+			codec: CodecSetting::Zstd { level: 5 },
+			block_size: 64 << 20,
+		},
+		FixedCompression {
+			codec: CodecSetting::Zstd { level: 9 },
+			block_size: 64 << 20,
+		},
+		FixedCompression {
+			codec: CodecSetting::Lzma2(Lzma2Level::Fast),
+			block_size: 128 << 20,
+		},
+		FixedCompression {
+			codec: CodecSetting::Lzma2(Lzma2Level::Normal),
+			block_size: 128 << 20,
+		},
+		FixedCompression {
+			codec: CodecSetting::Lzma2(Lzma2Level::Maximum),
+			block_size: 128 << 20,
+		},
+	];
+
 	fn validate(&self) -> Result<(), Error> {
 		self.codec.validate()?;
 		if !BLOCK_SIZES.contains(&self.block_size) {
@@ -182,13 +208,13 @@ impl fmt::Display for Compression {
 			Compression::Auto(AutoCompression {
 				preference,
 				min_speed: None,
-			}) => write!(formatter, "automatic, {preference}"),
+			}) => write!(formatter, "adaptive, {preference}"),
 			Compression::Auto(AutoCompression {
 				preference,
 				min_speed: Some(speed),
 			}) => write!(
 				formatter,
-				"automatic, {preference}, at least {}/s",
+				"adaptive, {preference}, at least {}/s",
 				report::bytes(*speed)
 			),
 			Compression::Fixed(fixed) => write!(
@@ -371,7 +397,7 @@ impl Scan {
 		let policy = match options.compression {
 			Compression::Fixed(fixed) => Policy::Fixed(fixed.codec),
 			Compression::Auto(auto) => {
-				let tuner = Tuner::new(auto.preference, &LADDER, workers, total, auto.min_speed);
+				let tuner = Tuner::new(auto.preference, workers, total, auto.min_speed);
 				Policy::Auto(Box::new(Mutex::new(tuner)))
 			}
 		};
@@ -542,26 +568,23 @@ fn index_compressor() -> io::Result<Compressor<'static>> {
 /// The memory a worker keeps for the whole run, at most, for blocks of up to
 /// `largest_block` bytes.
 fn worker_memory(compression: Compression, largest_block: usize) -> u64 {
-	let buffers = block_buffers(largest_block);
-	match compression {
-		Compression::Fixed(fixed) => buffers + fixed.codec.kept_memory(),
-		Compression::Auto(_) => {
-			let rungs = LADDER.iter().map(|rung| rung.setting.kept_memory());
-			buffers + rungs.max().expect("the ladder has rungs")
-		}
-	}
+	block_buffers(largest_block) + most_memory(compression, |codec| codec.kept_memory())
 }
 
 /// The memory the codec of a worker takes at most while it compresses a block of
 /// up to `largest_block` bytes.
 fn codec_memory(compression: Compression, largest_block: usize) -> u64 {
+	most_memory(compression, |codec| codec.block_memory(largest_block))
+}
+
+/// The most `memory` any setting takes that the compression may pick.
+fn most_memory(compression: Compression, memory: impl Fn(CodecSetting) -> u64) -> u64 {
 	match compression {
-		Compression::Fixed(fixed) => fixed.codec.block_memory(largest_block),
-		Compression::Auto(_) => {
-			let rungs = LADDER
-				.iter()
-				.map(|rung| rung.setting.block_memory(largest_block));
-			rungs.max().expect("the ladder has rungs")
+		Compression::Fixed(fixed) => memory(fixed.codec),
+		Compression::Auto(auto) => {
+			let rungs = auto.preference.rungs().iter();
+			let needs = rungs.map(|rung| memory(rung.setting));
+			needs.max().expect("every preference has rungs")
 		}
 	}
 }
@@ -1109,7 +1132,7 @@ mod tests {
 	fn automatic_compression_keeps_the_memory_of_the_rung_that_keeps_the_most() {
 		let automatic = worker_memory(PackOptions::default().compression, BLOCK);
 
-		let alone = LADDER.iter().map(|rung| {
+		let alone = Preference::NORMAL.rungs().iter().map(|rung| {
 			let fixed = Compression::Fixed(FixedCompression {
 				codec: rung.setting,
 				block_size: BLOCK as u32,

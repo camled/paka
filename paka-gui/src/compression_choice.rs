@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use paka::{CodecSetting, Preference};
+use paka::CodecSetting;
 use windows::core::Result;
 
 use crate::preset::Preset;
@@ -11,7 +11,7 @@ use crate::registry;
 
 /// The registry value that keeps the choice.
 const VALUE: &str = "Compression";
-/// The name of the custom preset, beside the names of the preferences.
+/// The name of the custom preset, beside the levels of the others.
 const CUSTOM_PRESET: &str = "custom";
 const ZSTD: &str = "zstd";
 const LZMA2: &str = "lzma2";
@@ -40,7 +40,7 @@ impl CompressionChoice {
 
 impl fmt::Display for CompressionChoice {
 	/// As it is kept: the preset, the codec with its level and the block size in
-	/// bytes, such as `normal zstd 5 67108864`.
+	/// bytes, such as `a3 zstd 5 67108864`.
 	fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
 		let (codec, level) = match self.codec {
 			CodecSetting::Zstd { level, .. } => (ZSTD, level.to_string()),
@@ -69,24 +69,25 @@ fn parse(text: &str) -> Option<CompressionChoice> {
 		_ => return None,
 	};
 	Some(CompressionChoice {
-		preset: Preset::ALL
-			.into_iter()
-			.find(|&each| preset_name(each) == preset)?,
+		preset: Preset::all().find(|&each| preset_name(each) == preset)?,
 		codec,
 		block_size: block_size.parse().ok()?,
 	})
 }
 
-fn preset_name(preset: Preset) -> &'static str {
-	preset
-		.preference()
-		.as_ref()
-		.map_or(CUSTOM_PRESET, Preference::name)
+/// The level of the preset as the command line takes it, or the name of the custom
+/// one.
+fn preset_name(preset: Preset) -> String {
+	match preset {
+		Preset::Adaptive(preference) => preference.name().to_owned(),
+		Preset::Fixed(level) => level.to_string(),
+		Preset::Custom => CUSTOM_PRESET.to_owned(),
+	}
 }
 
 #[cfg(test)]
 mod tests {
-	use paka::Lzma2Level;
+	use paka::{Lzma2Level, Preference};
 
 	use super::*;
 
@@ -104,9 +105,20 @@ mod tests {
 	#[test]
 	fn a_kept_choice_of_lzma2_reads_back_the_same() {
 		let choice = CompressionChoice {
-			preset: Preset::Strong,
+			preset: Preset::Adaptive(Preference::STRONG),
 			codec: CodecSetting::Lzma2(Lzma2Level::Strong),
 			block_size: 256 << 20,
+		};
+
+		assert_eq!(parse(&choice.to_string()), Some(choice));
+	}
+
+	#[test]
+	fn a_kept_fixed_level_reads_back_the_same() {
+		let choice = CompressionChoice {
+			preset: Preset::Fixed(4),
+			codec: CodecSetting::Zstd { level: 5 },
+			block_size: 64 << 20,
 		};
 
 		assert_eq!(parse(&choice.to_string()), Some(choice));

@@ -10,6 +10,7 @@ use crate::disk_gauge::DiskSpeed;
 use crate::ladder::Rung;
 use crate::progress::BlockReport;
 use crate::regulator::{Compression, PriceRegulator, Tuning};
+use crate::resources::SMALLEST_AUTO_BLOCK;
 
 /// A block whose slices the probe cannot shrink below this share of their size
 /// is packed with the fastest rung, which finds the repeats far apart in it, such
@@ -19,11 +20,19 @@ const INCOMPRESSIBLE: f64 = 0.95;
 /// Packing that takes this many seconds feels to a person no longer than packing
 /// that takes none: the codec takes them for a smaller archive at no cost.
 const UNNOTICED_SECONDS: f64 = 5.0;
-/// The bytes a second of packing has to save for the fast choice, and for the
-/// strong one.
+/// The strongest rung that a block packing unnoticed is compressed with first: it
+/// is as fast as reading the data off most disks, and on some data, such as source
+/// code, the next rung makes larger blocks than it, against what the ladder expects.
+const SOUNDING_RUNG: usize = 1;
+/// A block that the first rung leaves more than this share of is tried with no
+/// other: LZMA2 takes many times as long there as Zstandard, for 3% at most, where
+/// on blocks that compress further it saves a tenth or more.
+const HARDLY_COMPRESSED: f64 = 0.6;
+/// Data that gives each thread at most this many of the smallest blocks is short:
+/// next to nothing is learned before its blocks have their rungs.
+const SHORT_DATA_BLOCKS: f64 = 1.5;
+/// The bytes a second of packing has to save for the fast choice.
 pub(crate) const FAST_RATE: f64 = 300e6;
-pub(crate) const STRONG_RATE: f64 = 1.5e6;
-const END_RATES: [f64; 2] = [FAST_RATE, STRONG_RATE];
 /// The places of the fast choice and of the strong one where the two are kept.
 const FAST: usize = 0;
 const STRONG: usize = 1;
@@ -95,11 +104,17 @@ const WORTH_REDOING: f64 = 2.0;
 pub(crate) struct Tuner {
 	/// The rungs to pick from, from the fastest.
 	rungs: &'static [Rung],
+	/// The bytes a second of packing has to save for the fast choice, and for the
+	/// strong one.
+	end_rates: [f64; 2],
 	/// The share of what the strong choice saves over the fast one to go for.
 	gain_share: f64,
 	threads: f64,
 	/// The bytes each thread packs, of the data given at the start.
 	thread_share: f64,
+	/// The seconds each thread may take where the data is short, unless a speed is
+	/// to be kept.
+	short_data_seconds: Option<f64>,
 	/// The bytes of the blocks not advised yet, with the copies of other files
 	/// not found yet.
 	remaining: f64,
@@ -132,6 +147,9 @@ pub(crate) struct Advice {
 	pub compressibility: f64,
 	/// Whether the class of the block moved to its rung with it.
 	pub moved: bool,
+	/// Whether the rung is only to tell what the block compresses to, for
+	/// [`Tuner::unnoticed_trial`] to pick one from that.
+	is_sounding: bool,
 	/// The rung of the fast choice, for a block shared out to a slower rung: one
 	/// that turns out late may be compressed again with a rung down to it.
 	fast: Option<usize>,
@@ -169,6 +187,7 @@ impl Advice {
 			trial: None,
 			compressibility,
 			moved: false,
+			is_sounding: false,
 			fast: None,
 			done: 0.0,
 		}
@@ -274,20 +293,20 @@ struct Mean {
 }
 
 impl Tuner {
-	/// A tuner picking from `rungs`, at least one, for `total` bytes packed on
-	/// `threads`, at least `min_speed` bytes a second if given.
-	pub fn new(
-		preference: Preference,
-		rungs: &'static [Rung],
-		threads: usize,
-		total: u64,
-		min_speed: Option<u64>,
-	) -> Self {
+	/// A tuner for `total` bytes packed on `threads`, at least `min_speed` bytes a
+	/// second if given.
+	pub fn new(preference: Preference, threads: usize, total: u64, min_speed: Option<u64>) -> Self {
+		let thread_share = total as f64 / threads as f64;
+		let is_short = thread_share <= SHORT_DATA_BLOCKS * SMALLEST_AUTO_BLOCK as f64;
+		let rungs = preference.rungs();
 		Tuner {
 			rungs,
+			end_rates: [FAST_RATE, preference.strong_rate()],
 			gain_share: preference.gain_share(),
 			threads: threads as f64,
-			thread_share: total as f64 / threads as f64,
+			thread_share,
+			short_data_seconds: (is_short && min_speed.is_none())
+				.then(|| preference.short_data_seconds()),
 			remaining: total as f64,
 			copies: Copies::default(),
 			advised: 0.0,
@@ -343,11 +362,14 @@ impl Tuner {
 				self.encode_seconds(block.class, 0, compressibility);
 			self.count(block, 0, 0);
 			Advice::settled(0, compressibility)
-		} else if self.codec_seconds(block, 0) < block.raw_len * self.unnoticed(block.raw_len) {
-			// The fastest rung tells in no time what the block compresses to, which
-			// the probe can miss far: the trial picks the rung from that.
-			self.count(block, 0, 0);
-			Advice::settled(0, compressibility)
+		} else if let Some(rung) = self.sounding_rung(block) {
+			// A fast rung tells in no time what the block compresses to, which the
+			// probe can miss far: the trial picks the rung from that.
+			self.count(block, 0, rung);
+			Advice {
+				is_sounding: true,
+				..Advice::settled(rung, compressibility)
+			}
 		} else {
 			self.next_rung(block)
 		};
@@ -405,13 +427,21 @@ impl Tuner {
 		}
 	}
 
+	/// The strongest of the first rungs that packs a block unnoticed, if any does.
+	fn sounding_rung(&self, block: Block) -> Option<usize> {
+		let unnoticed = block.raw_len * self.unnoticed(block.raw_len);
+		(0..=SOUNDING_RUNG)
+			.rev()
+			.find(|&rung| self.codec_seconds(block, rung) < unnoticed)
+	}
+
 	/// The rung above the one advised to compress a block of `raw_len` bytes with
-	/// as well, once the rung advised compressed it as `own` within the seconds no
-	/// one notices, if the preference picks one: the rung advised was picked by
-	/// the probe alone, which can take data made of long repeats for data that
-	/// hardly compresses, where what the rung advised made of it tells. The rest
-	/// of those seconds is free, and the rungs are expected as much slower as the
-	/// rung advised was, where it was: on some data all of them are.
+	/// as well, if any, once the rung advised compressed it as `own`. The probe can
+	/// take data made of long repeats for data that hardly compresses; what the rung
+	/// advised made of the block tells. Where that rung was slower than expected, the
+	/// rungs above are expected to be as much slower. Only a block that compressed
+	/// well is tried, and of long data only one just sounded or compressed within the
+	/// seconds no one notices.
 	pub fn unnoticed_trial(
 		&self,
 		advice: &Advice,
@@ -420,6 +450,9 @@ impl Tuner {
 	) -> Option<usize> {
 		let raw_len = raw_len as f64;
 		let packed = own.packed_bytes as f64 / raw_len;
+		if packed > HARDLY_COMPRESSED {
+			return None;
+		}
 		let block = Block {
 			raw_len,
 			compressibility: self.rungs[advice.rung].compressibility(packed),
@@ -427,32 +460,65 @@ impl Tuner {
 			read_end: 0.0,
 		};
 		let own_seconds = own.codec_time.as_secs_f64();
-		let left = raw_len * self.unnoticed(raw_len) - own_seconds;
-		if left <= 0.0 {
-			return None;
-		}
 		let slower = (own_seconds / self.codec_seconds(block, advice.rung)).max(1.0);
-		let estimates: Vec<Estimate> = (advice.rung..self.rungs.len())
+		let seconds = |rung: usize| slower * self.codec_seconds(block, rung);
+		match self.short_data_seconds {
+			Some(limit) => {
+				let left = self.block_seconds(block, packed, limit) - own_seconds;
+				(advice.rung + 1..self.rungs.len())
+					.rev()
+					.find(|&rung| seconds(rung) <= left)
+			}
+			None => {
+				let free = raw_len * self.unnoticed(raw_len) - own_seconds;
+				if free <= 0.0 && !advice.is_sounding {
+					return None;
+				}
+				self.priced_rung_above(advice.rung, block, |rung| {
+					(seconds(rung) - free.max(0.0)).max(0.0)
+				})
+			}
+		}
+	}
+
+	/// The seconds a block that compresses to `packed` of its size may take where
+	/// each thread may take `limit`: its part of them, or as long as the disks take
+	/// anyway for the data left.
+	fn block_seconds(&self, block: Block, packed: f64, limit: f64) -> f64 {
+		let part = limit * block.raw_len / block.raw_len.max(self.thread_share);
+		part.max(
+			self.regulator
+				.io_seconds(self.unread(block.raw_len), packed),
+		)
+	}
+
+	/// The rung above `own` that the preference picks for a block that `own`
+	/// compressed already, if any, where the rungs above cost `seconds`.
+	fn priced_rung_above(
+		&self,
+		own: usize,
+		block: Block,
+		seconds: impl Fn(usize) -> f64,
+	) -> Option<usize> {
+		let estimates: Vec<Estimate> = (own..self.rungs.len())
 			.map(|rung| {
-				let seconds = if rung == advice.rung {
-					0.0
-				} else {
-					(slower * self.codec_seconds(block, rung) - left).max(0.0)
-				};
+				let seconds = if rung == own { 0.0 } else { seconds(rung) };
 				let compression = Compression {
-					seconds: seconds / raw_len,
+					seconds: seconds / block.raw_len,
 					size: self.rungs[rung].size(block.compressibility),
 				};
 				self.priced(rung, block, compression)
 			})
 			.collect();
-		let [fast, strong] = END_RATES.map(|rate| choose(estimates.iter().copied(), rate));
+		let [fast, strong] = self
+			.end_rates
+			.map(|rate| choose(estimates.iter().copied(), rate));
 		let size = |rung: usize| estimates[rung].size;
 		let target = size(fast) - self.gain_share * (size(fast) - size(strong));
 		let picked = (fast..=strong.max(fast))
 			.find(|&rung| size(rung) <= target)
 			.unwrap_or(fast);
-		(picked > 0).then_some(advice.rung + picked)
+		(picked > 0).then_some(own + picked)
 	}
 
 	/// Learns from the `headway` of compressing a block when it ends, and moves it
@@ -576,6 +642,7 @@ impl Tuner {
 			trial,
 			compressibility: block.compressibility,
 			moved,
+			is_sounding: false,
 			fast: (trial.is_none() && rung > ends[0] && self.gain_share < 1.0).then_some(ends[0]),
 			done: 0.0,
 		}
@@ -591,7 +658,7 @@ impl Tuner {
 	/// Moves the fast choice or the strong one of a class, by `end`, to the rung
 	/// the estimates promise to be worth more by a margin.
 	fn settle(&mut self, class: usize, end: usize, estimates: &[Estimate]) -> Settled {
-		let rate = END_RATES[end];
+		let rate = self.end_rates[end];
 		let best = choose(estimates.iter().copied(), rate);
 		let settled = &mut self.classes[class].ends[end];
 		let from = *settled.get_or_insert(best);
@@ -1147,6 +1214,7 @@ pub(crate) fn class_of(compressibility: f64) -> usize {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::codec::Lzma2Level;
 	use crate::ladder::LADDER;
 
 	/// A block too large to pack unnoticed.
@@ -1180,12 +1248,12 @@ mod tests {
 	}
 
 	fn tuner(preference: Preference, total: u64) -> Tuner {
-		Tuner::new(preference, &LADDER, 8, total, None)
+		Tuner::new(preference, 8, total, None)
 	}
 
 	#[test]
 	fn an_incompressible_block_takes_the_fastest_rung() {
-		let mut tuner = tuner(Preference::Strong, 1 << 40);
+		let mut tuner = tuner(Preference::STRONG, 1 << 40);
 
 		let advice = tuner.advise(BLOCK as u64, 1.0, Duration::ZERO);
 
@@ -1241,7 +1309,7 @@ mod tests {
 
 	#[test]
 	fn where_the_ladder_is_right_a_class_keeps_its_rung() {
-		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		let mut tuner = tuner(Preference::STRONG, ENDLESS);
 
 		let rungs = rungs(&pack(&mut tuner, 64, &as_measured(0.2)));
 
@@ -1250,8 +1318,8 @@ mod tests {
 
 	#[test]
 	fn a_class_where_stronger_rungs_pay_off_more_moves_up_the_ladder() {
-		let mut tuner = tuner(Preference::Normal, ENDLESS);
-		let first = first_rung(Preference::Normal, 0.45);
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
+		let first = first_rung(Preference::NORMAL, 0.45);
 		let world = World {
 			compressibility: 0.45,
 			// The stronger rungs make a quarter of the size the ladder expects.
@@ -1271,8 +1339,8 @@ mod tests {
 
 	#[test]
 	fn a_slower_computer_takes_faster_rungs() {
-		let mut tuner = tuner(Preference::Strong, ENDLESS);
-		let first = first_rung(Preference::Strong, 0.2);
+		let mut tuner = tuner(Preference::STRONG, ENDLESS);
+		let first = first_rung(Preference::STRONG, 0.2);
 		let world = World {
 			slowness: 20.0,
 			..as_measured(0.2)
@@ -1285,18 +1353,18 @@ mod tests {
 
 	#[test]
 	fn a_computer_measured_slower_takes_faster_rungs_from_the_first_block() {
-		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		let mut tuner = tuner(Preference::STRONG, ENDLESS);
 		tuner.learn_pace(20.0);
 
 		let advice = tuner.advise(BLOCK as u64, 0.2, Duration::ZERO);
 
-		assert!(advice.rung < first_rung(Preference::Strong, 0.2));
+		assert!(advice.rung < first_rung(Preference::STRONG, 0.2));
 	}
 
-	/// The first round of long data under the good preference: the tuner, and
+	/// The first round of long data under the normal preference: the tuner, and
 	/// the blocks it shared out to the slower of two rungs.
 	fn first_round_shared_out() -> (Tuner, Vec<Advice>) {
-		let mut tuner = tuner(Preference::Good, 64 * BLOCK as u64);
+		let mut tuner = tuner(Preference::NORMAL, 64 * BLOCK as u64);
 		let advices: Vec<Advice> = (0..8)
 			.map(|_| tuner.advise(BLOCK as u64, 0.3, Duration::ZERO))
 			.filter(|advice| advice.fast.is_some())
@@ -1366,8 +1434,8 @@ mod tests {
 
 	#[test]
 	fn a_slow_archive_takes_stronger_rungs() {
-		let mut tuner = tuner(Preference::Fast, ENDLESS);
-		let first = first_rung(Preference::Fast, 0.3);
+		let mut tuner = tuner(Preference::FAST, ENDLESS);
+		let first = first_rung(Preference::FAST, 0.3);
 		let world = World {
 			archive_speed: 20e6,
 			..as_measured(0.3)
@@ -1380,7 +1448,7 @@ mod tests {
 
 	#[test]
 	fn what_a_class_learned_leaves_other_classes_alone() {
-		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		let mut tuner = tuner(Preference::STRONG, ENDLESS);
 		let other = *rungs(&pack(&mut tuner, 16, &as_measured(0.6)))
 			.last()
 			.unwrap();
@@ -1397,7 +1465,7 @@ mod tests {
 
 	#[test]
 	fn what_a_class_learned_of_its_new_blocks_outweighs_its_old_ones() {
-		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		let mut tuner = tuner(Preference::STRONG, ENDLESS);
 		let old = World {
 			compressibility: 0.2,
 			size_truth: |_| 0.5,
@@ -1416,7 +1484,7 @@ mod tests {
 	/// over what the ladder expects, once it packed `blocks` blocks compressing to
 	/// 0.45 on a computer four times as fast as the ladder's.
 	fn time_expected_beside_a_fast_class(blocks: usize) -> f64 {
-		let mut tuner = tuner(Preference::Strong, ENDLESS);
+		let mut tuner = tuner(Preference::STRONG, ENDLESS);
 		let world = World {
 			slowness: 0.25,
 			..as_measured(0.45)
@@ -1441,12 +1509,12 @@ mod tests {
 		assert!(many < one, "{one} {many}");
 	}
 
-	/// The rungs good takes for eight blocks compressing to 0.45 that are read
+	/// The rungs normal takes for eight blocks compressing to 0.45 that are read
 	/// late, after 32 blocks that compress to 0.1 and pack much faster, with
 	/// `left` blocks to pack after them.
 	fn rungs_of_slow_blocks_after_fast_ones(left: usize) -> Vec<usize> {
 		let total = (32 + 8 + left) * BLOCK;
-		let mut tuner = tuner(Preference::Good, total as u64);
+		let mut tuner = tuner(Preference::NORMAL, total as u64);
 		pack(&mut tuner, 32, &as_measured(0.1));
 		(0..8)
 			.map(|_| {
@@ -1487,24 +1555,21 @@ mod tests {
 		sizes.sum::<f64>() / (blocks * worlds.len()) as f64
 	}
 
-	/// The shares of what strong saves over fast that normal and good save, given
-	/// the sizes the four preferences pack to.
-	fn saved_shares(sizes: [f64; 4]) -> [f64; 2] {
-		let [fast, normal, good, strong] = sizes;
-		assert!(fast > strong, "{fast} {strong}");
-		[normal, good].map(|packed| (fast - packed) / (fast - strong))
-	}
-
-	fn assert_even_shares(shares: [f64; 2]) {
-		let [normal, good] = shares;
-		assert!((normal - 1.0 / 3.0).abs() < 0.05, "{normal}");
-		assert!((good - 2.0 / 3.0).abs() < 0.05, "{good}");
+	/// Checks that levels 1 to 4 save more by even steps, and level 5 the most, given
+	/// the sizes the levels pack to.
+	fn assert_even_steps(sizes: [f64; 5]) {
+		let [first, second, third, fourth, fifth] = sizes;
+		assert!(first > fourth && fourth > fifth, "{sizes:?}");
+		let shares = [second, third].map(|size| (first - size) / (first - fourth));
+		for (share, expected) in shares.into_iter().zip([1.0 / 3.0, 2.0 / 3.0]) {
+			assert!((share - expected).abs() < 0.05, "{shares:?}");
+		}
 	}
 
 	/// The rungs of the first block of every thread, all read at once, where the
 	/// data is `rounds` such rounds of blocks.
 	fn rungs_of_the_first_round(rounds: usize) -> Vec<usize> {
-		let mut tuner = tuner(Preference::Normal, (rounds * 8 * BLOCK) as u64);
+		let mut tuner = tuner(Preference::NORMAL, (rounds * 8 * BLOCK) as u64);
 		(0..8)
 			.map(|_| tuner.advise(BLOCK as u64, 0.6, Duration::ZERO).rung)
 			.collect()
@@ -1525,18 +1590,18 @@ mod tests {
 	}
 
 	#[test]
-	fn the_preferences_in_between_save_even_shares_of_what_strong_saves_over_fast() {
+	fn levels_1_to_4_save_more_by_even_steps_and_level_5_the_most() {
 		let worlds = [as_measured(0.2)];
 
 		let sizes = Preference::ALL.map(|preference| packed_size(preference, ENDLESS, 96, &worlds));
 
-		assert_even_shares(saved_shares(sizes));
+		assert_even_steps(sizes);
 	}
 
 	#[test]
 	fn the_blocks_that_end_packing_take_the_faster_rung_of_a_preference_in_between() {
 		let blocks = 96;
-		let mut tuner = tuner(Preference::Normal, (blocks * BLOCK) as u64);
+		let mut tuner = tuner(Preference::NORMAL, (blocks * BLOCK) as u64);
 
 		let rungs = rungs(&pack(&mut tuner, blocks, &as_measured(0.2)));
 
@@ -1554,7 +1619,7 @@ mod tests {
 	) -> Vec<usize> {
 		let blocks = 96;
 		let packed = (blocks * BLOCK) as u64;
-		let mut tuner = tuner(Preference::Normal, (1 + spare) * packed);
+		let mut tuner = tuner(Preference::NORMAL, (1 + spare) * packed);
 		tuner.expect_copies(spare * packed);
 		settle(&mut tuner, packed);
 		rungs(&pack(&mut tuner, blocks, &as_measured(0.2)))
@@ -1589,7 +1654,7 @@ mod tests {
 		let sizes =
 			Preference::ALL.map(|preference| packed_size(preference, total, blocks, &worlds));
 
-		assert_even_shares(saved_shares(sizes));
+		assert_even_steps(sizes);
 	}
 
 	#[test]
@@ -1602,12 +1667,12 @@ mod tests {
 
 		let sizes = Preference::ALL.map(|preference| packed_size(preference, ENDLESS, 48, &worlds));
 
-		assert_even_shares(saved_shares(sizes));
+		assert_even_steps(sizes);
 	}
 
 	#[test]
 	fn long_data_tries_neighbouring_rungs() {
-		let mut tuner = tuner(Preference::Normal, ENDLESS);
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
 
 		let advices = pack(&mut tuner, 16, &as_measured(0.2));
 
@@ -1616,7 +1681,7 @@ mod tests {
 
 	#[test]
 	fn a_class_tries_a_neighbouring_rung_every_eight_of_its_blocks() {
-		let mut tuner = tuner(Preference::Normal, ENDLESS);
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
 		pack(&mut tuner, 16, &as_measured(0.2));
 
 		let advices = pack(&mut tuner, 64, &as_measured(0.2));
@@ -1630,7 +1695,7 @@ mod tests {
 
 	#[test]
 	fn a_trial_that_would_hold_up_the_end_of_packing_is_not_made() {
-		let mut tuner = tuner(Preference::Normal, 8 * BLOCK as u64);
+		let mut tuner = tuner(Preference::NORMAL, 8 * BLOCK as u64);
 
 		let advices = pack(&mut tuner, 8, &as_measured(0.2));
 
@@ -1639,7 +1704,7 @@ mod tests {
 
 	#[test]
 	fn a_trial_longer_than_packing_has_left_at_the_speed_it_kept_is_not_made() {
-		let mut tuner = tuner(Preference::Normal, ENDLESS);
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
 		let first = tuner.advise(BLOCK as u64, 0.2, Duration::ZERO);
 		let measurement = Measurement {
 			packed_bytes: BLOCK as u64 / 5,
@@ -1663,7 +1728,7 @@ mod tests {
 	fn a_trial_above_too_slow_to_make_leaves_the_trials_below() {
 		// Long enough data to try the faster rung below, too short for the slower
 		// one above.
-		let mut tuner = tuner(Preference::Strong, 48 * BLOCK as u64);
+		let mut tuner = tuner(Preference::STRONG, 48 * BLOCK as u64);
 
 		let advices = pack(&mut tuner, 16, &as_measured(0.2));
 
@@ -1693,7 +1758,7 @@ mod tests {
 
 	#[test]
 	fn blocks_that_hardly_compress_teach_nothing_of_data_that_compresses() {
-		let mut tuner = tuner(Preference::Normal, ENDLESS);
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
 		let world = World {
 			slowness: 0.25,
 			..as_measured(0.99)
@@ -1702,23 +1767,67 @@ mod tests {
 
 		let other = tuner.advise(BLOCK as u64, 0.45, Duration::ZERO).rung;
 
-		assert_eq!(other, first_rung(Preference::Normal, 0.45));
+		assert_eq!(other, first_rung(Preference::NORMAL, 0.45));
 	}
 
 	#[test]
-	fn a_block_that_packs_unnoticed_takes_the_fastest_rung_first() {
+	fn a_block_that_packs_unnoticed_takes_zstandard_9_first() {
 		for preference in Preference::ALL {
 			let mut tuner = tuner(preference, SMALL_BLOCK);
 
 			let advice = tuner.advise(SMALL_BLOCK, 0.3, Duration::ZERO);
 
-			assert_eq!(advice.rung, 0, "{preference:?}");
+			assert_eq!(
+				tuner.setting(advice.rung),
+				CodecSetting::Zstd { level: 9 },
+				"{preference:?}"
+			);
 		}
+	}
+
+	/// The rung every preference tries on a block of short data that ZSTD 9 packed
+	/// as fast as expected, once `prepare` told the tuner more.
+	fn rungs_tried_on_short_data(prepare: fn(&mut Tuner)) -> Vec<Option<usize>> {
+		let raw_len = 64 << 20;
+		let compressibility = 0.45;
+		Preference::ALL
+			.into_iter()
+			.map(|preference| {
+				let mut tuner = tuner(preference, raw_len);
+				prepare(&mut tuner);
+				let advice = tuner.advise(raw_len, compressibility, Duration::ZERO);
+				let rung = &LADDER[advice.rung];
+				let own = Measurement {
+					packed_bytes: (raw_len as f64 * rung.size(compressibility)) as u64,
+					codec_time: Duration::from_secs_f64(
+						raw_len as f64 * rung.encode_seconds(compressibility),
+					),
+				};
+				tuner.unnoticed_trial(&advice, raw_len, own)
+			})
+			.collect()
+	}
+
+	#[test]
+	fn a_block_of_short_data_is_tried_with_the_stronger_a_rung_the_longer_the_level_gives_it() {
+		let tried = rungs_tried_on_short_data(|_| {});
+
+		assert!(tried.is_sorted(), "{tried:?}");
+		assert!(tried[0] < tried[2] && tried[2] < tried[4], "{tried:?}");
+	}
+
+	#[test]
+	fn a_computer_measured_slower_tries_weaker_rungs_on_short_data() {
+		let tried = rungs_tried_on_short_data(|_| {});
+
+		let slower = rungs_tried_on_short_data(|tuner| tuner.learn_pace(3.0));
+
+		assert!(slower.last() < tried.last(), "{tried:?} {slower:?}");
 	}
 
 	#[test]
 	fn data_that_the_strongest_rung_packs_unnoticed_is_tried_with_it() {
-		let mut tuner = tuner(Preference::Fast, 1 << 20);
+		let mut tuner = tuner(Preference::FAST, 1 << 20);
 		let advice = tuner.advise(1 << 20, 0.3, Duration::ZERO);
 		let own = Measurement {
 			packed_bytes: (1 << 20) / 4,
@@ -1727,12 +1836,12 @@ mod tests {
 
 		let trial = tuner.unnoticed_trial(&advice, 1 << 20, own);
 
-		assert_eq!(trial, Some(LADDER.len() - 1));
+		assert_eq!(trial, Some(Preference::FAST.rungs().len() - 1));
 	}
 
 	#[test]
 	fn a_block_packed_small_and_quickly_is_tried_with_a_stronger_rung() {
-		let mut tuner = tuner(Preference::Fast, SMALL_BLOCK);
+		let mut tuner = tuner(Preference::FAST, SMALL_BLOCK);
 		let advice = tuner.advise(SMALL_BLOCK, 0.5, Duration::ZERO);
 		let own = Measurement {
 			packed_bytes: SMALL_BLOCK / 25,
@@ -1749,7 +1858,7 @@ mod tests {
 
 	#[test]
 	fn a_block_that_took_the_unnoticed_seconds_is_tried_with_no_other_rung() {
-		let mut tuner = tuner(Preference::Fast, SMALL_BLOCK);
+		let mut tuner = tuner(Preference::FAST, SMALL_BLOCK);
 		let advice = tuner.advise(SMALL_BLOCK, 0.5, Duration::ZERO);
 		let own = Measurement {
 			packed_bytes: SMALL_BLOCK / 25,
@@ -1759,6 +1868,64 @@ mod tests {
 		let trial = tuner.unnoticed_trial(&advice, SMALL_BLOCK, own);
 
 		assert_eq!(trial, None);
+	}
+
+	/// The rung that the normal preference tries on a block compressing to 0.3, of
+	/// data of `total` bytes, once the rung advised packed it `slowness` times
+	/// slower than the ladder says, past the seconds no one notices.
+	fn rung_tried_after_a_slow_one(raw_len: u64, total: u64, slowness: f64) -> Option<usize> {
+		let mut tuner = tuner(Preference::NORMAL, total);
+		let advice = tuner.advise(raw_len, 0.3, Duration::ZERO);
+		let rung = &LADDER[advice.rung];
+		let seconds = slowness * raw_len as f64 * rung.encode_seconds(0.3);
+		assert!(seconds > raw_len as f64 * tuner.unnoticed(raw_len as f64));
+		let own = Measurement {
+			packed_bytes: (raw_len as f64 * rung.size(0.3)) as u64,
+			codec_time: Duration::from_secs_f64(seconds),
+		};
+		tuner.unnoticed_trial(&advice, raw_len, own)
+	}
+
+	#[test]
+	fn a_block_sounded_slower_than_expected_is_still_tried_with_a_stronger_rung() {
+		let trial = rung_tried_after_a_slow_one(64 << 20, 3 << 29, 1.5);
+
+		assert!(trial > Some(SOUNDING_RUNG), "{trial:?}");
+	}
+
+	#[test]
+	fn a_block_given_its_rung_by_what_was_learned_is_compressed_once() {
+		let trial = rung_tried_after_a_slow_one(BLOCK as u64, ENDLESS, 1.0);
+
+		assert_eq!(trial, None);
+	}
+
+	#[test]
+	fn the_strongest_preference_alone_takes_the_strongest_lzma2() {
+		let strongest = CodecSetting::Lzma2(Lzma2Level::Maximum);
+		for compressibility in [0.2, 0.3, 0.5] {
+			let settings = Preference::ALL
+				.map(|preference| LADDER[first_rung(preference, compressibility)].setting);
+
+			assert_eq!(settings[4], strongest, "{compressibility}");
+			assert!(!settings[..4].contains(&strongest), "{settings:?}");
+		}
+	}
+
+	#[test]
+	fn a_block_that_the_first_rung_hardly_compressed_is_tried_with_no_other() {
+		let mut tuner = tuner(Preference::STRONG, SMALL_BLOCK);
+		let advice = tuner.advise(SMALL_BLOCK, 0.5, Duration::ZERO);
+		let trial_once_packed_to = |share: f64| {
+			let own = Measurement {
+				packed_bytes: (SMALL_BLOCK as f64 * share) as u64,
+				codec_time: Duration::from_millis(100),
+			};
+			tuner.unnoticed_trial(&advice, SMALL_BLOCK, own)
+		};
+
+		assert!(trial_once_packed_to(0.55).is_some());
+		assert_eq!(trial_once_packed_to(0.65), None);
 	}
 
 	#[test]

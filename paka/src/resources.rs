@@ -7,7 +7,7 @@ use crate::win32;
 
 /// Blocks no smaller than this: a smaller one misses the repeats that lie farther
 /// apart, and saves a small archive a second at most.
-const SMALLEST_AUTO_BLOCK: u64 = 64 << 20;
+pub(crate) const SMALLEST_AUTO_BLOCK: u64 = 64 << 20;
 const POISONED: &str = "a packing thread panicked while holding the memory of the codecs";
 
 /// The memory packing may take: four fifths of what is available, the rest is left

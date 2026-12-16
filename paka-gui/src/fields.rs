@@ -58,8 +58,7 @@ pub struct ChoiceField<T> {
 	label: Control,
 	list: Control,
 	values: Vec<T>,
-	/// The position of the value while the list shows that it is chosen
-	/// automatically instead.
+	/// The position of the value while the list shows another text in its place.
 	kept: Cell<Option<usize>>,
 }
 
@@ -127,17 +126,18 @@ impl<T: Copy + PartialEq> ChoiceField<T> {
 		self.values[position]
 	}
 
-	/// Shows "Auto" in place of the value, which the field keeps: the value is
-	/// chosen for the user.
-	pub fn show_automatic(&self) {
-		if self.kept.get().is_none() {
-			self.kept.set(Some(self.list.picked()));
-			self.list.add_choice(&Text::Automatic.load());
-			self.list.pick(self.values.len());
+	/// Shows `text` in place of the value, which the field keeps: the value is not
+	/// the user's to choose.
+	pub fn show_instead(&self, text: &str) {
+		match self.kept.get() {
+			Some(_) => self.list.remove_choice(self.values.len()),
+			None => self.kept.set(Some(self.list.picked())),
 		}
+		self.list.add_choice(text);
+		self.list.pick(self.values.len());
 	}
 
-	/// Shows the value kept while the list showed "Auto".
+	/// Shows the value kept while the list showed another text.
 	pub fn show_value(&self) {
 		if let Some(position) = self.kept.take() {
 			self.list.remove_choice(self.values.len());

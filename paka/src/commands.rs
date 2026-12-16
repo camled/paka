@@ -53,21 +53,21 @@ Options of extract:
                            puts the extracted files in their place; default skip
 
 Options of pack:
-      --prefer P           how the codec of each block is chosen from its data:
-                           fast, normal, good or strong, from the fastest packing to
-                           the smallest archive; default normal
-      --min-speed SIZE     keep packing at SIZE a second at least, at the cost of
-                           the size of the archive
-  Fixed compression: any of the following sets the same codec for every block
-  -c, --codec C            zstd, or lzma: on data such as databases archives half
-                           the size, several times slower to pack and to extract;
-                           default zstd
-  -l, --level L            for zstd from {} (fastest) to {} (strongest), default 5;
-                           for lzma fast, normal, strong or max, default normal
-  -b, --block SIZE         files shorter than SIZE share blocks of up to SIZE, longer
-                           ones are cut into blocks of SIZE; smaller blocks make one
-                           file faster to extract, larger ones compress better;
-                           from {} to {}, default {}
+  -l, --level L            a1 to a5: adaptive, the codec of each block chosen from
+                           its data, from the fastest packing (a1) to the smallest
+                           archive (a5); 1 to 5: fixed, one codec for every block,
+                           from ZSTD 5 (1) to LZMA2 at its strongest (5); default a3
+      --min-speed SIZE     with an adaptive level, keep packing at SIZE a second
+                           at least, at the cost of the size of the archive
+  -c, --codec C[:L]        one codec for every block, at a level of one's own: zstd
+                           from {} (fastest) to {} (strongest), default 5; or lzma,
+                           smaller archives slower to pack and to extract, at fast,
+                           normal, strong or max, default normal; e.g. zstd:9
+  -b, --block SIZE         with a fixed level or a codec, files shorter than SIZE
+                           share blocks of up to SIZE, longer ones are cut into
+                           blocks of SIZE; smaller blocks make one file faster to
+                           extract, larger ones compress better; from {} to {},
+                           default {} for a codec of one's own
   SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed",

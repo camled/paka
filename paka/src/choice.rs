@@ -8,58 +8,79 @@ use std::time::Duration;
 use crate::codec::CodecSetting;
 use crate::disk_gauge::DiskSpeed;
 use crate::error::Error;
+use crate::ladder::{LADDER, Rung};
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
 use crate::tuner::{Advice, Headway, Measurement, Tuner};
 
 const POISONED: &str = "a packing thread panicked while holding the tuner";
 
-/// How the automatic choice weighs the time packing takes against the size of the
-/// archive: the two in between are even steps from the fast choice to the strong
-/// one on any kind of data, which no price of a second gives.
+/// How the adaptive choice weighs the time packing takes against the size of the
+/// archive, by its level from 1 to 5. Level 1 prices a second of packing at 300 MB
+/// saved. Levels 2 to 4 save a quarter, half and three quarters of what pricing it
+/// at 1.5 MB saves over that, on any kind of data, which no price of a second
+/// gives. Level 5 prices it at 0.3 MB, and alone goes up to the strongest LZMA2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Preference {
-	/// A second of packing has to save 300 MB.
-	Fast,
-	/// Saves a third of what the strong choice saves over the fast one, in the
-	/// least time that takes.
-	Normal,
-	/// Saves two thirds of what the strong choice saves over the fast one, in the
-	/// least time that takes.
-	Good,
-	/// A second of packing has to save 1.5 MB. Past it a second saves too little on
-	/// any kind of data to be worth it; the smallest archive at any cost of time is
-	/// what the fixed settings are for.
-	Strong,
+pub struct Preference {
+	level: u8,
 }
 
 impl Preference {
+	pub const FAST: Preference = Preference { level: 1 };
+	pub const NORMAL: Preference = Preference { level: 3 };
+	pub const STRONG: Preference = Preference { level: 5 };
 	/// Every preference, from fastest to strongest.
-	pub const ALL: [Preference; 4] = [
-		Preference::Fast,
-		Preference::Normal,
-		Preference::Good,
-		Preference::Strong,
+	pub const ALL: [Preference; 5] = [
+		Preference::FAST,
+		Preference { level: 2 },
+		Preference::NORMAL,
+		Preference { level: 4 },
+		Preference::STRONG,
 	];
+	const NAMES: [&str; 5] = ["a1", "a2", "a3", "a4", "a5"];
 
-	/// The name a preference goes by on the command line.
+	/// The level, from 1, the fastest, to 5, the strongest.
+	pub fn level(&self) -> u8 {
+		self.level
+	}
+
+	/// The name a preference goes by on the command line: `a` and its level.
 	pub fn name(&self) -> &'static str {
-		match self {
-			Preference::Fast => "fast",
-			Preference::Normal => "normal",
-			Preference::Good => "good",
-			Preference::Strong => "strong",
+		Preference::NAMES[usize::from(self.level - 1)]
+	}
+
+	/// The rungs to pick from.
+	pub(crate) fn rungs(&self) -> &'static [Rung] {
+		match self.level {
+			1..=4 => &LADDER[..LADDER.len() - 1],
+			_ => &LADDER,
+		}
+	}
+
+	/// The bytes a second of packing has to save for the strong choice, which
+	/// [`Preference::gain_share`] counts from.
+	pub(crate) fn strong_rate(&self) -> f64 {
+		match self.level {
+			1..=4 => 1.5e6,
+			_ => 0.3e6,
 		}
 	}
 
 	/// The share of what the strong choice saves over the fast one that the
 	/// preference goes for.
 	pub(crate) fn gain_share(&self) -> f64 {
-		match self {
-			Preference::Fast => 0.0,
-			Preference::Normal => 1.0 / 3.0,
-			Preference::Good => 2.0 / 3.0,
-			Preference::Strong => 1.0,
+		f64::from(self.level - 1) / f64::from(Preference::STRONG.level - 1)
+	}
+
+	/// The seconds a thread may take for its share of data so short that every block
+	/// gets its setting before any is learned from.
+	pub(crate) fn short_data_seconds(&self) -> f64 {
+		match self.level {
+			1 => 5.0,
+			2 => 8.0,
+			3 => 12.0,
+			4 => 16.0,
+			_ => 60.0,
 		}
 	}
 
@@ -67,10 +88,10 @@ impl Preference {
 	/// together: fewer for the stronger preferences, whose larger blocks save more
 	/// than the threads finishing apart costs them.
 	pub(crate) fn blocks_per_thread(&self) -> u64 {
-		match self {
-			Preference::Fast => 4,
-			Preference::Normal => 3,
-			Preference::Good | Preference::Strong => 2,
+		match self.level {
+			1 => 4,
+			2 | 3 => 3,
+			_ => 2,
 		}
 	}
 
@@ -78,9 +99,9 @@ impl Preference {
 	/// LZMA2, which finds no more in a block past twice its dictionary, while fewer
 	/// blocks leave threads idle at the end.
 	pub(crate) fn largest_block(&self) -> usize {
-		match self {
-			Preference::Fast | Preference::Normal => 256 << 20,
-			Preference::Good | Preference::Strong => 128 << 20,
+		match self.level {
+			1..=3 => 256 << 20,
+			_ => 128 << 20,
 		}
 	}
 }
@@ -100,9 +121,7 @@ impl FromStr for Preference {
 			.into_iter()
 			.find(|preference| preference.name() == text)
 			.ok_or_else(|| {
-				Error::argument(format!(
-					"Unknown preference: {text}; expected fast, normal, good or strong"
-				))
+				Error::argument(format!("Unknown adaptive level: {text}; expected a1 to a5"))
 			})
 	}
 }

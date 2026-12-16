@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paka::{
-	AutoCompression, CodecSetting, Compression, FixedCompression, Lzma2Level, PackMemory,
-	PackOptions, PackTask, Task,
+	CodecSetting, Compression, FixedCompression, Lzma2Level, PackMemory, PackOptions, PackTask,
+	Preference, Task,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{BN_CLICKED, CBN_SELCHANGE};
@@ -42,10 +42,10 @@ const ZSTD_LEVELS: [i32; 6] = [1, 3, 5, 9, 15, 19];
 /// The block sizes to pick from, in bytes; that of the custom preset among them.
 const BLOCK_SIZES: [u32; 5] = [1 << 20, 4 << 20, 16 << 20, 64 << 20, 256 << 20];
 const MEBIBYTE: u32 = 1 << 20;
-/// What the window offers before the user picks anything: the normal preset, and
-/// the settings of the custom one.
+/// What the window offers before the user picks anything: adaptive level 3,
+/// and the settings of the custom preset.
 const FIRST_CHOICE: CompressionChoice = CompressionChoice {
-	preset: Preset::Normal,
+	preset: Preset::Adaptive(Preference::NORMAL),
 	codec: CUSTOM.codec,
 	block_size: CUSTOM.block_size,
 };
@@ -124,7 +124,7 @@ fn remembered_choice() -> CompressionChoice {
 /// The presets, that of the first choice picked.
 fn preset_choices() -> Choices<Preset> {
 	Choices {
-		values: Preset::ALL.to_vec(),
+		values: Preset::all().collect(),
 		name: Preset::name,
 		picked: FIRST_CHOICE.preset,
 	}
@@ -145,9 +145,13 @@ fn codec_choices() -> Choices<CodecSetting> {
 fn block_choices() -> Choices<u32> {
 	Choices {
 		values: BLOCK_SIZES.to_vec(),
-		name: |size| format!("{} MB", size / MEBIBYTE),
+		name: block_size_name,
 		picked: FIRST_CHOICE.block_size,
 	}
+}
+
+fn block_size_name(size: u32) -> String {
+	format!("{} MB", size / MEBIBYTE)
 }
 
 struct AddForm {
@@ -192,17 +196,27 @@ impl AddForm {
 		self.block_size.set_enabled(is_custom);
 	}
 
-	/// Shows the settings of every block with the custom preset picked, and "Auto"
-	/// in their place with any other: Paka chooses them for each archive.
+	/// Shows the settings of every block: the user's with the custom preset picked,
+	/// those of a fixed level with it, and "Auto" with an adaptive one, for which
+	/// Paka chooses them block by block.
 	fn show_fixed_settings(&self) {
-		let is_custom = self.preset.value() == Preset::Custom;
-		if is_custom {
-			self.codec.show_value();
-			self.block_size.show_value();
-		} else {
-			self.codec.show_automatic();
-			self.block_size.show_automatic();
-		}
+		let (codec, block_size) = match self.preset.value().compression() {
+			None => {
+				self.codec.show_value();
+				self.block_size.show_value();
+				return;
+			}
+			Some(Compression::Fixed(fixed)) => (
+				preset::setting_name(fixed.codec),
+				block_size_name(fixed.block_size),
+			),
+			Some(Compression::Auto(_)) => {
+				let automatic = Text::Automatic.load();
+				(automatic.clone(), automatic)
+			}
+		};
+		self.codec.show_instead(&codec);
+		self.block_size.show_instead(&block_size);
 	}
 
 	fn show_memory(&self) {
@@ -230,16 +244,12 @@ impl AddForm {
 	}
 
 	fn compression(&self) -> Compression {
-		match self.preset.value().preference() {
-			Some(preference) => Compression::Auto(AutoCompression {
-				preference,
-				min_speed: None,
-			}),
-			None => Compression::Fixed(FixedCompression {
+		self.preset.value().compression().unwrap_or_else(|| {
+			Compression::Fixed(FixedCompression {
 				codec: self.codec.value(),
 				block_size: self.block_size.value(),
-			}),
-		}
+			})
+		})
 	}
 }
 

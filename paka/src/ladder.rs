@@ -42,8 +42,10 @@ pub(crate) struct Rung {
 /// The rungs, from the fastest to the strongest: each one compresses better than
 /// the one before, and more slowly. No Zstandard level 3: twice as fast as level 5,
 /// which is a few seconds where the disks are fast and nothing where they hold
-/// packing up, for an archive 3% larger.
-pub(crate) const LADDER: [Rung; 5] = [
+/// packing up, for an archive 3% larger. The figures of the last rung come from those
+/// of the one before, and from how much smaller and slower it packed six sets of
+/// data; those of the others were measured block by block.
+pub(crate) const LADDER: [Rung; 6] = [
 	Rung {
 		setting: CodecSetting::Zstd { level: 5 },
 		size_exponent: 1.243,
@@ -88,6 +90,15 @@ pub(crate) const LADDER: [Rung; 5] = [
 		time_exponent: 1.02,
 		incompressible_speed: 2.3 * MIB,
 		decode_speed: 261.0 * MIB,
+	},
+	Rung {
+		setting: CodecSetting::Lzma2(Lzma2Level::Maximum),
+		size_exponent: 1.868,
+		size_curvature: 0.001,
+		encode_speed: 4.0 * MIB,
+		time_exponent: 1.02,
+		incompressible_speed: 2.2 * MIB,
+		decode_speed: 262.0 * MIB,
 	},
 ];
 
