@@ -18,7 +18,7 @@ use crate::workers;
 const MIN_LEN: u64 = 64 << 10;
 /// The beginning of a file is compared first: files of the same length mostly differ
 /// in it, and those are not read further.
-const BEGINNING_LEN: u64 = 64 << 10;
+pub(crate) const BEGINNING_LEN: u64 = 64 << 10;
 /// How much of a file is read at once. Comparing reads past the system's cache,
 /// which makes the disks give their most only with large reads: a mebibyte at
 /// once gave half as much again as 64 KiB through the cache, while the progress of
