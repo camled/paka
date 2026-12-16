@@ -14,6 +14,9 @@ const POISONED: &str = "a thread panicked while recording how packing goes";
 pub enum Stage {
 	/// Enumerating the source files.
 	Scanning,
+	/// Reading the files to find those that share contents, which are packed next to
+	/// each other.
+	Arranging,
 	/// Reading, compressing and writing blocks.
 	Packing,
 	/// Writing the archive index.
@@ -22,8 +25,9 @@ pub enum Stage {
 	Extracting,
 }
 
-const STAGES: [Stage; 4] = [
+const STAGES: [Stage; 5] = [
 	Stage::Scanning,
+	Stage::Arranging,
 	Stage::Packing,
 	Stage::Indexing,
 	Stage::Extracting,
@@ -40,6 +44,8 @@ pub struct Counters {
 	pub files_total: u64,
 	/// Files processed; when extracting, files written.
 	pub files_done: u64,
+	/// The files gone through before packing, to find those that share contents.
+	pub arranging: Work,
 	/// Bytes of file data to process; when packing, less the duplicates once they
 	/// are found, which are stored with another file without being read again.
 	pub bytes_total: u64,
@@ -79,9 +85,12 @@ pub struct Counters {
 impl Counters {
 	/// What the current stage has gone through of the bytes of file data it has to.
 	pub fn stage_work(&self) -> Work {
-		Work {
-			done: self.bytes_done,
-			total: self.bytes_total,
+		match self.stage {
+			Stage::Arranging => self.arranging,
+			_ => Work {
+				done: self.bytes_done,
+				total: self.bytes_total,
+			},
 		}
 	}
 }
@@ -113,6 +122,8 @@ pub struct Progress {
 	threads: AtomicU32,
 	files_total: AtomicU64,
 	files_done: AtomicU64,
+	bytes_to_arrange: AtomicU64,
+	bytes_arranged: AtomicU64,
 	bytes_total: AtomicU64,
 	bytes_done: AtomicU64,
 	packed_bytes: AtomicU64,
@@ -202,6 +213,10 @@ impl Progress {
 			threads: self.threads.load(Relaxed),
 			files_total: self.files_total.load(Relaxed),
 			files_done: self.files_done.load(Relaxed),
+			arranging: Work {
+				done: self.bytes_arranged.load(Relaxed),
+				total: self.bytes_to_arrange.load(Relaxed),
+			},
 			bytes_total: self.bytes_total.load(Relaxed),
 			bytes_done: self.bytes_done.load(Relaxed),
 			packed_bytes: self.packed_bytes.load(Relaxed),
@@ -260,6 +275,14 @@ impl Progress {
 		// Packing with other counters than scanning counted no bytes to take them from.
 		let leave_out = |total: u64| Some(total.saturating_sub(bytes));
 		let _ = self.bytes_total.try_update(Relaxed, Relaxed, leave_out);
+	}
+
+	pub(crate) fn add_bytes_to_arrange(&self, bytes: u64) {
+		self.bytes_to_arrange.fetch_add(bytes, Relaxed);
+	}
+
+	pub(crate) fn add_arranged_bytes(&self, bytes: u64) {
+		self.bytes_arranged.fetch_add(bytes, Relaxed);
 	}
 
 	pub(crate) fn file_started(&self, file: u32) {

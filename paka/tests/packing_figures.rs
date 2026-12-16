@@ -113,6 +113,20 @@ fn the_progress_of_packing_leaves_out_the_duplicates_that_are_not_read_again() {
 }
 
 #[test]
+fn finding_similar_files_goes_through_all_that_share_blocks() {
+	let fixture = large_source();
+	fixture.write("source\\first.bin", &data(MEBIBYTE, 1));
+	fixture.write("source\\second.bin", &data(2 * MEBIBYTE, 2));
+
+	let arranging = pack_on_two_threads(&fixture, PackOptions::default())
+		.counters()
+		.arranging;
+
+	assert_eq!(arranging.done, 3 * MEBIBYTE as u64);
+	assert_eq!(arranging.left(), 0);
+}
+
+#[test]
 fn files_of_the_same_length_that_begin_differently_are_no_duplicates() {
 	let fixture = Fixture::new();
 	fixture.write("source\\first.bin", &data(MEBIBYTE, 1));

@@ -33,6 +33,8 @@ impl Scan {
 		let is_own = |file: u32| self.files()[file as usize].size() >= u64::from(shared_limit);
 		let (mut order, shared): (Vec<u32>, Vec<u32>) =
 			(0..self.files().len() as u32).partition(|&file| is_own(file));
+		let size = |&file: &u32| self.files()[file as usize].size();
+		progress.add_bytes_to_arrange(shared.iter().map(size).sum());
 		let pieces = self.piece_keys_of(&shared, threads, progress);
 		order.extend(alike_first(&links(&pieces)).map(|at| shared[at]));
 		order
@@ -59,6 +61,7 @@ impl Scan {
 						return found;
 					}
 					let source = &self.files()[files[at] as usize];
+					progress.file_started(files[at]);
 					data.clear();
 					let opened = self.open_unchanged(source);
 					if opened
@@ -70,6 +73,7 @@ impl Scan {
 						keys.dedup();
 						found.push((at, keys));
 					}
+					progress.add_arranged_bytes(source.size());
 				}
 			},
 		);

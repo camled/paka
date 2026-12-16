@@ -354,6 +354,8 @@ impl Scan {
 		blocks: BlockSizes,
 		progress: &Progress,
 	) -> Result<Written, Error> {
+		// Only the first time: the few files packed again go on with the packing.
+		progress.enter(Stage::Arranging);
 		let mut written = self.write_blocks(writer, options, blocks, progress)?;
 		let mut changed = self.rescanned(&written.changed);
 		for _ in 0..CHANGED_FILE_RETRIES {
@@ -379,11 +381,11 @@ impl Scan {
 		progress: &Progress,
 	) -> Result<Written, Error> {
 		progress.set_threads(options.threads);
-		progress.enter(Stage::Packing);
 		// The blocks are planned, and packed, as comparing finds which files are
 		// copies of others, in the order of storage.
 		let candidates = duplicates::candidates(self);
 		let order = self.storage_order(blocks.small, options.threads, progress);
+		progress.enter(Stage::Packing);
 		let mut plan = Plan::new(self, blocks, order, candidates.files())?;
 		let ranks = plan.ranks();
 		let candidates = candidates.ordered_by(|file| ranks[file as usize]);

@@ -448,6 +448,7 @@ fn result(ending: &Ending, skipped: usize) -> String {
 fn stage_name(stage: Stage) -> String {
 	let name = match stage {
 		Stage::Scanning => Text::StageScanning,
+		Stage::Arranging => Text::StageArranging,
 		Stage::Packing => Text::StagePacking,
 		Stage::Indexing => Text::StageIndexing,
 		Stage::Extracting => Text::StageExtracting,

@@ -37,6 +37,7 @@ pub struct MapCell {
 /// The stretches of the work of the current stage, the settings as last read, and
 /// the duplicates the block map shows after the work.
 pub struct CodecRibbon {
+	stage: Stage,
 	stretches: Vec<Stretch>,
 	work: Work,
 	settings: Vec<SettingUse>,
@@ -47,6 +48,7 @@ pub struct CodecRibbon {
 impl Default for CodecRibbon {
 	fn default() -> Self {
 		CodecRibbon {
+			stage: Stage::Scanning,
 			stretches: Vec::new(),
 			work: Work { done: 0, total: 0 },
 			settings: Vec::new(),
@@ -59,6 +61,12 @@ impl CodecRibbon {
 	/// Follows the counters and the settings as just read: the work of the stage
 	/// and, while packing, the duplicates, which packing leaves out of its work.
 	pub fn follow(&mut self, counters: &Counters, settings: Vec<SettingUse>) {
+		// Writing the index goes on with the work of packing; every other stage
+		// counts its work anew.
+		if counters.stage != self.stage && counters.stage != Stage::Indexing {
+			self.stage = counters.stage;
+			self.stretches.clear();
+		}
 		self.record(counters.stage_work(), settings);
 		self.duplicate_bytes = match counters.stage {
 			Stage::Packing | Stage::Indexing => counters.duplicate_bytes,
@@ -70,10 +78,6 @@ impl CodecRibbon {
 	/// since the last reading go to the setting that packed the most since, or to
 	/// that of the stretch before when none packed anything.
 	fn record(&mut self, work: Work, settings: Vec<SettingUse>) {
-		if work.done < self.work.done {
-			// A new stage counts its work anew.
-			self.stretches.clear();
-		}
 		let setting = most_grown(&self.settings, &settings).or_else(|| self.latest_setting());
 		let packed = packed_bytes(&settings).saturating_sub(packed_bytes(&self.settings));
 		self.extend(work.done, setting, packed);
@@ -224,6 +228,7 @@ fn most_grown(before: &[SettingUse], now: &[SettingUse]) -> Option<CodecSetting>
 mod tests {
 	use super::*;
 	use crate::codec::Lzma2Level;
+	use crate::progress::Progress;
 
 	const ZSTD: CodecSetting = CodecSetting::Zstd { level: 3 };
 	const LZMA2: CodecSetting = CodecSetting::Lzma2(Lzma2Level::Normal);
@@ -289,14 +294,45 @@ mod tests {
 	}
 
 	#[test]
-	fn a_stage_that_counts_its_work_anew_starts_the_ribbon_anew() {
+	fn the_stage_after_finding_similar_files_starts_the_ribbon_anew() {
 		let mut ribbon = CodecRibbon::default();
-		ribbon.record(work(90), Vec::new());
-		ribbon.record(work(10), vec![used(ZSTD, 10)]);
+		let arranging = Counters {
+			stage: Stage::Arranging,
+			arranging: work(10),
+			..Progress::new().counters()
+		};
+		let packing = Counters {
+			stage: Stage::Packing,
+			bytes_done: 20,
+			bytes_total: 100,
+			..arranging
+		};
+
+		ribbon.follow(&arranging, Vec::new());
+		ribbon.follow(&packing, vec![used(ZSTD, 20)]);
 
 		let settings = settings_by_tenths(&ribbon);
+		assert_eq!(settings[..3], [Some(ZSTD), Some(ZSTD), None]);
+	}
 
-		assert_eq!(settings[..2], [Some(ZSTD), None]);
+	#[test]
+	fn writing_the_index_goes_on_with_the_ribbon_of_packing() {
+		let mut ribbon = CodecRibbon::default();
+		let packing = Counters {
+			stage: Stage::Packing,
+			bytes_done: 100,
+			bytes_total: 100,
+			..Progress::new().counters()
+		};
+		let indexing = Counters {
+			stage: Stage::Indexing,
+			..packing
+		};
+
+		ribbon.follow(&packing, vec![used(ZSTD, 100)]);
+		ribbon.follow(&indexing, vec![used(ZSTD, 100)]);
+
+		assert_eq!(settings_by_tenths(&ribbon), [Some(ZSTD); 10]);
 	}
 
 	#[test]

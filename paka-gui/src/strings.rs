@@ -42,6 +42,7 @@ pub enum Text {
 	CompressedLabel = 37,
 	CurrentLabel = 39,
 	StageScanning = 40,
+	StageArranging = 41,
 	StagePacking = 42,
 	StageIndexing = 43,
 	StageExtracting = 44,
