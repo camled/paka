@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use std::{env, process, thread};
 
 use paka::{Archive, ContentReader, Error, IoAction};
-use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNORMAL, WM_APP};
 use windows::core::{HSTRING, PCWSTR, w};
@@ -144,7 +144,8 @@ impl Drop for OpenedFiles {
 }
 
 /// Opens the file in the program of its type, as the Explorer does; where the
-/// type has none, lets the user choose one.
+/// type has none, lets the user choose one. Refusing the permission a program asks
+/// for is no failure.
 pub fn open(window: HWND, path: &Path) -> Handled {
 	let path = HSTRING::from(path);
 	let execute = |verb: PCWSTR| {
@@ -165,10 +166,14 @@ pub fn open(window: HWND, path: &Path) -> Handled {
 		NO_PROGRAM_FOR_TYPE => execute(w!("openas")),
 		result => result,
 	};
-	if result <= LAST_SHELL_FAILURE {
-		return Err(windows::core::Error::from_thread().into());
+	if result > LAST_SHELL_FAILURE {
+		return Ok(());
 	}
-	Ok(())
+	let error = windows::core::Error::from_thread();
+	match error.code() == ERROR_CANCELLED.to_hresult() {
+		true => Ok(()),
+		false => Err(error.into()),
+	}
 }
 
 /// Copies the file into the folder under its own name, by which programs tell
