@@ -198,4 +198,5 @@ Every push is checked by CI; a tag such as `v1.2.3` publishes a release with the
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The licenses of the libraries in the programs are in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

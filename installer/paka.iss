@@ -41,6 +41,7 @@ Source: "{#NoAvx2Binaries}\paka.exe"; DestDir: "{app}"; Check: not HasAvx2; Flag
 Source: "{#NoAvx2Binaries}\paka-gui.exe"; DestDir: "{app}"; Check: not HasAvx2; Flags: ignoreversion
 Source: "{#Binaries}\paka_shell.dll"; DestDir: "{app}"; Flags: ignoreversion regserver
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
+Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"
 
 [Registry]
 ; The window keeps its settings there: they leave with the program.

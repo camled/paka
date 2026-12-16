@@ -30,7 +30,7 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           $builds = @{ Suffix = ''; Directory = 'target/no-avx2/release' }, @{ Suffix = '-avx2'; Directory = 'target/release' }
           foreach ($build in $builds) {
-            $files = "$($build.Directory)/paka.exe", "$($build.Directory)/paka-gui.exe", 'target/release/paka_shell.dll', 'LICENSE'
+            $files = "$($build.Directory)/paka.exe", "$($build.Directory)/paka-gui.exe", 'target/release/paka_shell.dll', 'LICENSE', 'THIRD-PARTY-NOTICES.txt'
             Compress-Archive -Path $files -DestinationPath "dist/Paka-$version-x64$($build.Suffix).zip"
           }
       - name: Installer
