@@ -8,7 +8,6 @@ use std::sync::mpsc::Sender;
 use std::sync::{Condvar, Mutex};
 
 use crate::positional::shorter_than_expected;
-use crate::progress::Progress;
 use crate::scan::{Scan, SourceFile};
 use crate::workers;
 
@@ -104,11 +103,12 @@ fn rest(len: u64) -> Range<u64> {
 	len.min(BEGINNING_LEN)..len
 }
 
-/// Reads the files to compare on the threads, telling how far it got.
+/// Reads the files to compare on the threads.
 pub(crate) struct Comparing<'a> {
 	pub scan: &'a Scan,
 	pub threads: usize,
-	pub progress: &'a Progress,
+	/// Whether the verdicts are of no more use: packing was cancelled or failed.
+	pub is_stopped: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl Comparing<'_> {
@@ -128,7 +128,7 @@ impl Comparing<'_> {
 				comparing: self,
 				buffer: AlignedBuffer::new(READ_LEN),
 			};
-			while let Some(task) = schedule.next(self.progress) {
+			while let Some(task) = schedule.next(self.is_stopped) {
 				let file = &self.scan.files()[task.file as usize];
 				let hash = reader.hash(file, task.part.range(file.size())).ok();
 				if let Some(settled) = schedule.record(task, hash) {
@@ -280,11 +280,11 @@ impl Schedule {
 	}
 
 	/// The next part to hash; waits while the parts handed out may bring more.
-	/// `None` once every part is hashed, or comparing is cancelled.
-	fn next(&self, progress: &Progress) -> Option<Task> {
+	/// `None` once every part is hashed, or comparing is stopped.
+	fn next(&self, is_stopped: &dyn Fn() -> bool) -> Option<Task> {
 		let mut state = self.state.lock().expect(POISONED);
 		loop {
-			if progress.is_cancelled() {
+			if is_stopped() {
 				return None;
 			}
 			if let Some(Reverse(task)) = state.tasks.pop() {
@@ -356,7 +356,7 @@ impl Reader<'_> {
 		let len = range.end - range.start;
 		while hasher.count() < len {
 			// A file of many gigabytes takes long to read.
-			if self.comparing.progress.is_cancelled() {
+			if (self.comparing.is_stopped)() {
 				return Err(io::ErrorKind::Interrupted.into());
 			}
 			let wanted = (len - hasher.count()).min(READ_LEN as u64) as usize;
@@ -394,5 +394,40 @@ impl AlignedBuffer {
 	/// sectors they take.
 	fn covering(&mut self, len: usize) -> &mut [u8] {
 		&mut self.bytes[self.start..self.start + len.next_multiple_of(ALIGNMENT)]
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::fs;
+	use std::sync::mpsc;
+
+	use super::*;
+	use crate::progress::Progress;
+	use crate::scan::scan;
+
+	/// How many files get a verdict when two of the same contents are compared
+	/// while `is_stopped` tells whether packing is over.
+	fn verdicts_of_two_copies(is_stopped: &(dyn Fn() -> bool + Sync)) -> usize {
+		let folder = tempfile::tempdir().unwrap();
+		for name in ["first", "second"] {
+			fs::write(folder.path().join(name), vec![1; 2 * MIN_LEN as usize]).unwrap();
+		}
+		let scan = scan(&[folder.path().to_owned()], 1, &Progress::new()).unwrap();
+		let comparing = Comparing {
+			scan: &scan,
+			threads: 2,
+			is_stopped,
+		};
+		let (verdicts, settled) = mpsc::channel();
+		comparing.compare(&candidates(&scan), &verdicts);
+		drop(verdicts);
+		settled.iter().flatten().count()
+	}
+
+	#[test]
+	fn the_files_are_compared_until_packing_is_over() {
+		assert_eq!(verdicts_of_two_copies(&|| false), 2);
+		assert_eq!(verdicts_of_two_copies(&|| true), 0);
 	}
 }

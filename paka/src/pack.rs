@@ -821,7 +821,7 @@ impl<'a> Packer<'a> {
 		let comparing = Comparing {
 			scan: self.scan,
 			threads,
-			progress: self.progress,
+			is_stopped: &|| self.is_stopped(),
 		};
 		comparing.compare(candidates, &verdicts);
 	}
