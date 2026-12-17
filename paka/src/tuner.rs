@@ -413,10 +413,8 @@ impl Tuner {
 			seen.push((other, ratios(other, measurement)));
 		}
 		self.classes[class_of(compressibility)].learn(&seen);
-		if let [(first, _), (second, _)] = seen[..]
-			&& first.abs_diff(second) == 1
-		{
-			self.share_step(first.min(second));
+		if let [(first, _), (second, _)] = seen[..] {
+			(first.min(second)..first.max(second)).for_each(|edge| self.share_step(edge));
 		}
 		if !self.has_learned {
 			self.has_learned = true;
@@ -493,19 +491,22 @@ impl Tuner {
 	}
 
 	/// The rung above `own` that the preference picks for a block that `own`
-	/// compressed already, if any, where the rungs above cost `seconds`.
+	/// compressed already, if any, where the rungs above cost `seconds`. Each of them
+	/// is expected to make what the class showed of it next to `own`.
 	fn priced_rung_above(
 		&self,
 		own: usize,
 		block: Block,
 		seconds: impl Fn(usize) -> f64,
 	) -> Option<usize> {
+		let learned = |rung: usize| self.ratio(block.class, rung, |class| &class.sizes, 0.0);
 		let estimates: Vec<Estimate> = (own..self.rungs.len())
 			.map(|rung| {
 				let seconds = if rung == own { 0.0 } else { seconds(rung) };
+				let ladder = self.rungs[rung].size(block.compressibility);
 				let compression = Compression {
 					seconds: seconds / block.raw_len,
-					size: self.rungs[rung].size(block.compressibility),
+					size: (ladder * learned(rung) / learned(own)).min(1.0),
 				};
 				self.priced(rung, block, compression)
 			})
@@ -1004,7 +1005,7 @@ impl Class {
 	}
 
 	/// Learns the size and time ratios that rungs showed on one block, and the
-	/// step between them where they are neighbours.
+	/// steps between them.
 	fn learn(&mut self, seen: &[(usize, (f64, f64))]) {
 		for &(rung, (size, time)) in seen {
 			self.sizes.learn(rung, size);
@@ -1014,12 +1015,11 @@ impl Class {
 			(first, (first_size, first_time)),
 			(second, (second_size, second_time)),
 		] = *seen
-			&& first.abs_diff(second) == 1
 		{
 			self.sizes
-				.learn_step(first, second, second_size / first_size);
+				.learn_steps(first, second, second_size / first_size);
 			self.times
-				.learn_step(first, second, second_time / first_time);
+				.learn_steps(first, second, second_time / first_time);
 		}
 	}
 }
@@ -1045,13 +1045,17 @@ impl Learning {
 		self.levels[rung].add(surprise(ratio));
 	}
 
-	/// Learns how `second` compared to `first`, its neighbour, on the same block.
-	fn learn_step(&mut self, first: usize, second: usize, ratio: f64) {
-		if second > first {
-			self.steps[first].add(surprise(ratio));
+	/// Learns how `second` compared to `first` on the same block, as much on each
+	/// step between them: a trial of a rung further off tells of them together.
+	fn learn_steps(&mut self, first: usize, second: usize, ratio: f64) {
+		let surprise = if second > first {
+			surprise(ratio)
 		} else {
-			self.steps[second].add(-surprise(ratio));
-		}
+			-surprise(ratio)
+		};
+		let steps = &mut self.steps[first.min(second)..first.max(second)];
+		let share = surprise / steps.len() as f64;
+		steps.iter_mut().for_each(|step| step.add(share));
 	}
 
 	/// The ratio expected of a rung: what every rung showed, carried over to it by
@@ -1868,6 +1872,39 @@ mod tests {
 	}
 
 	#[test]
+	fn a_rung_that_packed_blocks_larger_than_the_rung_advised_is_tried_no_more() {
+		let (raw_len, compressibility) = (64 << 20, 0.3);
+		let mut tuner = tuner(Preference::NORMAL, 3 << 29);
+		let measure = |rung: usize, packed: f64| Measurement {
+			packed_bytes: (packed * raw_len as f64) as u64,
+			codec_time: Duration::from_secs_f64(
+				LADDER[rung].encode_seconds(compressibility) * raw_len as f64,
+			),
+		};
+
+		let tried: Vec<Option<usize>> = (0..8)
+			.map(|_| {
+				let mut advice = tuner.advise(raw_len, compressibility, Duration::ZERO);
+				let packed = LADDER[advice.rung].size(compressibility);
+				let own = measure(advice.rung, packed);
+				advice.trial = tuner.unnoticed_trial(&advice, raw_len, own);
+				let report = BlockReport {
+					bytes: raw_len,
+					coded_bytes: raw_len,
+					packed_bytes: own.packed_bytes,
+					codec_time: own.codec_time,
+					..BlockReport::default()
+				};
+				let larger = advice.trial.map(|trial| measure(trial, 1.2 * packed));
+				tuner.record(advice, own, larger, &report);
+				advice.trial
+			})
+			.collect();
+
+		assert_ne!(tried.first(), tried.last(), "{tried:?}");
+	}
+
+	#[test]
 	fn a_block_that_took_the_unnoticed_seconds_is_tried_with_no_other_rung() {
 		let mut tuner = tuner(Preference::FAST, SMALL_BLOCK);
 		let advice = tuner.advise(SMALL_BLOCK, 0.5, Duration::ZERO);
@@ -1957,7 +1994,7 @@ mod tests {
 
 	fn learn_steps(learning: &mut Learning, first: usize, second: usize, ratio: f64) {
 		for _ in 0..10_000 {
-			learning.learn_step(first, second, ratio);
+			learning.learn_steps(first, second, ratio);
 		}
 	}
 
@@ -1969,6 +2006,16 @@ mod tests {
 		learn_steps(&mut learning, 0, 1, 0.5);
 
 		assert!((learning.ratio(1, || 0.0) - 0.4).abs() < 1e-3);
+	}
+
+	#[test]
+	fn a_pair_further_apart_carries_what_one_showed_over_to_the_other() {
+		let mut learning = learning();
+		learning.learn(0, 0.8);
+
+		learn_steps(&mut learning, 0, 2, 0.25);
+
+		assert!((learning.ratio(2, || 0.0) - 0.2).abs() < 1e-3);
 	}
 
 	#[test]
@@ -2076,7 +2123,7 @@ mod tests {
 	#[test]
 	fn a_rung_tells_of_the_rung_across_a_blind_step_once_a_pair_measured_it() {
 		let mut learning = learning_below_a_blind_step();
-		learning.learn_step(0, 1, 1.0);
+		learning.learn_steps(0, 1, 1.0);
 
 		assert!(learning.ratio(1, || 0.0) < 0.75);
 	}
