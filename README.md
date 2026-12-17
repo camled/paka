@@ -165,7 +165,8 @@ Exit codes: 0 done, 1 done but some files were skipped, 2 failed.
 
 ## Building
 
-With [Rust](https://rustup.rs) stable:
+With [Rust](https://rustup.rs) stable and [LLVM](https://releases.llvm.org) in its default folder,
+`C:\Program Files\LLVM` (`winget install LLVM.LLVM`), whose clang compiles the C libraries:
 
 ```powershell
 cargo build --release

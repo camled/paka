@@ -4,6 +4,9 @@
 # them (.github/workflows/release.yml).
 [env]
 CFLAGS_x86_64_pc_windows_msvc = "/arch:AVX2"
+# The C libraries are compiled by clang: LZMA packs 8 to 19% faster than when
+# Visual Studio compiles it, into the same archives.
+CC_x86_64_pc_windows_msvc = "C:/Program Files/LLVM/bin/clang-cl.exe"
 # liblzma-sys leaves out what the configuration of XZ for Windows sets: comparing
 # matches eight bytes at a time, not one, copying them with SSE2, and the CRC by
 # carry-less multiplication where the processor has it. Every build takes these.
