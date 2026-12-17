@@ -353,8 +353,7 @@ impl MainWindow {
 			(shown.sorting(), folder)
 		});
 		let (sorting, folder) = shown.unwrap_or_default();
-		let mut listing = Listing::open(path, sorting)?;
-		listing.show_folder(&folder);
+		let listing = Listing::open(path, sorting, folder)?;
 		Control::from(self.window).set_text(&top_window::title_of(&listing.name()));
 		self.chart.replace(listing.chart());
 		self.listing.replace(Some(listing));
@@ -448,8 +447,13 @@ impl MainWindow {
 		self.mark_sorting(sorting);
 		// The list marks rows as selected, which now show something else.
 		self.files.deselect_all();
-		for row in selected_rows {
-			self.files.select(row);
+		match selected_rows.len() == rows {
+			// The list tells of every row selected on its own, which takes long for
+			// many of them.
+			true => self.files.select_all(),
+			false => selected_rows
+				.into_iter()
+				.for_each(|row| self.files.select(row)),
 		}
 		self.files.send(LVM_SETITEMCOUNT, rows, 0);
 	}

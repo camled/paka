@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::ErrorKind;
+use std::iter::Chain;
 use std::ops::Range;
+use std::option;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -146,13 +148,10 @@ impl Archive {
 	/// The links at a path or below it, in path order; all of them for an empty path.
 	pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
 		let links = &self.index.links;
-		let path = normalized(path);
-		(0..links.len())
-			.map(|link| Link {
-				path: links.paths.get(link),
-				target: links.target(link),
-			})
-			.filter(move |link| path.is_empty() || is_at_or_below(link.path, &path))
+		numbers_in(&links.paths, &normalized(path)).map(|link| Link {
+			path: links.paths.get(link as usize),
+			target: links.target(link as usize),
+		})
 	}
 
 	/// How many bytes of the archive hold the data of a file: what its own blocks
@@ -230,9 +229,8 @@ impl Archive {
 	/// all of them for an empty path. A directory that holds files may be listed
 	/// or not; an empty one is there only by being listed.
 	pub fn listed_directories(&self, path: &str) -> impl Iterator<Item = &str> {
-		let path = normalized(path);
-		let directories = self.index.directories.paths.iter();
-		directories.filter(move |directory| path.is_empty() || is_at_or_below(directory, &path))
+		let paths = &self.index.directories.paths;
+		numbers_in(paths, &normalized(path)).map(|directory| paths.get(directory as usize))
 	}
 
 	/// When the directory at a path was modified, and its attributes;
@@ -374,18 +372,29 @@ fn first_not(pool: &PathPool, is_before: impl Fn(&str) -> bool) -> usize {
 	low
 }
 
-/// The numbers of the paths of a pool at the path or below it.
-fn numbers_at<'a>(pool: &'a PathPool, path: &'a str) -> impl Iterator<Item = u32> + 'a {
-	pool.iter()
-		.zip(0..)
-		.filter(move |(candidate, _)| is_at_or_below(candidate, path))
-		.map(|(_, number)| number)
+/// The number of a path, if it is there, then those of the paths below it.
+type Numbers = Chain<option::IntoIter<u32>, Range<u32>>;
+
+/// The numbers of the sorted paths of a pool at the path or below it; all of them
+/// for an empty path.
+fn numbers_in(pool: &PathPool, path: &str) -> Numbers {
+	match path.is_empty() {
+		true => None.into_iter().chain(0..pool.len() as u32),
+		false => numbers_at(pool, path),
+	}
 }
 
-fn is_at_or_below(candidate: &str, path: &str) -> bool {
-	candidate
-		.strip_prefix(path)
-		.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+/// The numbers of the sorted paths of a pool at the path or below it. The two are
+/// looked up apart, as other paths lie between them: `a b` between `a` and `a\c`.
+fn numbers_at(pool: &PathPool, path: &str) -> Numbers {
+	let prefix = format!("{path}\\");
+	let is_before = |candidate: &str| candidate < prefix.as_str();
+	let start = first_not(pool, is_before);
+	let end = first_not(pool, |candidate| {
+		is_before(candidate) || candidate.starts_with(&prefix)
+	});
+	let at = number_of(pool, path).map(|number| number as u32);
+	at.into_iter().chain(start as u32..end as u32)
 }
 
 /// For every file, the first file with the same data: the same place in the same

@@ -152,8 +152,9 @@ pub struct Listing {
 }
 
 impl Listing {
-	/// Opens an archive; it has no rows until it is searched or shows a folder.
-	pub fn open(path: &Path, sorting: Sorting) -> Result<Self, Error> {
+	/// Opens an archive at one of its folders; it has no rows until it is searched
+	/// or shows a folder.
+	pub fn open(path: &Path, sorting: Sorting, folder: String) -> Result<Self, Error> {
 		let stamp = file_stamp(path);
 		let archive = Arc::new(Archive::open(path)?);
 		let statistics = archive.statistics();
@@ -168,7 +169,7 @@ impl Listing {
 			sizes,
 			packed_sizes,
 			sorting,
-			folder: String::new(),
+			folder,
 			searched: String::new(),
 			empty_folders: Vec::new(),
 			links: Vec::new(),

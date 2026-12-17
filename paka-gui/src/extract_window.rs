@@ -36,10 +36,7 @@ type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
 /// Opens the window for extracting `archives`, suggesting where to.
 pub fn open(archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let destination = naming::suggested_destination(&archives);
-	open_for(
-		&destination,
-		WholeArchives::new(archives, naming::extraction_targets),
-	)
+	open_whole(&destination, archives, naming::extraction_targets)
 }
 
 /// Opens the window for extracting the selected files of the archive at `path`.
@@ -49,28 +46,39 @@ pub fn open_selection(
 	selection: Selection,
 ) -> windows::core::Result<HWND> {
 	let destination = naming::suggested_destination(&[path.to_owned()]);
-	let part = ArchivePart {
-		path: path.to_owned(),
-		memory: archive.extract_memory(&selection),
-		archive,
-		selection,
-	};
-	open_for(&destination, part)
+	open_for(&destination, ArchivePart::new(path, archive, selection))
 }
 
 /// Extracts every archive straight into `folder` without asking, in the window
 /// that shows how.
 pub fn extract_here(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	let extraction = WholeArchives::new(archives, naming::shared_targets);
-	task_window::confirmed(open_for(folder, extraction)?)
+	task_window::confirmed(open_whole(folder, archives, naming::shared_targets)?)
 }
 
 /// Extracts each archive into a folder named after it in `folder` without
 /// asking, in the window that shows how.
 pub fn extract_into_folders(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let destination = naming::named_destination(folder, &archives);
-	let extraction = WholeArchives::new(archives, naming::extraction_targets);
-	task_window::confirmed(open_for(&destination, extraction)?)
+	let window = open_whole(&destination, archives, naming::extraction_targets)?;
+	task_window::confirmed(window)
+}
+
+/// Opens the window for extracting whole archives, placed as `placement` says. An
+/// archive that is the only one goes straight into the destination, and is opened
+/// once for both the memory and the extraction.
+fn open_whole(
+	destination: &Path,
+	archives: Vec<PathBuf>,
+	placement: Placement,
+) -> windows::core::Result<HWND> {
+	if let [path] = archives.as_slice()
+		&& let Ok(archive) = Archive::open(path)
+	{
+		let selection = archive.select_all();
+		let whole = ArchivePart::new(path, Arc::new(archive), selection);
+		return open_for(destination, whole);
+	}
+	open_for(destination, WholeArchives::new(archives, placement))
 }
 
 fn open_for(
@@ -186,6 +194,17 @@ struct ArchivePart {
 	archive: Arc<Archive>,
 	selection: Selection,
 	memory: ExtractMemory,
+}
+
+impl ArchivePart {
+	fn new(path: &Path, archive: Arc<Archive>, selection: Selection) -> Self {
+		ArchivePart {
+			path: path.to_owned(),
+			memory: archive.extract_memory(&selection),
+			archive,
+			selection,
+		}
+	}
 }
 
 impl Extraction for ArchivePart {

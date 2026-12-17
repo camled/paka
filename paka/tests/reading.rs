@@ -287,6 +287,20 @@ fn the_directories_below_a_path_are_listed_with_the_empty_ones() {
 }
 
 #[test]
+fn a_directory_whose_name_continues_that_of_another_is_not_listed_below_it() {
+	let fixture = Fixture::new();
+	for directory in ["source\\a\\c", "source\\a b", "source\\ab"] {
+		fixture.create_directory(directory);
+	}
+	fixture.pack();
+
+	let archive = fixture.open();
+	let listed: Vec<&str> = archive.listed_directories("source\\a").collect();
+
+	assert_eq!(listed, ["source\\a", "source\\a\\c"]);
+}
+
+#[test]
 fn selections_extract_together_what_each_of_them_selects() {
 	let fixture = Fixture::new();
 	fixture.write("source\\a.txt", b"a");
