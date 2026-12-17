@@ -80,8 +80,8 @@ no longer than none, on a smaller archive. The fixed levels 1 and 2 pack these s
 - Paka a4 packs 2.2 to 10.5 times faster than 7-Zip 7, into archives as large to 9% larger.
 - Paka a5 packs 1.3 to 3.6 times faster than 7-Zip 9, into archives from 9% smaller to 6% larger.
 
-On a 4-thread Intel Core i5-7600T a3 packs 3.1 to 6.8 times faster than 7-Zip 5, into archives from 32% smaller to
-14% larger, and a5 packs 1.1 to 3.0 times faster than 7-Zip 9, into archives from 11% smaller to 6% larger.
+On a 4-thread Intel Core i5-7600T a3 packs 2.0 to 3.4 times faster than 7-Zip 5, into archives from 32% smaller to
+6% larger, and a5 packs 1.1 to 3.0 times faster than 7-Zip 9, into archives from 11% smaller to 6% larger.
 
 ### Extracting the whole archive
 
@@ -123,7 +123,8 @@ as well, and packs nearly all with it.
   and three quarters of what strong LZMA2 saves over a1, where that pays off. a5 goes on as long as a second of one
   thread saves 12.5 kB. Time counts per thread, so a computer with fewer threads picks the same settings and takes
   longer. `--min-speed` sets a speed to keep.
-- **The first 5 seconds are free**, as they feel no longer than none. A block that packs within them is compressed
+- **The first 5 seconds are free**, as they feel no longer than none. a2 to a5 count them as 5 seconds of 24 threads,
+  which fewer threads take longer to spend; a1 keeps to 5 seconds. A block that packs within them is compressed
   with zstd first, which shows what it compresses to, then again with the setting picked from that, and the smaller
   result is kept.
 - **Little data has a time limit**: up to about 2 GB on 24 threads, each thread gets a block or so, and there is

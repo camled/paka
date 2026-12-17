@@ -73,6 +73,16 @@ impl Preference {
 		f64::from(self.level - 1) / f64::from(Preference::STRONG.level - 1)
 	}
 
+	/// The threads whose seconds no one notices: those of the computer for the fast
+	/// preference, which is to be fast first, and as many as a computer of 24 has for
+	/// the others, so that they take the same rungs on fewer threads, only longer.
+	pub(crate) fn unnoticed_threads(&self, threads: usize) -> usize {
+		match self.level {
+			1 => threads,
+			_ => 24,
+		}
+	}
+
 	/// The seconds a thread may take for its share of data so short that every block
 	/// gets its setting before any is learned from.
 	pub(crate) fn short_data_seconds(&self) -> f64 {

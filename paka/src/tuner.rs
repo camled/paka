@@ -112,6 +112,9 @@ pub(crate) struct Tuner {
 	threads: f64,
 	/// The bytes each thread packs, of the data given at the start.
 	thread_share: f64,
+	/// The seconds of each thread that no one notices: [`UNNOTICED_SECONDS`] of the
+	/// threads the preference counts, shared by those packing.
+	unnoticed_seconds: f64,
 	/// The seconds each thread may take where the data is short, unless a speed is
 	/// to be kept.
 	short_data_seconds: Option<f64>,
@@ -305,6 +308,8 @@ impl Tuner {
 			gain_share: preference.gain_share(),
 			threads: threads as f64,
 			thread_share,
+			unnoticed_seconds: UNNOTICED_SECONDS * preference.unnoticed_threads(threads) as f64
+				/ threads as f64,
 			short_data_seconds: (is_short && min_speed.is_none())
 				.then(|| preference.short_data_seconds()),
 			remaining: total as f64,
@@ -762,8 +767,8 @@ impl Tuner {
 	/// When the rest of packing ends if a byte of the blocks left takes `planned`
 	/// seconds of a thread, in seconds from the start of packing: once the other
 	/// threads packed them after the blocks they are at, and no sooner than the
-	/// disks give them, nor than [`UNNOTICED_SECONDS`]; where the data is one round
-	/// of blocks, no sooner than a block taking `slow_seconds` ends either.
+	/// disks give them, nor than the seconds no one notices; where the data is one
+	/// round of blocks, no sooner than a block taking `slow_seconds` ends either.
 	fn rest_end(&self, block: Block, planned: f64, slow_seconds: f64) -> f64 {
 		let mut free: Vec<f64> = self
 			.in_flight
@@ -776,7 +781,7 @@ impl Tuner {
 		let io_seconds = self.regulator.io_seconds(self.unread(block.raw_len), 1.0);
 		let end = shared_end(&free, self.left() * planned)
 			.max(block.read_end + io_seconds)
-			.max(UNNOTICED_SECONDS);
+			.max(self.unnoticed_seconds);
 		let data = self.advised + block.raw_len + self.left();
 		if data > self.threads * block.raw_len {
 			return end;
@@ -882,10 +887,11 @@ impl Tuner {
 	}
 
 	/// The seconds of a thread a byte of a block of `raw_len` bytes takes to pack,
-	/// or to extract, that no one notices: [`UNNOTICED_SECONDS`] for the block, or
-	/// for the share of the data of its thread where that is larger.
+	/// or to extract, that no one notices: the seconds of a thread no one notices
+	/// for the block, or for the share of the data of its thread where that is
+	/// larger.
 	fn unnoticed(&self, raw_len: f64) -> f64 {
-		UNNOTICED_SECONDS / raw_len.max(self.thread_share)
+		self.unnoticed_seconds / raw_len.max(self.thread_share)
 	}
 
 	/// The bytes left to read once a block of `raw_len` bytes is read: the other
@@ -1584,8 +1590,14 @@ mod tests {
 	/// The rungs of the first block of every thread, all read at once, where the
 	/// data is `rounds` such rounds of blocks.
 	fn rungs_of_the_first_round(rounds: usize) -> Vec<usize> {
-		let mut tuner = tuner(Preference::NORMAL, (rounds * 8 * BLOCK) as u64);
-		(0..8)
+		let threads = 24;
+		let mut tuner = Tuner::new(
+			Preference::NORMAL,
+			threads,
+			(rounds * threads * BLOCK) as u64,
+			None,
+		);
+		(0..threads)
 			.map(|_| tuner.advise(BLOCK as u64, 0.3, Duration::ZERO).rung)
 			.collect()
 	}
@@ -1934,9 +1946,30 @@ mod tests {
 		tuner.unnoticed_trial(&advice, raw_len, own)
 	}
 
+	/// The seconds of a thread no one notices that `preference` on `threads` gives a
+	/// byte of a block of long data.
+	fn unnoticed_on(preference: Preference, threads: usize) -> f64 {
+		Tuner::new(preference, threads, 3 << 30, None).unnoticed((64 << 20) as f64)
+	}
+
+	#[test]
+	fn fewer_threads_get_the_unnoticed_seconds_of_more() {
+		let (fewer, more) = (
+			unnoticed_on(Preference::NORMAL, 4),
+			unnoticed_on(Preference::NORMAL, 24),
+		);
+
+		assert!((fewer / more - 1.0).abs() < 1e-9, "{fewer} {more}");
+	}
+
+	#[test]
+	fn the_fast_preference_gets_fewer_unnoticed_seconds_on_fewer_threads() {
+		assert!(unnoticed_on(Preference::FAST, 4) < unnoticed_on(Preference::FAST, 24));
+	}
+
 	#[test]
 	fn a_block_sounded_slower_than_expected_is_still_tried_with_a_stronger_rung() {
-		let trial = rung_tried_after_a_slow_one(64 << 20, 3 << 29, 1.5);
+		let trial = rung_tried_after_a_slow_one(64 << 20, 9 << 29, 1.5);
 
 		assert!(trial > Some(SOUNDING_RUNG), "{trial:?}");
 	}
