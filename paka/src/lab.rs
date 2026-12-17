@@ -278,7 +278,7 @@ fn replay() {
 		println!("{:40} {}", "auto", auto.describe(raw, 0.0));
 		println!("{:40} {}", "", auto.shares(raw));
 		lab.print_learned(&tuner);
-		if let Some(rate) = end_rate(preference) {
+		if let Some(rate) = end_rate(preference, lab.threads) {
 			lab.print_verdict(preference, rate, &fixed, &auto);
 		}
 		autos.push(auto);
@@ -538,13 +538,15 @@ impl Lab {
 	}
 }
 
-/// The bytes a second has to save under a preference that prices the second.
-fn end_rate(preference: Preference) -> Option<f64> {
-	match preference {
-		Preference::FAST => Some(FAST_RATE),
-		Preference::STRONG => Some(preference.strong_rate()),
-		_ => None,
-	}
+/// The bytes a second of packing on `threads` has to save under a preference
+/// that prices the second.
+fn end_rate(preference: Preference, threads: usize) -> Option<f64> {
+	let rate = match preference {
+		Preference::FAST => FAST_RATE,
+		Preference::STRONG => preference.strong_rate(),
+		_ => return None,
+	};
+	Some(rate * threads as f64)
 }
 
 #[test]

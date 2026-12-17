@@ -31,8 +31,8 @@ const HARDLY_COMPRESSED: f64 = 0.6;
 /// Data that gives each thread at most this many of the smallest blocks is short:
 /// next to nothing is learned before its blocks have their rungs.
 const SHORT_DATA_BLOCKS: f64 = 1.5;
-/// The bytes a second of packing has to save for the fast choice.
-pub(crate) const FAST_RATE: f64 = 300e6;
+/// The bytes a second of a thread has to save for the fast choice.
+pub(crate) const FAST_RATE: f64 = 12.5e6;
 /// The places of the fast choice and of the strong one where the two are kept.
 const FAST: usize = 0;
 const STRONG: usize = 1;
@@ -876,7 +876,7 @@ impl Tuner {
 		let decode = (1.0 / self.rungs[rung].decode_speed - unnoticed).max(0.0);
 		Estimate {
 			size: compression.size,
-			seconds: (encode + decode) / self.threads,
+			seconds: encode + decode,
 		}
 	}
 
@@ -1338,9 +1338,20 @@ mod tests {
 	}
 
 	#[test]
+	fn fewer_threads_take_the_rungs_of_more() {
+		let first = |threads: usize| {
+			Tuner::new(Preference::NORMAL, threads, ENDLESS, None)
+				.advise(BLOCK as u64, 0.2, Duration::ZERO)
+				.rung
+		};
+
+		assert_eq!(first(4), first(24));
+	}
+
+	#[test]
 	fn a_slower_computer_takes_faster_rungs() {
-		let mut tuner = tuner(Preference::STRONG, ENDLESS);
-		let first = first_rung(Preference::STRONG, 0.2);
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
+		let first = first_rung(Preference::NORMAL, 0.2);
 		let world = World {
 			slowness: 20.0,
 			..as_measured(0.2)
@@ -1353,12 +1364,12 @@ mod tests {
 
 	#[test]
 	fn a_computer_measured_slower_takes_faster_rungs_from_the_first_block() {
-		let mut tuner = tuner(Preference::STRONG, ENDLESS);
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
 		tuner.learn_pace(20.0);
 
 		let advice = tuner.advise(BLOCK as u64, 0.2, Duration::ZERO);
 
-		assert!(advice.rung < first_rung(Preference::STRONG, 0.2));
+		assert!(advice.rung < first_rung(Preference::NORMAL, 0.2));
 	}
 
 	/// The first round of long data under the normal preference: the tuner, and
@@ -1571,7 +1582,7 @@ mod tests {
 	fn rungs_of_the_first_round(rounds: usize) -> Vec<usize> {
 		let mut tuner = tuner(Preference::NORMAL, (rounds * 8 * BLOCK) as u64);
 		(0..8)
-			.map(|_| tuner.advise(BLOCK as u64, 0.6, Duration::ZERO).rung)
+			.map(|_| tuner.advise(BLOCK as u64, 0.3, Duration::ZERO).rung)
 			.collect()
 	}
 

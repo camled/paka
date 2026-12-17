@@ -57,12 +57,12 @@ impl Preference {
 		}
 	}
 
-	/// The bytes a second of packing has to save for the strong choice, which
+	/// The bytes a second of a thread has to save for the strong choice, which
 	/// [`Preference::gain_share`] counts from.
 	pub(crate) fn strong_rate(&self) -> f64 {
 		match self.level {
-			1..=4 => 1.5e6,
-			_ => 0.3e6,
+			1..=4 => 62.5e3,
+			_ => 12.5e3,
 		}
 	}
 
@@ -281,7 +281,7 @@ impl Policy {
 pub(crate) struct Estimate {
 	/// The compressed size relative to the raw one.
 	pub size: f64,
-	/// The seconds packing and extracting take, with every thread busy.
+	/// The seconds of a thread packing and extracting take.
 	pub seconds: f64,
 }
 
