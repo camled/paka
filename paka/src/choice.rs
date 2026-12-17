@@ -16,10 +16,11 @@ use crate::tuner::{Advice, Headway, Measurement, Tuner};
 const POISONED: &str = "a packing thread panicked while holding the tuner";
 
 /// How the adaptive choice weighs the time packing takes against the size of the
-/// archive, by its level from 1 to 5. Level 1 prices a second of packing at 300 MB
-/// saved. Levels 2 to 4 save a quarter, half and three quarters of what pricing it
-/// at 1.5 MB saves over that, on any kind of data, which no price of a second
-/// gives. Level 5 prices it at 0.3 MB, and alone goes up to the strongest LZMA2.
+/// archive, by its level from 1 to 5. Level 1 prices a second of a thread at
+/// 12.5 MB saved. Levels 2 to 4 save a quarter, half and three quarters of what
+/// pricing it at 62.5 kB saves over that, on any kind of data, which no price of a
+/// second gives. Level 5 prices it at 12.5 kB, and alone goes up to the strongest
+/// LZMA2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preference {
 	level: u8,
