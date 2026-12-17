@@ -80,6 +80,9 @@ no longer than none, on a smaller archive. The fixed levels 1 and 2 pack these s
 - Paka a4 packs 2.2 to 10.5 times faster than 7-Zip 7, into archives as large to 9% larger.
 - Paka a5 packs 1.3 to 3.6 times faster than 7-Zip 9, into archives from 9% smaller to 6% larger.
 
+On a 4-thread Intel Core i5-7600T a3 packs 3.1 to 6.8 times faster than 7-Zip 5, into archives from 32% smaller to
+14% larger, and a5 packs 1.1 to 3.0 times faster than 7-Zip 9, into archives from 11% smaller to 6% larger.
+
 ### Extracting the whole archive
 
 Over the files of an earlier extraction:
