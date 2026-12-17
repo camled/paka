@@ -8,13 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, S_OK};
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
-use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Registry::HKEY;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-	CMF_DEFAULTONLY, CMINVOKECOMMANDINFO, DragQueryFileW, GPFIDL_DEFAULT, HDROP, IContextMenu,
-	IContextMenu_Impl, IShellExtInit, IShellExtInit_Impl, SHGetPathFromIDListEx,
+	CMF_DEFAULTONLY, CMINVOKECOMMANDINFO, GPFIDL_DEFAULT, IContextMenu, IContextMenu_Impl,
+	IShellExtInit, IShellExtInit_Impl, SHGetPathFromIDListEx,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
 	CreatePopupMenu, DestroyMenu, HMENU, InsertMenuItemW, MB_ICONERROR, MENUITEMINFOW, MIIM_BITMAP,
@@ -24,12 +23,10 @@ use windows::core::{HRESULT, HSTRING, PSTR, PWSTR, Ref, Result, implement};
 
 use crate::LiveObject;
 use crate::action::Action;
+use crate::dropped;
 use crate::launch;
 use crate::menu_icon::MenuBitmap;
 use crate::module::{MAXIMUM_PATH, Text};
-
-/// `DragQueryFileW` returns the number of dropped files for this index.
-const ITEM_COUNT: u32 = u32::MAX;
 
 /// Where the menu shows.
 #[derive(Clone, Copy)]
@@ -74,7 +71,7 @@ impl IShellExtInit_Impl for PakaMenu_Impl {
 		data: Ref<IDataObject>,
 		_class_key: HKEY,
 	) -> Result<()> {
-		let items = dropped_items(data.ok()?)?;
+		let items = dropped::items(data.ok()?)?;
 		let actions = match self.gesture {
 			Gesture::Selection => Action::for_selection(&items, Path::is_dir),
 			// SAFETY: the Explorer passes the folder the items were dropped in.
@@ -212,34 +209,6 @@ unsafe fn insert_command(
 	};
 	// SAFETY: guaranteed by the caller; the label outlives the call, which copies it.
 	unsafe { InsertMenuItemW(menu, position, true, &command) }
-}
-
-/// The paths of the items in the data the Explorer passes.
-fn dropped_items(data: &IDataObject) -> Result<Vec<PathBuf>> {
-	let format = FORMATETC {
-		cfFormat: CF_HDROP.0,
-		ptd: core::ptr::null_mut(),
-		dwAspect: DVASPECT_CONTENT.0,
-		lindex: -1,
-		tymed: TYMED_HGLOBAL.0 as u32,
-	};
-	// SAFETY: the medium holds a drop handle for this format, read before the
-	// medium is released; each buffer is as long as the function is told.
-	unsafe {
-		let mut medium = data.GetData(&format)?;
-		let drop = HDROP(medium.u.hGlobal.0);
-		let count = DragQueryFileW(drop, ITEM_COUNT, None);
-		let items = (0..count)
-			.map(|position| {
-				let len = DragQueryFileW(drop, position, None) as usize;
-				let mut name = vec![0; len.saturating_add(1)];
-				DragQueryFileW(drop, position, Some(&mut name));
-				PathBuf::from(OsString::from_wide(name.get(..len).unwrap_or_default()))
-			})
-			.collect();
-		ReleaseStgMedium(&mut medium);
-		Ok(items)
-	}
 }
 
 /// The path of a folder in the file system; `None` for a virtual one.
