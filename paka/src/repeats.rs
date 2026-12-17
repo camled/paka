@@ -14,7 +14,7 @@ use crate::format::Repeat;
 /// No piece is shorter, but the last of a block.
 const SHORTEST_PIECE: usize = 2 << 10;
 /// No piece is longer: data without boundaries, such as a run of zeros, is cut so.
-const LONGEST_PIECE: usize = 64 << 10;
+pub(crate) const LONGEST_PIECE: usize = 64 << 10;
 /// A piece ends where the rolling hash has this many high bits clear, about once
 /// in 16 KiB.
 const BOUNDARY_BITS: u32 = 14;
@@ -151,20 +151,38 @@ pub(crate) fn piece_keys(data: &[u8]) -> Vec<PieceKey> {
 	pieces(data).into_iter().map(|(_, key)| key).collect()
 }
 
+/// The pieces at the start of the data that stay as they are whatever follows it:
+/// where they end, and their keys. What is left is shorter than [`LONGEST_PIECE`].
+pub(crate) fn finished_pieces(data: &[u8]) -> (usize, Vec<PieceKey>) {
+	let mut keys = Vec::with_capacity(data.len() >> BOUNDARY_BITS);
+	let mut end = 0;
+	while data.len() - end >= LONGEST_PIECE {
+		let (len, key) = first_piece(&data[end..]);
+		keys.push(key);
+		end += len;
+	}
+	(end, keys)
+}
+
 /// The pieces of the data, each as its range and the key of its contents.
 fn pieces(data: &[u8]) -> Vec<((usize, usize), PieceKey)> {
-	let mut pieces = Vec::with_capacity(data.len() / (1 << BOUNDARY_BITS) + 1);
+	let mut pieces = Vec::with_capacity((data.len() >> BOUNDARY_BITS) + 1);
 	let mut start = 0;
 	while start < data.len() {
-		let end = start + piece_len(&data[start..]);
-		let hash = blake3::hash(&data[start..end]);
-		let key = hash.as_bytes()[..16]
-			.try_into()
-			.expect("a hash has 32 bytes");
-		pieces.push(((start, end), key));
-		start = end;
+		let (len, key) = first_piece(&data[start..]);
+		pieces.push(((start, start + len), key));
+		start += len;
 	}
 	pieces
+}
+
+/// The length of the piece the data begins with and the key of its contents.
+fn first_piece(data: &[u8]) -> (usize, PieceKey) {
+	let len = piece_len(data);
+	let key = blake3::hash(&data[..len]).as_bytes()[..16]
+		.try_into()
+		.expect("a hash has 32 bytes");
+	(len, key)
 }
 
 /// The length of the piece the data begins with.

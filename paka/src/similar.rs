@@ -2,16 +2,16 @@
 //! other, where the compression of a block sees both, however far apart their paths
 //! lie; the rest in the order of their paths.
 
-use std::collections::HashMap;
-use std::collections::VecDeque;
-use std::io::{self, Read};
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::io;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use crate::duplicates::BEGINNING_LEN;
+use crate::duplicates::{BEGINNING_LEN, READ_LEN};
+use crate::positional::read_exact_at;
 use crate::progress::Progress;
-use crate::repeats::{PieceKey, piece_keys};
+use crate::repeats::{LONGEST_PIECE, PieceKey, finished_pieces, piece_keys};
 use crate::scan::Scan;
 use crate::workers;
 
@@ -91,7 +91,7 @@ impl Reading<'_> {
 	/// The contents of the files this thread reads, each with its place.
 	fn read_files(&self) -> Vec<(usize, Contents)> {
 		let mut found = Vec::new();
-		let mut data = Vec::new();
+		let mut buffer = vec![0; LONGEST_PIECE + READ_LEN];
 		loop {
 			let at = self.next.fetch_add(1, Relaxed);
 			if at >= self.files.len() || self.progress.is_cancelled() {
@@ -99,7 +99,7 @@ impl Reading<'_> {
 			}
 			let file = self.files[at];
 			self.progress.file_started(file);
-			if let Ok(contents) = self.read(at, &mut data) {
+			if let Ok(contents) = self.read(at, &mut buffer) {
 				found.push((at, contents));
 			}
 			self.progress
@@ -107,15 +107,15 @@ impl Reading<'_> {
 		}
 	}
 
-	/// Reads the file at a place into `data`: whole, unless one of the same length
-	/// and beginning was read before.
-	fn read(&self, at: usize, data: &mut Vec<u8>) -> io::Result<Contents> {
+	/// Reads the file at a place through `buffer`: whole, unless one of the same
+	/// length and beginning was read before.
+	fn read(&self, at: usize, buffer: &mut [u8]) -> io::Result<Contents> {
 		let source = &self.scan.files()[self.files[at] as usize];
-		let mut file = self.scan.open_unchanged(source)?;
-		data.clear();
-		file.by_ref().take(BEGINNING_LEN).read_to_end(data)?;
+		let file = self.scan.open_unchanged(source)?;
+		let beginning_len = source.size().min(BEGINNING_LEN) as usize;
+		read_exact_at(&file, 0, &mut buffer[..beginning_len])?;
 		if source.size() > BEGINNING_LEN {
-			let beginning = (source.size(), blake3::hash(data));
+			let beginning = (source.size(), blake3::hash(&buffer[..beginning_len]));
 			let first = *self
 				.firsts
 				.lock()
@@ -125,13 +125,33 @@ impl Reading<'_> {
 			if first != at {
 				return Ok(Contents::LikeThatOf(first));
 			}
-			file.read_to_end(data)?;
 		}
-		let mut keys = piece_keys(data);
+		let mut keys = keys_of(&file, source.size(), buffer)?;
 		keys.sort_unstable();
 		keys.dedup();
 		Ok(Contents::Pieces(keys))
 	}
+}
+
+/// The keys of the pieces of a file of `size` bytes, whose beginning `buffer` holds
+/// already. The rest is read through it a part at a time, so that the memory a
+/// thread takes does not grow with the file.
+fn keys_of(file: &File, size: u64, buffer: &mut [u8]) -> io::Result<Vec<PieceKey>> {
+	let mut keys = Vec::new();
+	let mut filled = size.min(BEGINNING_LEN) as usize;
+	let mut read = filled as u64;
+	while read < size {
+		let (finished, found) = finished_pieces(&buffer[..filled]);
+		keys.extend(found);
+		buffer.copy_within(finished..filled, 0);
+		filled -= finished;
+		let wanted = (size - read).min(READ_LEN as u64) as usize;
+		read_exact_at(file, read, &mut buffer[filled..filled + wanted])?;
+		read += wanted as u64;
+		filled += wanted;
+	}
+	keys.extend(piece_keys(&buffer[..filled]));
+	Ok(keys)
 }
 
 /// For every file, the files that share a piece with it or are most likely the
@@ -193,7 +213,24 @@ fn alike_first(links: &[Vec<usize>]) -> impl Iterator<Item = usize> {
 
 #[cfg(test)]
 mod tests {
+	use std::io::Write;
+
 	use super::*;
+
+	#[test]
+	fn a_file_read_in_parts_has_the_pieces_it_has_as_a_whole() {
+		let mut data = vec![0; 5 * READ_LEN + 1];
+		blake3::Hasher::new().finalize_xof().fill(&mut data);
+		let mut file = tempfile::tempfile().expect("a temporary file can be made");
+		file.write_all(&data).expect("the file can be written");
+		let mut buffer = vec![0; LONGEST_PIECE + READ_LEN];
+		let beginning = BEGINNING_LEN as usize;
+		buffer[..beginning].copy_from_slice(&data[..beginning]);
+
+		let keys = keys_of(&file, data.len() as u64, &mut buffer);
+
+		assert_eq!(keys.expect("the file can be read"), piece_keys(&data));
+	}
 
 	#[test]
 	fn a_file_is_followed_by_the_files_that_share_pieces_with_it() {

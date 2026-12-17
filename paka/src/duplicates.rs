@@ -22,7 +22,7 @@ pub(crate) const BEGINNING_LEN: u64 = 64 << 10;
 /// which makes the disks give their most only with large reads: a mebibyte at
 /// once gave half as much again as 64 KiB through the cache, while the progress of
 /// comparing still moves on while a long file is read.
-const READ_LEN: usize = 1 << 20;
+pub(crate) const READ_LEN: usize = 1 << 20;
 /// What reads past the system's cache are aligned to, in the file and in memory:
 /// the largest sector of the disks.
 const ALIGNMENT: usize = 4096;
