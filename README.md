@@ -47,9 +47,10 @@ The programs are not signed yet, so Windows SmartScreen may warn on the first st
 
 Measured on a 24-thread Intel Core Ultra 7, data read from the system cache, archives written to a RAM disk;
 7-Zip 26.02 with its default `.7z` settings of each level, Paka with its default threads at normal priority. One
-run of each, all on the same day.
+run of each, 7-Zip 5 to 9 on all but the source code a day earlier, when 7-Zip 3 packed within 3% as fast as
+on the day of Paka.
 
-The data: source code of 670 libraries (896 MiB), an Android app with its build (245 MiB), a .NET solution with
+The data: source code of 675 libraries (898 MiB), an Android app with its build (245 MiB), a .NET solution with
 its builds (1.8 GiB), a Rust project with its builds (4.5 GiB), installed command-line tools (393 MiB) and a
 database backup (2.7 GiB).
 
@@ -58,27 +59,27 @@ database backup (2.7 GiB).
 Each adaptive level stands above the level of 7-Zip that matches it in strength: 3 (Fast), 5 (Normal), 7 (Maximum)
 and 9 (Ultra). The smaller archive and the shorter time of each pair are in bold.
 
-|              |                        Source code |                         Android app |                      .NET solution |                       Rust project |                  Command-line tools |                Database backup |
-|--------------|-----------------------------------:|------------------------------------:|-----------------------------------:|-----------------------------------:|------------------------------------:|-------------------------------:|
-| Paka&nbsp;a1 |  **77.9&nbsp;MiB**<br>4.3&nbsp;s\* |   **23.2&nbsp;MiB**<br>4.8&nbsp;s\* | **324&nbsp;MiB**<br>**2.9&nbsp;s** | **718&nbsp;MiB**<br>**4.5&nbsp;s** |   **73.5&nbsp;MiB**<br>3.6&nbsp;s\* | 821&nbsp;MiB<br>**4.2&nbsp;s** |
-| 7-Zip&nbsp;3 |    87.7&nbsp;MiB<br>**4.2&nbsp;s** |     41.1&nbsp;MiB<br>**1.4&nbsp;s** |          423&nbsp;MiB<br>11&nbsp;s |          957&nbsp;MiB<br>16&nbsp;s |    102.8&nbsp;MiB<br>**3.1&nbsp;s** |  **818&nbsp;MiB**<br>12&nbsp;s |
-| Paka&nbsp;a3 | **71.1&nbsp;MiB**<br>**10&nbsp;s** | **23.1&nbsp;MiB**<br>**5.8&nbsp;s** | **289&nbsp;MiB**<br>**7.0&nbsp;s** |  **552&nbsp;MiB**<br>**12&nbsp;s** | **65.1&nbsp;MiB**<br>**6.8&nbsp;s** |  751&nbsp;MiB<br>**13&nbsp;s** |
-| 7-Zip&nbsp;5 |         71.6&nbsp;MiB<br>20&nbsp;s |         35.1&nbsp;MiB<br>9.7&nbsp;s |          331&nbsp;MiB<br>39&nbsp;s |          606&nbsp;MiB<br>61&nbsp;s |          84.9&nbsp;MiB<br>30&nbsp;s |  **706&nbsp;MiB**<br>38&nbsp;s |
-| Paka&nbsp;a4 |     67.8&nbsp;MiB<br>**13&nbsp;s** |     23.1&nbsp;MiB<br>**5.8&nbsp;s** | **282&nbsp;MiB**<br>**7.8&nbsp;s** |      475&nbsp;MiB<br>**25&nbsp;s** |      62.8&nbsp;MiB<br>**11&nbsp;s** |  721&nbsp;MiB<br>**20&nbsp;s** |
-| 7-Zip&nbsp;7 |     **62.5&nbsp;MiB**<br>40&nbsp;s |      **22.1&nbsp;MiB**<br>24&nbsp;s |          283&nbsp;MiB<br>82&nbsp;s |     **471&nbsp;MiB**<br>115&nbsp;s |      **62.5&nbsp;MiB**<br>63&nbsp;s |  **681&nbsp;MiB**<br>44&nbsp;s |
-| Paka&nbsp;a5 |     64.7&nbsp;MiB<br>**15&nbsp;s** |     22.6&nbsp;MiB<br>**6.5&nbsp;s** |  **250&nbsp;MiB**<br>**22&nbsp;s** |  **436&nbsp;MiB**<br>**50&nbsp;s** |      60.4&nbsp;MiB<br>**16&nbsp;s** |  703&nbsp;MiB<br>**33&nbsp;s** |
-| 7-Zip&nbsp;9 |     **62.1&nbsp;MiB**<br>42&nbsp;s |      **22.1&nbsp;MiB**<br>23&nbsp;s |          275&nbsp;MiB<br>79&nbsp;s |         448&nbsp;MiB<br>117&nbsp;s |      **57.0&nbsp;MiB**<br>56&nbsp;s |  **678&nbsp;MiB**<br>44&nbsp;s |
+|              |                         Source code |                         Android app |                      .NET solution |                       Rust project |                  Command-line tools |                Database backup |
+|--------------|------------------------------------:|------------------------------------:|-----------------------------------:|-----------------------------------:|------------------------------------:|-------------------------------:|
+| Paka&nbsp;a1 | **78.2&nbsp;MiB**<br>**4.1&nbsp;s** |   **23.4&nbsp;MiB**<br>4.6&nbsp;s\* | **323&nbsp;MiB**<br>**3.0&nbsp;s** | **771&nbsp;MiB**<br>**4.0&nbsp;s** |   **72.7&nbsp;MiB**<br>3.8&nbsp;s\* | 821&nbsp;MiB<br>**4.1&nbsp;s** |
+| 7-Zip&nbsp;3 |         88.1&nbsp;MiB<br>4.2&nbsp;s |     41.1&nbsp;MiB<br>**1.4&nbsp;s** |          423&nbsp;MiB<br>11&nbsp;s |          957&nbsp;MiB<br>16&nbsp;s |    102.8&nbsp;MiB<br>**2.9&nbsp;s** |  **818&nbsp;MiB**<br>12&nbsp;s |
+| Paka&nbsp;a3 | **71.4&nbsp;MiB**<br>**9.9&nbsp;s** | **23.1&nbsp;MiB**<br>**5.7&nbsp;s** | **288&nbsp;MiB**<br>**6.6&nbsp;s** |  **532&nbsp;MiB**<br>**14&nbsp;s** | **64.3&nbsp;MiB**<br>**6.7&nbsp;s** |  739&nbsp;MiB<br>**14&nbsp;s** |
+| 7-Zip&nbsp;5 |          71.9&nbsp;MiB<br>19&nbsp;s |         35.1&nbsp;MiB<br>9.7&nbsp;s |          331&nbsp;MiB<br>39&nbsp;s |          606&nbsp;MiB<br>61&nbsp;s |          84.9&nbsp;MiB<br>30&nbsp;s |  **706&nbsp;MiB**<br>38&nbsp;s |
+| Paka&nbsp;a4 |      68.0&nbsp;MiB<br>**12&nbsp;s** |     23.1&nbsp;MiB<br>**5.7&nbsp;s** |     284&nbsp;MiB<br>**8.1&nbsp;s** |  **464&nbsp;MiB**<br>**31&nbsp;s** |      62.8&nbsp;MiB<br>**11&nbsp;s** |  723&nbsp;MiB<br>**24&nbsp;s** |
+| 7-Zip&nbsp;7 |      **62.8&nbsp;MiB**<br>40&nbsp;s |      **22.1&nbsp;MiB**<br>24&nbsp;s |      **283&nbsp;MiB**<br>82&nbsp;s |         471&nbsp;MiB<br>115&nbsp;s |      **62.5&nbsp;MiB**<br>63&nbsp;s |  **681&nbsp;MiB**<br>44&nbsp;s |
+| Paka&nbsp;a5 |      64.9&nbsp;MiB<br>**15&nbsp;s** |     22.6&nbsp;MiB<br>**6.3&nbsp;s** |  **250&nbsp;MiB**<br>**24&nbsp;s** |  **436&nbsp;MiB**<br>**49&nbsp;s** |      60.4&nbsp;MiB<br>**15&nbsp;s** |  709&nbsp;MiB<br>**33&nbsp;s** |
+| 7-Zip&nbsp;9 |      **62.4&nbsp;MiB**<br>41&nbsp;s |      **22.1&nbsp;MiB**<br>23&nbsp;s |          275&nbsp;MiB<br>79&nbsp;s |         448&nbsp;MiB<br>117&nbsp;s |      **57.0&nbsp;MiB**<br>56&nbsp;s |  **678&nbsp;MiB**<br>44&nbsp;s |
 
-\* Up to 3.4 seconds slower than 7-Zip on purpose: the adaptive levels spend the first 5 seconds of packing, which feel
-no longer than none, on a smaller archive. The fixed levels 1 and 2 pack these sets in 0.3 to 1.5 s, into archives
-1% to 27% larger than those of a1.
+\* Up to 3.3 seconds slower than 7-Zip on purpose: the adaptive levels spend the first 5 seconds of packing, which feel
+no longer than none, on a smaller archive. The fixed level 1 packs these sets in 0.3 to 2.1 s, into archives 5% to
+27% larger than those of a1.
 
-- Paka a1 packs 2.9 to 3.9 times faster than 7-Zip 3 on the .NET solution, the Rust project and the database
+- Paka a1 packs 3.0 to 3.9 times faster than 7-Zip 3 on the .NET solution, the Rust project and the database
   backup. Its archives are 11% to 43% smaller, but for the database backup, as large.
-- Paka a3 packs 1.7 to 5.6 times faster than 7-Zip 5, into archives 1% to 34% smaller, but for the database
-  backup, 6% larger.
-- Paka a4 packs 2.2 to 10.5 times faster than 7-Zip 7, into archives as large to 9% larger.
-- Paka a5 packs 1.3 to 3.6 times faster than 7-Zip 9, into archives from 9% smaller to 6% larger.
+- Paka a3 packs 1.7 to 5.9 times faster than 7-Zip 5, into archives 1% to 34% smaller, but for the database
+  backup, 5% larger.
+- Paka a4 packs 1.8 to 10.2 times faster than 7-Zip 7, into archives from 1% smaller to 8% larger.
+- Paka a5 packs 1.4 to 3.7 times faster than 7-Zip 9, into archives from 9% smaller to 6% larger.
 
 On a 4-thread Intel Core i5-7600T a3 packs 2.0 to 4.1 times faster than 7-Zip 5, into archives from 32% smaller to
 10% larger, and a5 packs 1.1 to 3.0 times faster than 7-Zip 9, into archives from 11% smaller to 6% larger.
@@ -89,26 +90,26 @@ Over the files of an earlier extraction:
 
 |              | Source code | Android app | .NET solution | Rust project | Command-line tools | Database backup |
 |--------------|------------:|------------:|--------------:|-------------:|-------------------:|----------------:|
-| Paka&nbsp;a3 |  2.1&nbsp;s |  0.5&nbsp;s |    1.3&nbsp;s |   1.6&nbsp;s |         0.8&nbsp;s |      1.7&nbsp;s |
-| Paka&nbsp;a4 |  2.0&nbsp;s |  0.5&nbsp;s |    1.2&nbsp;s |   1.7&nbsp;s |         0.8&nbsp;s |      1.7&nbsp;s |
-| Paka&nbsp;a5 |  2.0&nbsp;s |  0.5&nbsp;s |    1.4&nbsp;s |   1.7&nbsp;s |         0.8&nbsp;s |      1.6&nbsp;s |
-| 7-Zip&nbsp;3 |  5.2&nbsp;s |  0.7&nbsp;s |    3.3&nbsp;s |   4.5&nbsp;s |         1.6&nbsp;s |      1.5&nbsp;s |
-| 7-Zip&nbsp;5 |  5.4&nbsp;s |  1.0&nbsp;s |    4.2&nbsp;s |   4.9&nbsp;s |         2.4&nbsp;s |      2.2&nbsp;s |
-| 7-Zip&nbsp;7 |  5.7&nbsp;s |  1.1&nbsp;s |    4.9&nbsp;s |   5.3&nbsp;s |         2.7&nbsp;s |      2.9&nbsp;s |
-| 7-Zip&nbsp;9 |  5.6&nbsp;s |  1.1&nbsp;s |    5.0&nbsp;s |   5.3&nbsp;s |         2.6&nbsp;s |      3.0&nbsp;s |
+| Paka&nbsp;a3 |  1.9&nbsp;s |  0.5&nbsp;s |    1.3&nbsp;s |   1.6&nbsp;s |         0.8&nbsp;s |      1.7&nbsp;s |
+| Paka&nbsp;a4 |  1.9&nbsp;s |  0.5&nbsp;s |    1.3&nbsp;s |   1.7&nbsp;s |         0.8&nbsp;s |      1.7&nbsp;s |
+| Paka&nbsp;a5 |  1.9&nbsp;s |  0.5&nbsp;s |    1.5&nbsp;s |   1.6&nbsp;s |         0.8&nbsp;s |      1.7&nbsp;s |
+| 7-Zip&nbsp;3 |  5.2&nbsp;s |  0.7&nbsp;s |    3.2&nbsp;s |   4.4&nbsp;s |         1.6&nbsp;s |      1.4&nbsp;s |
+| 7-Zip&nbsp;5 |  5.3&nbsp;s |  1.0&nbsp;s |    4.2&nbsp;s |   4.9&nbsp;s |         2.4&nbsp;s |      2.2&nbsp;s |
+| 7-Zip&nbsp;7 |  5.6&nbsp;s |  1.1&nbsp;s |    4.9&nbsp;s |   5.3&nbsp;s |         2.7&nbsp;s |      2.9&nbsp;s |
+| 7-Zip&nbsp;9 |  5.5&nbsp;s |  1.1&nbsp;s |    5.0&nbsp;s |   5.3&nbsp;s |         2.6&nbsp;s |      3.0&nbsp;s |
 
 ### Fixed levels
 
 |             |                 Source code |                 Android app |              .NET solution |               Rust project |          Command-line tools |            Database backup |
 |-------------|----------------------------:|----------------------------:|---------------------------:|---------------------------:|----------------------------:|---------------------------:|
-| Paka&nbsp;1 | 86.2&nbsp;MiB<br>1.1&nbsp;s | 29.6&nbsp;MiB<br>0.3&nbsp;s | 344&nbsp;MiB<br>1.0&nbsp;s | 812&nbsp;MiB<br>2.0&nbsp;s | 79.1&nbsp;MiB<br>0.6&nbsp;s | 871&nbsp;MiB<br>1.4&nbsp;s |
-| Paka&nbsp;2 | 79.5&nbsp;MiB<br>1.4&nbsp;s | 28.4&nbsp;MiB<br>0.5&nbsp;s | 323&nbsp;MiB<br>2.1&nbsp;s | 714&nbsp;MiB<br>4.7&nbsp;s | 74.3&nbsp;MiB<br>1.0&nbsp;s | 821&nbsp;MiB<br>4.1&nbsp;s |
-| Paka&nbsp;3 | 98.3&nbsp;MiB<br>5.2&nbsp;s | 26.0&nbsp;MiB<br>3.3&nbsp;s | 289&nbsp;MiB<br>9.5&nbsp;s |  536&nbsp;MiB<br>10&nbsp;s | 69.2&nbsp;MiB<br>7.6&nbsp;s |  756&nbsp;MiB<br>16&nbsp;s |
-| Paka&nbsp;4 | 76.7&nbsp;MiB<br>7.8&nbsp;s | 23.7&nbsp;MiB<br>5.2&nbsp;s |  260&nbsp;MiB<br>18&nbsp;s |  468&nbsp;MiB<br>23&nbsp;s |  62.4&nbsp;MiB<br>14&nbsp;s |  714&nbsp;MiB<br>29&nbsp;s |
-| Paka&nbsp;5 |  62.8&nbsp;MiB<br>26&nbsp;s |  22.3&nbsp;MiB<br>13&nbsp;s |  246&nbsp;MiB<br>36&nbsp;s |  436&nbsp;MiB<br>46&nbsp;s |  58.7&nbsp;MiB<br>31&nbsp;s |  693&nbsp;MiB<br>42&nbsp;s |
+| Paka&nbsp;1 | 86.5&nbsp;MiB<br>0.9&nbsp;s | 29.6&nbsp;MiB<br>0.3&nbsp;s | 344&nbsp;MiB<br>1.0&nbsp;s | 812&nbsp;MiB<br>2.1&nbsp;s | 79.1&nbsp;MiB<br>0.5&nbsp;s | 871&nbsp;MiB<br>1.5&nbsp;s |
+| Paka&nbsp;2 | 79.7&nbsp;MiB<br>1.3&nbsp;s | 28.4&nbsp;MiB<br>0.5&nbsp;s | 323&nbsp;MiB<br>2.1&nbsp;s | 714&nbsp;MiB<br>4.7&nbsp;s | 74.3&nbsp;MiB<br>0.9&nbsp;s | 821&nbsp;MiB<br>4.0&nbsp;s |
+| Paka&nbsp;3 | 89.9&nbsp;MiB<br>5.4&nbsp;s | 25.0&nbsp;MiB<br>3.6&nbsp;s |  275&nbsp;MiB<br>11&nbsp;s |  511&nbsp;MiB<br>11&nbsp;s | 65.7&nbsp;MiB<br>8.5&nbsp;s |  737&nbsp;MiB<br>15&nbsp;s |
+| Paka&nbsp;4 | 77.0&nbsp;MiB<br>7.7&nbsp;s | 23.7&nbsp;MiB<br>5.1&nbsp;s |  260&nbsp;MiB<br>18&nbsp;s |  467&nbsp;MiB<br>22&nbsp;s |  62.4&nbsp;MiB<br>13&nbsp;s |  714&nbsp;MiB<br>29&nbsp;s |
+| Paka&nbsp;5 |  63.2&nbsp;MiB<br>26&nbsp;s |  22.3&nbsp;MiB<br>12&nbsp;s |  244&nbsp;MiB<br>35&nbsp;s |  436&nbsp;MiB<br>45&nbsp;s |  58.7&nbsp;MiB<br>30&nbsp;s |  693&nbsp;MiB<br>41&nbsp;s |
 
 Level 5 makes archives from 11% smaller to 3% larger than 7-Zip 9, and packs 1.6 to 2.6 times faster, but the
-database backup only 6% faster.
+database backup only 7% faster.
 
 ## How Paka chooses the compression
 
