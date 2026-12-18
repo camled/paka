@@ -21,9 +21,7 @@ use crate::lanes::{Lanes, even_starts};
 use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
-use crate::tuner::{
-	Advice, CLASS_COUNT, FAST_RATE, Headway, Learned, Measurement, Tuner, class_of,
-};
+use crate::tuner::{Advice, CLASS_COUNT, Learned, Measurement, Tuner, class_of};
 
 const BLOCK_LEN: usize = 128 << 20;
 /// The ways of probing a block compared: how many slices of how many bytes.
@@ -278,9 +276,8 @@ fn replay() {
 		println!("{:40} {}", "auto", auto.describe(raw, 0.0));
 		println!("{:40} {}", "", auto.shares(raw));
 		lab.print_learned(&tuner);
-		if let Some(rate) = end_rate(preference, lab.threads) {
-			lab.print_verdict(preference, rate, &fixed, &auto);
-		}
+		let rate = preference.rate() * lab.threads as f64;
+		lab.print_verdict(preference, rate, &fixed, &auto);
 		autos.push(auto);
 	}
 	let [fast, .., strong] = &autos[..] else {
@@ -538,17 +535,6 @@ impl Lab {
 	}
 }
 
-/// The bytes a second of packing on `threads` has to save under a preference
-/// that prices the second.
-fn end_rate(preference: Preference, threads: usize) -> Option<f64> {
-	let rate = match preference {
-		Preference::FAST => FAST_RATE,
-		Preference::STRONG => preference.strong_rate(),
-		_ => return None,
-	};
-	Some(rate * threads as f64)
-}
-
 #[test]
 #[ignore = "sweeps the rates over a table measured by hand"]
 fn sweep() {
@@ -607,12 +593,12 @@ impl Lab {
 			let mean_c =
 				rows.iter().map(|row| row.probes[self.probe]).sum::<f64>() / rows.len() as f64;
 			let Learned {
-				ends,
+				rung,
 				budget,
 				ratios: learned,
 			} = tuner.learned(mean_c);
 			print!(
-				"c {mean_c:.2} x{:3} ends {ends:?} budget {budget:.1e}:",
+				"c {mean_c:.2} x{:3} rung {rung:?} budget {budget:.1e}:",
 				rows.len()
 			);
 			for (index, &(size, time)) in learned.iter().enumerate() {
@@ -700,13 +686,7 @@ impl Lab {
 
 /// Picks the rung of each block and learns from what came of it.
 trait Picker {
-	fn pick(
-		&mut self,
-		block: usize,
-		raw_len: u64,
-		compressibility: f64,
-		read_end: Duration,
-	) -> Advice;
+	fn pick(&mut self, block: usize, raw_len: u64, compressibility: f64) -> Advice;
 	fn learn(&mut self, advice: Advice, trial: &Trial);
 
 	/// Whether packing measures the disks for the picker.
@@ -717,8 +697,6 @@ trait Picker {
 	fn learn_disk(&mut self, _: DiskSpeed) {}
 
 	fn learn_pace(&mut self, _: f64) {}
-
-	fn learn_headway(&mut self, _: &mut Advice, _: u64, _: Headway) {}
 
 	fn unnoticed_trial(&self, _: &Advice, _: u64, _: Measurement) -> Option<usize> {
 		None
@@ -736,7 +714,7 @@ struct Trial {
 struct Fixed(usize);
 
 impl Picker for Fixed {
-	fn pick(&mut self, _: usize, _: u64, compressibility: f64, _: Duration) -> Advice {
+	fn pick(&mut self, _: usize, _: u64, compressibility: f64) -> Advice {
 		Advice::settled(self.0, compressibility)
 	}
 
@@ -744,8 +722,8 @@ impl Picker for Fixed {
 }
 
 impl Picker for Tuner {
-	fn pick(&mut self, _: usize, raw_len: u64, compressibility: f64, read_end: Duration) -> Advice {
-		self.advise(raw_len, compressibility, read_end)
+	fn pick(&mut self, _: usize, raw_len: u64, compressibility: f64) -> Advice {
+		self.advise(raw_len, compressibility)
 	}
 
 	fn learn(&mut self, advice: Advice, trial: &Trial) {
@@ -764,10 +742,6 @@ impl Picker for Tuner {
 		Tuner::learn_pace(self, pace);
 	}
 
-	fn learn_headway(&mut self, advice: &mut Advice, raw_len: u64, headway: Headway) {
-		Tuner::learn_headway(self, advice, raw_len, headway);
-	}
-
 	fn unnoticed_trial(&self, advice: &Advice, raw_len: u64, own: Measurement) -> Option<usize> {
 		Tuner::unnoticed_trial(self, advice, raw_len, own)
 	}
@@ -777,32 +751,11 @@ impl Picker for Tuner {
 struct Planned(Vec<usize>);
 
 impl Picker for Planned {
-	fn pick(&mut self, block: usize, _: u64, compressibility: f64, _: Duration) -> Advice {
+	fn pick(&mut self, block: usize, _: u64, compressibility: f64) -> Advice {
 		Advice::settled(self.0[block], compressibility)
 	}
 
 	fn learn(&mut self, _: Advice, _: &Trial) {}
-}
-
-/// The shares of a block at which it tells how far compressing it got.
-const HEADWAY_SHARES: [f64; 4] = [1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0];
-
-/// A block a thread is at.
-#[derive(Clone, Copy)]
-struct Job {
-	index: usize,
-	/// When the thread was free for the block, handed it out, and had it read.
-	free: f64,
-	handed_out: f64,
-	own_read_seconds: f64,
-	ready: f64,
-	advice: Advice,
-	/// When compressing with the rung of the advice started.
-	started: f64,
-	/// The seconds compressing took with a rung given up.
-	lost: f64,
-	/// How many times the block told how far it got.
-	checks: usize,
 }
 
 /// What packing the table came to.
@@ -814,8 +767,6 @@ struct Outcome {
 	/// The raw bytes every rung took.
 	uses: [f64; LADDER.len()],
 	trials: usize,
-	/// The blocks compressed again with a faster rung.
-	redone: usize,
 	/// The seconds of one thread the trials took.
 	trial_seconds: f64,
 	/// The seconds the last block finished after the one before.
@@ -863,11 +814,10 @@ impl Outcome {
 			.map(|bytes| format!("{:3.0}", 100.0 * bytes / raw as f64))
 			.collect();
 		format!(
-			"{}  trials {} of {:.1} s a thread, {} redone, tail {:.1} s, {:.1} threads busy",
+			"{}  trials {} of {:.1} s a thread, tail {:.1} s, {:.1} threads busy",
 			shares.join(" "),
 			self.trials,
 			self.trial_seconds,
-			self.redone,
 			self.tail_seconds,
 			self.busy_seconds / self.pack_seconds
 		)
@@ -918,7 +868,6 @@ impl Lab {
 	fn run(&self, picker: &mut dyn Picker) -> Outcome {
 		let mut lanes = vec![0.0_f64; self.threads];
 		let mut due = lanes.clone();
-		let mut jobs: Vec<Option<Job>> = vec![None; self.threads];
 		let starts: Vec<usize> = even_starts(self.threads, self.rows.len()).collect();
 		let order = Lanes::new(&starts, self.rows.len());
 		let mut disk = 0.0_f64;
@@ -931,14 +880,6 @@ impl Lab {
 			picker.learn_disk(self.measured_disk());
 			picker.learn_pace(self.pace);
 		}
-		let learn_until =
-			|picker: &mut dyn Picker, pending: &mut Vec<(f64, Advice, Trial)>, time: f64| {
-				pending.sort_by(|a, b| a.0.total_cmp(&b.0));
-				let done = pending.partition_point(|(finish, ..)| *finish <= time);
-				for (_, advice, trial) in pending.drain(..done) {
-					picker.learn(advice, &trial);
-				}
-			};
 		loop {
 			let (lane, &free) = due
 				.iter()
@@ -948,82 +889,28 @@ impl Lab {
 			if free == f64::INFINITY {
 				break;
 			}
-			let job = match jobs[lane].take() {
-				Some(mut job) => {
-					// The block tells how far it got.
-					let row = &self.rows[job.index];
-					let share = HEADWAY_SHARES[job.checks];
-					let headway = Headway {
-						share,
-						seconds: share * row.rungs[job.advice.rung].1,
-						now: free,
-					};
-					learn_until(picker, &mut pending, free);
-					job.checks += 1;
-					let rung = job.advice.rung;
-					picker.learn_headway(&mut job.advice, row.len as u64, headway);
-					if job.advice.rung != rung {
-						job.lost += headway.seconds;
-						job.started = free;
-						job.checks = HEADWAY_SHARES.len();
-					}
-					job
-				}
-				None => {
-					let Some(index) = order.claim(lane) else {
-						due[lane] = f64::INFINITY;
-						continue;
-					};
-					let row = &self.rows[index];
-					claimed_bytes += row.len as f64;
-					let handed_out = free.max(self.feed.handed_out(claimed_bytes));
-					let own_read_seconds = row.len as f64 / self.thread_read_speed;
-					let read_alone = handed_out + own_read_seconds;
-					let ready = if claimed < self.cached {
-						read_alone
-					} else {
-						disk = handed_out.max(disk) + row.len as f64 / self.disk_speed;
-						disk.max(read_alone)
-					};
-					claimed += 1;
-					learn_until(picker, &mut pending, ready);
-					let advice = picker.pick(
-						index,
-						row.len as u64,
-						row.probes[self.probe],
-						Duration::from_secs_f64(ready),
-					);
-					Job {
-						index,
-						free,
-						handed_out,
-						own_read_seconds,
-						ready,
-						advice,
-						started: ready,
-						lost: 0.0,
-						checks: if advice.trial.is_some() {
-							HEADWAY_SHARES.len()
-						} else {
-							0
-						},
-					}
-				}
-			};
-			let row = &self.rows[job.index];
-			if let Some(share) = HEADWAY_SHARES.get(job.checks) {
-				due[lane] = job.started + share * row.rungs[job.advice.rung].1;
-				jobs[lane] = Some(job);
+			let Some(index) = order.claim(lane) else {
+				due[lane] = f64::INFINITY;
 				continue;
+			};
+			let row = &self.rows[index];
+			claimed_bytes += row.len as f64;
+			let handed_out = free.max(self.feed.handed_out(claimed_bytes));
+			let own_read_seconds = row.len as f64 / self.thread_read_speed;
+			let read_alone = handed_out + own_read_seconds;
+			let ready = if claimed < self.cached {
+				read_alone
+			} else {
+				disk = handed_out.max(disk) + row.len as f64 / self.disk_speed;
+				disk.max(read_alone)
+			};
+			claimed += 1;
+			pending.sort_by(|a, b| a.0.total_cmp(&b.0));
+			let done = pending.partition_point(|(finish, ..)| *finish <= ready);
+			for (_, advice, trial) in pending.drain(..done) {
+				picker.learn(advice, &trial);
 			}
-			let Job {
-				free,
-				handed_out,
-				own_read_seconds,
-				ready,
-				mut advice,
-				..
-			} = job;
+			let mut advice = picker.pick(index, row.len as u64, row.probes[self.probe]);
 			let measure = |rung: usize| {
 				let (size, seconds) = row.rungs[rung];
 				Measurement {
@@ -1046,17 +933,13 @@ impl Lab {
 				}
 				_ => (advice.rung, own),
 			};
-			let codec_time = Duration::from_secs_f64(job.lost)
-				+ own.codec_time
-				+ trial.map_or(Duration::ZERO, |trial| trial.codec_time);
+			let codec_time =
+				own.codec_time + trial.map_or(Duration::ZERO, |trial| trial.codec_time);
 			let compressed = ready + codec_time.as_secs_f64();
 			let own_write_time = kept.packed_bytes as f64 / self.write_speed;
 			let finish = book_write(&mut writes, compressed, own_write_time);
 			lanes[lane] = finish;
 			due[lane] = finish;
-			if job.lost > 0.0 {
-				outcome.redone += 1;
-			}
 			outcome.add(row, kept_rung, self.threads);
 			outcome.busy_seconds += own_read_seconds + codec_time.as_secs_f64() + own_write_time;
 			pending.push((

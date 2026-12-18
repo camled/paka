@@ -3,7 +3,6 @@
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use crate::codec::CodecSetting;
 use crate::disk_gauge::DiskSpeed;
@@ -11,16 +10,14 @@ use crate::error::Error;
 use crate::ladder::{LADDER, Rung};
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress};
-use crate::tuner::{Advice, Headway, Measurement, Tuner};
+use crate::tuner::{Advice, Measurement, Tuner};
 
 const POISONED: &str = "a packing thread panicked while holding the tuner";
 
 /// How the adaptive choice weighs the time packing takes against the size of the
-/// archive, by its level from 1 to 5. Level 1 prices a second of a thread at
-/// 12.5 MB saved. Levels 2 to 4 save a quarter, half and three quarters of what
-/// pricing it at 62.5 kB saves over that, on any kind of data, which no price of a
-/// second gives. Level 5 prices it at 12.5 kB, and alone goes up to the strongest
-/// LZMA2.
+/// archive, by its level from 1 to 5: the bytes a second of a thread has to save,
+/// 12.5 MB at level 1, 1 MB at 2, 250 kB at 3, 70 kB at 4 and 12.5 kB at 5. Level 5
+/// alone goes up to the strongest LZMA2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preference {
 	level: u8,
@@ -58,19 +55,16 @@ impl Preference {
 		}
 	}
 
-	/// The bytes a second of a thread has to save for the strong choice, which
-	/// [`Preference::gain_share`] counts from.
-	pub(crate) fn strong_rate(&self) -> f64 {
+	/// The bytes a second of a thread has to save: the prices fall about fourfold
+	/// from level to level, so that each takes rungs of its own on any kind of data.
+	pub(crate) fn rate(&self) -> f64 {
 		match self.level {
-			1..=4 => 62.5e3,
+			1 => 12.5e6,
+			2 => 1e6,
+			3 => 250e3,
+			4 => 70e3,
 			_ => 12.5e3,
 		}
-	}
-
-	/// The share of what the strong choice saves over the fast one that the
-	/// preference goes for.
-	pub(crate) fn gain_share(&self) -> f64 {
-		f64::from(self.level - 1) / f64::from(Preference::STRONG.level - 1)
 	}
 
 	/// The threads whose seconds no one notices: those of the computer for the fast
@@ -171,12 +165,7 @@ impl Choice {
 
 impl Policy {
 	/// Picks the setting of a block; the probe measures it if the policy needs that.
-	pub fn choose(
-		&self,
-		raw: &[u8],
-		probe: &mut Probe,
-		read_end: Duration,
-	) -> Result<Choice, Error> {
+	pub fn choose(&self, raw: &[u8], probe: &mut Probe) -> Result<Choice, Error> {
 		Ok(match self {
 			Policy::Fixed(setting) => Choice {
 				setting: *setting,
@@ -186,7 +175,7 @@ impl Policy {
 			Policy::Auto(tuner) => {
 				let compressibility = probe.compressibility(raw)?;
 				let mut tuner = tuner.lock().expect(POISONED);
-				let advice = tuner.advise(raw.len() as u64, compressibility, read_end);
+				let advice = tuner.advise(raw.len() as u64, compressibility);
 				Choice {
 					setting: tuner.setting(advice.rung),
 					trial: advice.trial.map(|rung| tuner.setting(rung)),
@@ -194,17 +183,6 @@ impl Policy {
 				}
 			}
 		})
-	}
-
-	/// Learns from the `headway` of compressing a block of `raw_len` bytes, and
-	/// moves the block to a faster setting, to be compressed again, once it would
-	/// hold packing up.
-	pub fn learn_headway(&self, choice: &mut Choice, raw_len: u64, headway: Headway) {
-		if let (Policy::Auto(tuner), Some(advice)) = (self, choice.advice.as_mut()) {
-			let mut tuner = tuner.lock().expect(POISONED);
-			tuner.learn_headway(advice, raw_len, headway);
-			choice.setting = tuner.setting(advice.rung);
-		}
 	}
 
 	/// Adds a trial of a stronger setting to a block of `raw_len` bytes that the

@@ -119,10 +119,9 @@ as well, and packs nearly all with it.
   compress alike form a class, whichever file they come from.
 - **Learning**: for each class Paka learns how small and how fast every setting packs it, and now and then tries
   the setting above or below to see whether a move pays off.
-- **Time against size**: a1 spends little time for a smaller archive. a2, a3 and a4 aim to save a quarter, half
-  and three quarters of what strong LZMA2 saves over a1, where that pays off. a5 goes on as long as a second of one
-  thread saves 12.5 kB. Time counts per thread, so a computer with fewer threads picks the same settings and takes
-  longer. `--min-speed` sets a speed to keep.
+- **Time against size**: each level takes a slower setting as long as a second of one thread saves at least 12.5 MB
+  for a1, 1 MB for a2, 250 kB for a3, 70 kB for a4 and 12.5 kB for a5. Time counts per thread, so a computer with
+  fewer threads picks the same settings and takes longer. `--min-speed` sets a speed to keep.
 - **The first 5 seconds are free**, as they feel no longer than none. a2 to a5 count them as 5 seconds of 24 threads,
   which fewer threads take longer to spend; a1 keeps to 5 seconds. A block that packs within them is compressed
   with zstd first, which shows what it compresses to, then again with the setting picked from that, and the smaller
