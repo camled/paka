@@ -420,20 +420,27 @@ impl Tuner {
 		block: Block,
 		seconds: impl Fn(usize) -> f64,
 	) -> Option<usize> {
-		let learned = |rung: usize| self.ratio(block.class, rung, |class| &class.sizes, 0.0);
 		let estimates: Vec<Estimate> = (own..self.rungs.len())
 			.map(|rung| {
 				let seconds = if rung == own { 0.0 } else { seconds(rung) };
-				let ladder = self.rungs[rung].size(block.compressibility);
 				let compression = Compression {
 					seconds: seconds / block.raw_len,
-					size: (ladder * learned(rung) / learned(own)).min(1.0),
+					size: self.size_above(own, rung, block),
 				};
 				self.priced(rung, block, compression)
 			})
 			.collect();
 		let picked = choose(estimates.iter().copied(), self.rate);
 		(picked > 0).then_some(own + picked)
+	}
+
+	/// The size a rung is expected to make of a block that `own` compressed to what
+	/// the ladder expects of it: off the ladder by the steps from `own` that the
+	/// pairs of the class showed. What a class, or the classes beside it, showed of
+	/// a rung alone holds what the probe got wrong of their blocks.
+	fn size_above(&self, own: usize, rung: usize, block: Block) -> f64 {
+		let steps = self.classes[block.class].sizes.steps_up(own, rung);
+		(self.rungs[rung].size(block.compressibility) * steps.exp()).min(1.0)
 	}
 
 	/// Tells every class what the others showed of the step above the rung of
@@ -1390,6 +1397,38 @@ mod tests {
 			.collect();
 
 		assert_ne!(tried.first(), tried.last(), "{tried:?}");
+	}
+
+	#[test]
+	fn what_the_probe_misjudged_of_the_blocks_of_a_class_leaves_the_trials_beside_it_alone() {
+		let raw_len = 64 << 20;
+		let block = Block {
+			raw_len: raw_len as f64,
+			compressibility: 0.3,
+			class: class_of(0.3),
+		};
+		let mut tuner = tuner(Preference::NORMAL, 3 << 29);
+		let expected = tuner.size_above(1, 3, block);
+		// Blocks of the class below come out of their rung three times the size the
+		// probe made the ladder expect, with no other rung tried.
+		for _ in 0..8 {
+			let advice = tuner.advise(raw_len, 0.2);
+			let rung = &LADDER[advice.rung];
+			let own = Measurement {
+				packed_bytes: (3.0 * rung.size(0.2) * raw_len as f64) as u64,
+				codec_time: Duration::from_secs_f64(rung.encode_seconds(0.2) * raw_len as f64),
+			};
+			let report = BlockReport {
+				bytes: raw_len,
+				coded_bytes: raw_len,
+				packed_bytes: own.packed_bytes,
+				codec_time: own.codec_time,
+				..BlockReport::default()
+			};
+			tuner.record(advice, own, None, &report);
+		}
+
+		assert_eq!(tuner.size_above(1, 3, block), expected);
 	}
 
 	#[test]
