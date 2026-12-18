@@ -44,7 +44,8 @@ pub(crate) struct Rung {
 /// which is a few seconds where the disks are fast and nothing where they hold
 /// packing up, for an archive 3% larger. The figures of the last rung come from those
 /// of the one before, and from how much smaller and slower it packed six sets of
-/// data; those of the others were measured block by block.
+/// data; those of LZMA2 fast likewise from those it had with a hash chain of 3
+/// bytes, and keep it above normal; those of the others were measured block by block.
 pub(crate) const LADDER: [Rung; 6] = [
 	Rung {
 		setting: CodecSetting::Zstd { level: 5 },
@@ -66,11 +67,11 @@ pub(crate) const LADDER: [Rung; 6] = [
 	},
 	Rung {
 		setting: CodecSetting::Lzma2(Lzma2Level::Fast),
-		size_exponent: 1.714,
-		size_curvature: -0.01,
-		encode_speed: 17.3 * MIB,
-		time_exponent: 1.56,
-		incompressible_speed: 3.7 * MIB,
+		size_exponent: 1.795,
+		size_curvature: 0.027,
+		encode_speed: 16.2 * MIB,
+		time_exponent: 1.59,
+		incompressible_speed: 3.5 * MIB,
 		decode_speed: 229.0 * MIB,
 	},
 	Rung {

@@ -148,7 +148,7 @@ impl Lzma2Level {
 		match self {
 			Lzma2Level::Fast => LzmaParameters {
 				mode: Mode::Normal,
-				finder: MatchFinder::HashChain3,
+				finder: MatchFinder::HashChain4,
 				nice_len: 16,
 				depth: 1,
 			},

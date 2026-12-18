@@ -1592,7 +1592,7 @@ mod tests {
 	fn rungs_of_the_first_round(rounds: usize) -> Vec<usize> {
 		let threads = 24;
 		let mut tuner = Tuner::new(
-			Preference::NORMAL,
+			Preference::ALL[1],
 			threads,
 			(rounds * threads * BLOCK) as u64,
 			None,
