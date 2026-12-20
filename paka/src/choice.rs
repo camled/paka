@@ -67,26 +67,14 @@ impl Preference {
 		}
 	}
 
-	/// The threads whose seconds no one notices: those of the computer for the fast
-	/// preference, which is to be fast first, and as many as a computer of 24 has for
-	/// the others, so that they take the same rungs on fewer threads, only longer.
-	pub(crate) fn unnoticed_threads(&self, threads: usize) -> usize {
-		match self.level {
-			1 => threads,
-			_ => 24,
-		}
-	}
-
-	/// The seconds a thread may take for its share of data so short that every block
-	/// gets its setting before any is learned from.
-	pub(crate) fn short_data_seconds(&self) -> f64 {
-		match self.level {
-			1 => 5.0,
-			2 => 8.0,
-			3 => 12.0,
-			4 => 16.0,
-			_ => 60.0,
-		}
+	/// The seconds that packing on `threads` may take for a smaller archive at no
+	/// cost: at level 3 on 24 threads 5, which feel to a person no longer than none.
+	/// Each level takes twice as long as the one before, as whoever picks a stronger
+	/// one is ready to wait, and fewer threads take longer, as they get less done in
+	/// a second: 15 at level 3 on 4.
+	pub(crate) fn unnoticed_seconds(&self, threads: usize) -> f64 {
+		let at_level_3 = 3.0 + 48.0 / threads as f64;
+		at_level_3 * 2f64.powi(i32::from(self.level) - 3)
 	}
 
 	/// How many blocks each thread gets about, so that the threads finish
@@ -306,6 +294,14 @@ mod tests {
 		size: 0.3,
 		seconds: 1e-7,
 	};
+
+	#[test]
+	fn stronger_levels_and_fewer_threads_get_more_unnoticed_seconds() {
+		let on_4_threads = Preference::ALL.map(|preference| preference.unnoticed_seconds(4));
+
+		assert_eq!(on_4_threads, [3.75, 7.5, 15.0, 30.0, 60.0]);
+		assert_eq!(Preference::NORMAL.unnoticed_seconds(8), 9.0);
+	}
 
 	#[test]
 	fn a_high_rate_takes_the_fast_estimate() {

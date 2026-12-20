@@ -17,9 +17,6 @@ use crate::resources::SMALLEST_AUTO_BLOCK;
 /// as the same files packed twice, as every rung does, and teaches nothing: the
 /// codecs pass over such data far faster than over data that compresses.
 const INCOMPRESSIBLE: f64 = 0.95;
-/// Packing that takes this many seconds feels to a person no longer than packing
-/// that takes none: the codec takes them for a smaller archive at no cost.
-const UNNOTICED_SECONDS: f64 = 5.0;
 /// The strongest rung that a block packing unnoticed is compressed with first: it
 /// is as fast as reading the data off most disks, and on some data, such as source
 /// code, the next rung makes larger blocks than it, against what the ladder expects.
@@ -89,12 +86,11 @@ pub(crate) struct Tuner {
 	threads: f64,
 	/// The bytes each thread packs, of the data given at the start.
 	thread_share: f64,
-	/// The seconds of each thread that no one notices: [`UNNOTICED_SECONDS`] of the
-	/// threads the preference counts, shared by those packing.
+	/// The seconds of each thread that no one notices.
 	unnoticed_seconds: f64,
-	/// The seconds each thread may take where the data is short, unless a speed is
-	/// to be kept.
-	short_data_seconds: Option<f64>,
+	/// Whether a block takes the strongest rung that packs it unnoticed, whatever it
+	/// saves: where the data is short, unless a speed is to be kept.
+	takes_all_unnoticed: bool,
 	/// The bytes of the blocks not advised yet, with the copies of other files
 	/// not found yet.
 	remaining: f64,
@@ -246,10 +242,8 @@ impl Tuner {
 			rate: preference.rate(),
 			threads: threads as f64,
 			thread_share,
-			unnoticed_seconds: UNNOTICED_SECONDS * preference.unnoticed_threads(threads) as f64
-				/ threads as f64,
-			short_data_seconds: (is_short && min_speed.is_none())
-				.then(|| preference.short_data_seconds()),
+			unnoticed_seconds: preference.unnoticed_seconds(threads),
+			takes_all_unnoticed: is_short && min_speed.is_none(),
 			remaining: total as f64,
 			copies: Copies::default(),
 			wanted: Wanted::default(),
@@ -382,34 +376,22 @@ impl Tuner {
 		let own_seconds = own.codec_time.as_secs_f64();
 		let slower = (own_seconds / self.codec_seconds(block, advice.rung)).max(1.0);
 		let seconds = |rung: usize| slower * self.codec_seconds(block, rung);
-		match self.short_data_seconds {
-			Some(limit) => {
-				let left = self.block_seconds(block, packed, limit) - own_seconds;
-				(advice.rung + 1..self.rungs.len())
-					.rev()
-					.find(|&rung| seconds(rung) <= left)
-			}
-			None => {
-				let free = raw_len * self.unnoticed(raw_len) - own_seconds;
-				if free <= 0.0 && !advice.is_sounding {
-					return None;
-				}
-				self.priced_rung_above(advice.rung, block, |rung| {
-					(seconds(rung) - free.max(0.0)).max(0.0)
-				})
-			}
+		let unnoticed = raw_len * self.unnoticed(raw_len);
+		if self.takes_all_unnoticed {
+			// The disks may take longer anyway for the data left.
+			let io_seconds = self.regulator.io_seconds(self.unread(raw_len), packed);
+			let left = unnoticed.max(io_seconds) - own_seconds;
+			return (advice.rung + 1..self.rungs.len())
+				.rev()
+				.find(|&rung| seconds(rung) <= left);
 		}
-	}
-
-	/// The seconds a block that compresses to `packed` of its size may take where
-	/// each thread may take `limit`: its part of them, or as long as the disks take
-	/// anyway for the data left.
-	fn block_seconds(&self, block: Block, packed: f64, limit: f64) -> f64 {
-		let part = limit * block.raw_len / block.raw_len.max(self.thread_share);
-		part.max(
-			self.regulator
-				.io_seconds(self.unread(block.raw_len), packed),
-		)
+		let free = unnoticed - own_seconds;
+		if free <= 0.0 && !advice.is_sounding {
+			return None;
+		}
+		self.priced_rung_above(advice.rung, block, |rung| {
+			(seconds(rung) - free.max(0.0)).max(0.0)
+		})
 	}
 
 	/// The rung above `own` that the preference picks for a block that `own`
@@ -1238,7 +1220,7 @@ mod tests {
 	fn a_trial_above_too_slow_to_make_leaves_the_trials_below() {
 		// Long enough data to try the faster rung below, too short for the slower
 		// one above.
-		let mut tuner = tuner(Preference::STRONG, 48 * BLOCK as u64);
+		let mut tuner = tuner(Preference::NORMAL, 48 * BLOCK as u64);
 
 		let advices = pack(&mut tuner, 16, &as_measured(0.2));
 
@@ -1437,7 +1419,7 @@ mod tests {
 		let advice = tuner.advise(SMALL_BLOCK, 0.5);
 		let own = Measurement {
 			packed_bytes: SMALL_BLOCK / 25,
-			codec_time: Duration::from_secs_f64(UNNOTICED_SECONDS),
+			codec_time: Duration::from_secs_f64(tuner.unnoticed_seconds),
 		};
 
 		let trial = tuner.unnoticed_trial(&advice, SMALL_BLOCK, own);
@@ -1461,30 +1443,9 @@ mod tests {
 		tuner.unnoticed_trial(&advice, raw_len, own)
 	}
 
-	/// The seconds of a thread no one notices that `preference` on `threads` gives a
-	/// byte of a block of long data.
-	fn unnoticed_on(preference: Preference, threads: usize) -> f64 {
-		Tuner::new(preference, threads, 3 << 30, None).unnoticed((64 << 20) as f64)
-	}
-
-	#[test]
-	fn fewer_threads_get_the_unnoticed_seconds_of_more() {
-		let (fewer, more) = (
-			unnoticed_on(Preference::NORMAL, 4),
-			unnoticed_on(Preference::NORMAL, 24),
-		);
-
-		assert!((fewer / more - 1.0).abs() < 1e-9, "{fewer} {more}");
-	}
-
-	#[test]
-	fn the_fast_preference_gets_fewer_unnoticed_seconds_on_fewer_threads() {
-		assert!(unnoticed_on(Preference::FAST, 4) < unnoticed_on(Preference::FAST, 24));
-	}
-
 	#[test]
 	fn a_block_sounded_slower_than_expected_is_still_tried_with_a_stronger_rung() {
-		let trial = rung_tried_after_a_slow_one(64 << 20, 9 << 29, 1.5);
+		let trial = rung_tried_after_a_slow_one(64 << 20, 11 << 28, 1.5);
 
 		assert!(trial > Some(SOUNDING_RUNG), "{trial:?}");
 	}
