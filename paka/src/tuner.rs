@@ -353,8 +353,8 @@ impl Tuner {
 	/// The rung above the one advised to compress a block of `raw_len` bytes with
 	/// as well, if any, once the rung advised compressed it as `own`. The probe can
 	/// take data made of long repeats for data that hardly compresses; what the rung
-	/// advised made of the block tells. Where that rung was slower than expected, the
-	/// rungs above are expected to be as much slower. Only a block that compressed
+	/// advised made of the block tells. The rungs above are expected to be off the
+	/// time expected of them by as much as that rung was. Only a block that compressed
 	/// well is tried, and of long data only one just sounded or compressed within the
 	/// seconds no one notices.
 	pub fn unnoticed_trial(
@@ -374,8 +374,8 @@ impl Tuner {
 			class: class_of(advice.compressibility),
 		};
 		let own_seconds = own.codec_time.as_secs_f64();
-		let slower = (own_seconds / self.codec_seconds(block, advice.rung)).max(1.0);
-		let seconds = |rung: usize| slower * self.codec_seconds(block, rung);
+		let slowness = own_seconds / self.codec_seconds(block, advice.rung);
+		let seconds = |rung: usize| slowness * self.codec_seconds(block, rung);
 		let unnoticed = raw_len * self.unnoticed(raw_len);
 		if self.takes_all_unnoticed {
 			// The disks may take longer anyway for the data left.
@@ -1278,21 +1278,20 @@ mod tests {
 	}
 
 	/// The rung every preference tries on a block of short data that ZSTD 9 packed
-	/// as fast as expected, once `prepare` told the tuner more.
-	fn rungs_tried_on_short_data(prepare: fn(&mut Tuner)) -> Vec<Option<usize>> {
+	/// in `slowness` times the time expected.
+	fn rungs_tried_on_short_data(slowness: f64) -> Vec<Option<usize>> {
 		let raw_len = 64 << 20;
 		let compressibility = 0.45;
 		Preference::ALL
 			.into_iter()
 			.map(|preference| {
 				let mut tuner = tuner(preference, raw_len);
-				prepare(&mut tuner);
 				let advice = tuner.advise(raw_len, compressibility);
 				let rung = &LADDER[advice.rung];
 				let own = Measurement {
 					packed_bytes: (raw_len as f64 * rung.size(compressibility)) as u64,
 					codec_time: Duration::from_secs_f64(
-						raw_len as f64 * rung.encode_seconds(compressibility),
+						slowness * raw_len as f64 * rung.encode_seconds(compressibility),
 					),
 				};
 				tuner.unnoticed_trial(&advice, raw_len, own)
@@ -1302,19 +1301,28 @@ mod tests {
 
 	#[test]
 	fn a_block_of_short_data_is_tried_with_the_stronger_a_rung_the_longer_the_level_gives_it() {
-		let tried = rungs_tried_on_short_data(|_| {});
+		let tried = rungs_tried_on_short_data(1.0);
 
 		assert!(tried.is_sorted(), "{tried:?}");
 		assert!(tried[0] < tried[2] && tried[2] < tried[4], "{tried:?}");
 	}
 
 	#[test]
-	fn a_computer_measured_slower_tries_weaker_rungs_on_short_data() {
-		let tried = rungs_tried_on_short_data(|_| {});
+	fn a_block_sounded_slower_than_expected_is_tried_with_weaker_rungs() {
+		let tried = rungs_tried_on_short_data(1.0);
 
-		let slower = rungs_tried_on_short_data(|tuner| tuner.learn_pace(3.0));
+		let slower = rungs_tried_on_short_data(3.0);
 
 		assert!(slower.last() < tried.last(), "{tried:?} {slower:?}");
+	}
+
+	#[test]
+	fn a_block_sounded_faster_than_expected_is_tried_with_stronger_rungs() {
+		let tried = rungs_tried_on_short_data(1.0);
+
+		let faster = rungs_tried_on_short_data(1.0 / 3.0);
+
+		assert!(faster[2] > tried[2], "{tried:?} {faster:?}");
 	}
 
 	#[test]
