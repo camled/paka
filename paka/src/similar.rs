@@ -1,10 +1,11 @@
 //! The order in which files are stored: files that share contents next to each
 //! other, where the compression of a block sees both, however far apart their paths
-//! lie; the rest in the order of their paths.
+//! lie; the rest by type, and in the order of their paths within a type.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -25,8 +26,8 @@ impl Scan {
 	/// and more, which have blocks of their own, come first, so that they do not cut
 	/// the shared blocks short. Of the rest, each file is followed by those that share
 	/// pieces of contents with it, then by the files that share pieces with those;
-	/// the rest keep the order of their paths, as files of one folder are often
-	/// alike. The files are read for this on `threads`.
+	/// the rest go by type, as files of one type are often alike, and keep the order
+	/// of their paths within it. The files are read for this on `threads`.
 	pub(crate) fn storage_order(
 		&self,
 		shared_limit: u32,
@@ -34,8 +35,10 @@ impl Scan {
 		progress: &Progress,
 	) -> Vec<u32> {
 		let is_own = |file: u32| self.files()[file as usize].size() >= u64::from(shared_limit);
-		let (mut order, shared): (Vec<u32>, Vec<u32>) =
+		let (mut order, mut shared): (Vec<u32>, Vec<u32>) =
 			(0..self.files().len() as u32).partition(|&file| is_own(file));
+		// The sort is stable, so the files of a type keep the order of their paths.
+		shared.sort_by_cached_key(|&file| file_type(self.files()[file as usize].path()));
 		let size = |&file: &u32| self.files()[file as usize].size();
 		progress.add_bytes_to_arrange(shared.iter().map(size).sum());
 		let reading = Reading {
@@ -49,6 +52,12 @@ impl Scan {
 		order.extend(alike_first(&links).map(|at| shared[at]));
 		order
 	}
+}
+
+/// The extension of a file, whatever its case; none for a file without one.
+fn file_type(path: &str) -> Option<String> {
+	let extension = Path::new(path).extension()?;
+	Some(extension.to_string_lossy().to_lowercase())
 }
 
 /// What a file holds, as far as it has to be known to order the files.
@@ -213,9 +222,11 @@ fn alike_first(links: &[Vec<usize>]) -> impl Iterator<Item = usize> {
 
 #[cfg(test)]
 mod tests {
+	use std::fs;
 	use std::io::Write;
 
 	use super::*;
+	use crate::scan::scan;
 
 	#[test]
 	fn a_file_read_in_parts_has_the_pieces_it_has_as_a_whole() {
@@ -230,6 +241,23 @@ mod tests {
 		let keys = keys_of(&file, data.len() as u64, &mut buffer);
 
 		assert_eq!(keys.expect("the file can be read"), piece_keys(&data));
+	}
+
+	#[test]
+	fn files_that_share_nothing_are_stored_by_type_then_by_path() {
+		let source = tempfile::tempdir().expect("a temporary folder can be made");
+		for name in ["a.txt", "b.rs", "c.TXT", "d.rs", "e"] {
+			fs::write(source.path().join(name), name).expect("the file can be written");
+		}
+		let progress = Progress::new();
+		let scan = scan(&[source.path().to_path_buf()], 1, &progress).expect("the folder is read");
+
+		let order = scan.storage_order(u32::MAX, 1, &progress);
+
+		let names: Vec<_> = (order.iter())
+			.filter_map(|&file| Path::new(scan.files()[file as usize].path()).file_name())
+			.collect();
+		assert_eq!(names, ["e", "b.rs", "d.rs", "a.txt", "c.TXT"]);
 	}
 
 	#[test]
