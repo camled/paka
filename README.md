@@ -109,7 +109,7 @@ database backup as fast.
 ## How Paka chooses the compression
 
 An adaptive level gives each block one of five settings, from zstd 5 to strong LZMA2; a5 has the strongest LZMA2
-as well, and packs nearly all with it.
+as well.
 
 - **A quick probe** compresses slices spread over the block, and tells how well it compresses. Blocks that
   compress alike form a class, whichever file they come from.
@@ -130,8 +130,10 @@ as well, and packs nearly all with it.
 - **Data that does not compress**, such as photos, videos or archives, is packed with the fastest setting. A block
   that the first compression leaves more than 60% of is not tried with LZMA2, which would take many times as long
   for 3% at most.
+- **Alike files lie together**: files that share contents go next to each other, and the rest by type, where one
+  block finds what they have in common.
 - **Block size** follows the data and the threads: from 64 MB to 256 MB for a1 to a3, and to 128 MB for a4 and a5. Data
-  too short to give each thread 64 MB, 1.6 GB on 24 threads, takes blocks of 32 MB, so that fewer threads idle.
+  too short to give each thread 64 MB, 1.5 GB on 24 threads, takes blocks of 32 MB, so that fewer threads idle.
 - **Memory**: packing takes at most four fifths of the free memory. When little is free, an adaptive level takes
   smaller blocks, then fewer threads pack, and the blocks packed with LZMA2 wait for one another.
 
@@ -186,7 +188,7 @@ The installer, which takes both builds, is built with [Inno Setup](https://jrsof
 iscc /DAppVersion=1.2.3 installer\paka.iss
 ```
 
-Every push is checked by CI; a tag such as `v1.2.3` publishes a release with the zip and the installer.
+Every push is checked by CI; a tag such as `v1.2.3` publishes a release with both zips and the installer.
 
 ## Layout
 
