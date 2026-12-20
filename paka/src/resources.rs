@@ -1,13 +1,18 @@
 //! What packing takes from the computer: memory, and blocks sized to the threads.
 
+use std::ops::RangeInclusive;
 use std::sync::{Condvar, Mutex};
 
 use crate::error::{Error, IoAction};
 use crate::win32;
 
 /// Blocks no smaller than this: a smaller one misses the repeats that lie farther
-/// apart, and saves a small archive a second at most.
+/// apart. Data too short to give each thread one takes [`SHORT_DATA_BLOCK`].
 pub(crate) const SMALLEST_AUTO_BLOCK: u64 = 64 << 20;
+/// The blocks of data that leaves threads idle in larger ones: the longest block
+/// decides there how long packing takes, and takes a quarter to a half less, for an
+/// archive 1 to 3% larger.
+const SHORT_DATA_BLOCK: u64 = SMALLEST_AUTO_BLOCK / 2;
 const POISONED: &str = "a packing thread panicked while holding the memory of the codecs";
 
 /// The bytes a packing thread is counted to take.
@@ -129,10 +134,19 @@ impl Drop for CodecLease<'_> {
 	}
 }
 
+/// The smallest block of automatic compression for `total` bytes on `threads`.
+pub(crate) fn smallest_block(total: u64, threads: usize) -> u64 {
+	if total < threads as u64 * SMALLEST_AUTO_BLOCK {
+		SHORT_DATA_BLOCK
+	} else {
+		SMALLEST_AUTO_BLOCK
+	}
+}
+
 /// The block size of automatic compression: the power of two nearest `wanted`,
-/// within 64 MiB and `largest`.
-pub(crate) fn block_size_near(wanted: u64, largest: usize) -> u32 {
-	let size = wanted.clamp(SMALLEST_AUTO_BLOCK, largest as u64);
+/// within `sizes`.
+pub(crate) fn block_size_near(wanted: u64, sizes: RangeInclusive<u64>) -> u32 {
+	let size = wanted.clamp(*sizes.start(), *sizes.end());
 	// Nearest by ratio, not by difference: what a block gains and costs grows with
 	// the ratio of its sizes.
 	(1u64 << (size as f64).log2().round() as u32) as u32
@@ -143,6 +157,7 @@ mod tests {
 	use super::*;
 
 	const LARGEST: usize = 256 << 20;
+	const SIZES: RangeInclusive<u64> = SMALLEST_AUTO_BLOCK..=LARGEST as u64;
 	const GIB: u64 = 1 << 30;
 	const BUDGET: MemoryBudget = MemoryBudget(10 * GIB);
 
@@ -161,24 +176,31 @@ mod tests {
 	}
 
 	#[test]
+	fn data_too_short_for_a_block_a_thread_takes_smaller_blocks() {
+		let enough = 24 * SMALLEST_AUTO_BLOCK;
+
+		assert_eq!(smallest_block(enough - 1, 24), 32 << 20);
+		assert_eq!(smallest_block(enough, 24), 64 << 20);
+	}
+
+	#[test]
 	fn a_block_wanted_smaller_than_the_smallest_is_the_smallest() {
-		assert_eq!(block_size_near(1 << 20, LARGEST), 64 << 20);
+		assert_eq!(block_size_near(1 << 20, SIZES), 64 << 20);
 	}
 
 	#[test]
 	fn a_block_wanted_larger_than_the_largest_is_the_largest() {
-		assert_eq!(block_size_near(1 << 30, LARGEST), 256 << 20);
-		assert_eq!(block_size_near(1 << 30, 128 << 20), 128 << 20);
+		assert_eq!(block_size_near(1 << 30, SIZES), 256 << 20);
 	}
 
 	#[test]
 	fn a_block_size_nearer_the_larger_power_of_two_is_rounded_up() {
-		assert_eq!(block_size_near(107 << 20, LARGEST), 128 << 20);
+		assert_eq!(block_size_near(107 << 20, SIZES), 128 << 20);
 	}
 
 	#[test]
 	fn a_block_size_nearer_the_smaller_power_of_two_is_rounded_down() {
-		assert_eq!(block_size_near(85 << 20, LARGEST), 64 << 20);
+		assert_eq!(block_size_near(85 << 20, SIZES), 64 << 20);
 	}
 
 	#[test]

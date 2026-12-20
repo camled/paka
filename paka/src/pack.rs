@@ -32,7 +32,7 @@ use crate::positional::read_exact_at;
 use crate::probe::Probe;
 use crate::progress::{BlockReport, Progress, SettingUse, Stage};
 use crate::repeats::RepeatFinder;
-use crate::resources::{CodecMemory, MemoryBudget, ThreadMemory, block_size_near};
+use crate::resources::{CodecMemory, MemoryBudget, ThreadMemory, block_size_near, smallest_block};
 use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Measurement, Tuner};
 use crate::{default_threads, disk_gauge, duplicates, pace, report, win32, workers};
@@ -348,7 +348,8 @@ impl Scan {
 		};
 		let total: u64 = self.files().iter().map(SourceFile::size).sum();
 		let blocks = preference.blocks_per_thread() * options.threads as u64;
-		let wanted = block_size_near(total / blocks, preference.largest_block());
+		let sizes = smallest_block(total, options.threads)..=preference.largest_block() as u64;
+		let wanted = block_size_near(total / blocks, sizes);
 		Ok(options.block_within(MemoryBudget::available()?, wanted as usize) as u32)
 	}
 
