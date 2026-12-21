@@ -8,6 +8,9 @@
 // the icon the Explorer shows for the program. Matches APPLICATION_ICON.
 1 ICON "paka.ico"
 
+#define FILE_DESCRIPTION "Paka"
+#include "../../resources/version.rc"
+
 // The shortcuts of the commands of the main window, by the identifiers of their
 // buttons in src/window.rs. Matches SHORTCUTS there.
 1 ACCELERATORS

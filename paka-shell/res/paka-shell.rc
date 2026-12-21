@@ -6,6 +6,9 @@
 // The icon of the submenu; matches MENU_ICON in src/menu_icon.rs.
 1 ICON "../../paka-gui/res/paka.ico"
 
+#define FILE_DESCRIPTION "Paka Explorer menus"
+#include "../../resources/version.rc"
+
 // LANG_ENGLISH, SUBLANG_ENGLISH_US
 LANGUAGE 0x09, 0x01
 STRINGTABLE

@@ -1,17 +1,21 @@
 //! Embeds the application manifest and compiles the resources: the texts in the
-//! languages of the window. Without the dependency on version 6 of the common
-//! controls the window would get the unthemed controls of Windows 2000. Gives the
-//! program the time it is built, which the windows show.
+//! languages of the window, and the version of the program. Without the dependency
+//! on version 6 of the common controls the window would get the unthemed controls
+//! of Windows 2000. Gives the program the time it is built, which the windows show.
+
+#[path = "../resources/version.rs"]
+mod version;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const COMMON_CONTROLS: &str = "type='win32' name='Microsoft.Windows.Common-Controls' \
 	version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'";
 /// The code the program is built of: the time of the build changes with it.
-const SOURCES: [&str; 9] = [
+const SOURCES: [&str; 10] = [
 	"src",
 	"res",
 	"Cargo.toml",
+	"../resources",
 	"../paka/src",
 	"../paka/Cargo.toml",
 	"../paka-naming/src",
@@ -30,7 +34,7 @@ fn main() {
 		println!("cargo::rerun-if-changed={source}");
 	}
 	println!("cargo::rustc-env=PAKA_BUILT={}", now_as_filetime());
-	embed_resource::compile("res/paka-gui.rc", embed_resource::NONE)
+	embed_resource::compile("res/paka-gui.rc", version::VERSION_MACROS)
 		.manifest_optional()
 		.expect("the resources of the window compile");
 }

@@ -1,0 +1,23 @@
+// What Windows shows in the properties of a program and, by the description, in
+// the Task Manager. The script that includes this defines FILE_DESCRIPTION;
+// version.rs gives the version.
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		// English (United States), in Unicode.
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "FileDescription", FILE_DESCRIPTION
+			VALUE "FileVersion", VERSION_TEXT
+			VALUE "ProductName", "Paka"
+			VALUE "ProductVersion", VERSION_TEXT
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x0409, 0x04B0
+	END
+END

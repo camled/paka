@@ -197,6 +197,7 @@ name = "paka"
 version = "0.5.4"
 dependencies = [
  "blake3",
+ "embed-resource",
  "lexopt",
  "liblzma",
  "liblzma-sys",

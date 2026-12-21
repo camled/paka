@@ -1,0 +1,2 @@
+#define FILE_DESCRIPTION "Paka command line"
+#include "../../resources/version.rc"
