@@ -52,7 +52,7 @@ fn ask(prompt: &str) -> Result<Password, Error> {
 		action: IoAction::AskPassword,
 		source,
 	})?;
-	not_empty(line)
+	not_empty(line.ok_or(Error::Cancelled)?)
 }
 
 fn not_empty(text: String) -> Result<Password, Error> {
@@ -63,8 +63,8 @@ fn invalid(message: &str) -> Error {
 	Error::Invalid(InvalidInput::Argument(message.into()))
 }
 
-/// Reads a line typed on the console without showing it.
-fn read_hidden_line(prompt: &str) -> io::Result<String> {
+/// Reads a line typed on the console without showing it; none when Ctrl+C ended it.
+fn read_hidden_line(prompt: &str) -> io::Result<Option<String>> {
 	// The console itself, wherever the standard input comes from.
 	let console = OpenOptions::new()
 		.read(true)
@@ -97,7 +97,7 @@ fn set_console_mode(console: &File, mode: u32) -> io::Result<()> {
 	succeeded(unsafe { SetConsoleMode(console.as_raw_handle(), mode) })
 }
 
-fn read_line(console: &File) -> io::Result<String> {
+fn read_line(console: &File) -> io::Result<Option<String>> {
 	let mut units = [0_u16; LONGEST_LINE];
 	let mut read = 0;
 	// SAFETY: the handle is open, and the buffer is live and of the length given.
@@ -110,10 +110,14 @@ fn read_line(console: &File) -> io::Result<String> {
 			ptr::null(),
 		)
 	})?;
+	// Even an empty line has its end.
+	if read == 0 {
+		return Ok(None);
+	}
 	let line = String::from_utf16(&units[..read as usize]).map_err(io::Error::other)?;
 	match line.strip_suffix("\r\n") {
-		Some(password) => Ok(password.to_owned()),
-		None => Err(io::Error::other("the line is too long or was not ended")),
+		Some(password) => Ok(Some(password.to_owned())),
+		None => Err(io::Error::other("the line is too long")),
 	}
 }
 
