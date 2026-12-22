@@ -144,11 +144,16 @@ LZMA2 fast, normal and max, in blocks of 128 MB.
 
 ## Encryption
 
+To encrypt a new archive, type a password in the window that packs it, or pack with `--encrypt`. Paka asks for the
+password whenever the archive is opened, extracted or added to.
+
 An archive packed with a password is encrypted whole with AES-256-GCM, with a random key of its own. The password
 unlocks that key through Argon2id, which takes 256 MiB of memory for every try, so that guessing is expensive. A
 change to any part of the archive is found when that part is read. The cipher and the random numbers are those of
 Windows.
 
+- **It costs little time.** Every try of a password takes 0.3 s on the 24-thread computer above and 0.5 s on the
+  4-thread one, however large the archive; encrypting the data adds next to nothing.
 - **The password is the weakest part.** Take six random words or twelve random characters: a short or guessable
   one can be found by trying. A lost password cannot be recovered.
 - **Without the password** one can still see that the file is an encrypted Paka archive, how large it is, and about
