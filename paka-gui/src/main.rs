@@ -48,6 +48,7 @@ mod window;
 use std::env;
 use std::error::Error;
 
+use dialogs::Handled;
 use launch::{Launch, take_list};
 use paka::Priority;
 use strings::Text;
@@ -85,9 +86,10 @@ fn run() -> Result<(), Box<dyn Error>> {
 	menu_theme::follow_system();
 	{
 		// A window that asks for a password closes before the one that needs it
-		// opens; if none opens, the program ends.
+		// opens; if none opens, the program ends. The failure is shown before that, as
+		// a message box closes at once when the program is told to end.
 		let _starting = KeptRunning::new();
-		open_window()?;
+		dialogs::show_failure(HWND::default(), open_window());
 	}
 	let mut message = MSG::default();
 	// SAFETY: the message structure is a live variable; the loop ends when the
@@ -101,10 +103,10 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 /// Opens the window the command line asks for.
-fn open_window() -> Result<HWND, Box<dyn Error>> {
+fn open_window() -> Handled {
 	let launch =
 		launch::parse(env::args_os().skip(1)).ok_or_else(|| Text::BadCommandLine.load())?;
-	let window = match launch {
+	match launch {
 		Launch::Window => window::open()?,
 		Launch::Archive(archive) => window::open_with_archive(&archive)?,
 		Launch::Add { folder, list } => add_window::open(&folder, take_list(&list)?)?,
@@ -117,5 +119,5 @@ fn open_window() -> Result<HWND, Box<dyn Error>> {
 			extract_window::extract_into_folders(&folder, take_list(&list)?)?
 		}
 	};
-	Ok(window)
+	Ok(())
 }
