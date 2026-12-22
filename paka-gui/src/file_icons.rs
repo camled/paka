@@ -49,13 +49,13 @@ impl FileIcons {
 	pub fn of_file(&self, name: &str) -> i32 {
 		let extension = Path::new(name).extension().unwrap_or_default();
 		let extension = extension.to_string_lossy().to_lowercase();
-		let mut by_extension = self.by_extension.borrow_mut();
-		let icon = by_extension
-			.entry(extension)
-			.or_insert_with_key(|extension| {
-				system_icon(&format!("file.{extension}"), FILE_ATTRIBUTE_NORMAL).1
-			});
-		*icon
+		if let Some(&icon) = self.by_extension.borrow().get(&extension) {
+			return icon;
+		}
+		// Not borrowed meanwhile: the shell may let the list ask for another icon.
+		let (_, icon) = system_icon(&format!("file.{extension}"), FILE_ATTRIBUTE_NORMAL);
+		self.by_extension.borrow_mut().insert(extension, icon);
+		icon
 	}
 }
 
