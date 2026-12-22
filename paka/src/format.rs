@@ -1107,7 +1107,9 @@ impl Index {
 
 	fn validate(&self, data_end: u64) -> Result<(), Error> {
 		ensure(
-			self.shared_limit >= 1 && (1..=MAX_BLOCK_LEN).contains(&self.chunk_len),
+			[self.shared_limit, self.chunk_len]
+				.iter()
+				.all(|len| (1..=MAX_BLOCK_LEN).contains(len)),
 			"invalid block sizes",
 		)?;
 		// The paths of files and of directories were found safe as they were read.
