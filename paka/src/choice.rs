@@ -223,6 +223,14 @@ impl Policy {
 		}
 	}
 
+	/// Takes the `repeated` bytes of a block, which other blocks store, out of what is
+	/// to be packed.
+	pub fn leave_out(&self, repeated: u64) {
+		if let Policy::Auto(tuner) = self {
+			tuner.lock().expect(POISONED).leave_out(repeated);
+		}
+	}
+
 	/// Whether the policy learns from the speed of the disks.
 	pub fn learns_disk(&self) -> bool {
 		matches!(self, Policy::Auto(_))

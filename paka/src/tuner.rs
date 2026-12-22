@@ -269,6 +269,12 @@ impl Tuner {
 		self.copies.found += copies as f64;
 	}
 
+	/// Takes the `repeated` bytes of a block, which other blocks store, out of what is
+	/// to be packed.
+	pub fn leave_out(&mut self, repeated: u64) {
+		self.remaining -= repeated as f64;
+	}
+
 	/// The bytes of the blocks not advised yet.
 	fn left(&self) -> f64 {
 		(self.remaining - self.copies.expected()).max(0.0)
@@ -1183,6 +1189,17 @@ mod tests {
 			.filter(|advice| advice.trial.is_some())
 			.count();
 		assert_eq!(trials, 8);
+	}
+
+	#[test]
+	fn what_other_blocks_store_does_not_count_as_left_to_pack() {
+		let repeated = ENDLESS - 8 * BLOCK as u64;
+		let mut tuner = tuner(Preference::NORMAL, ENDLESS);
+		tuner.leave_out(repeated);
+
+		let advices = pack(&mut tuner, 8, &as_measured(0.2));
+
+		assert!(advices.iter().all(|advice| advice.trial.is_none()));
 	}
 
 	#[test]

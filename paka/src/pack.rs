@@ -1087,6 +1087,7 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			.repeats
 			.take_out(block.number, &mut self.raw[..block.raw_len as usize]);
 		let repeated: u32 = repeats.iter().map(|repeat| repeat.len).sum();
+		packer.policy.leave_out(u64::from(repeated));
 		// What the block stores itself is all the codec sees of it.
 		let stored_len = (block.raw_len - repeated) as usize;
 		let raw = &self.raw[..stored_len];
