@@ -238,6 +238,8 @@ impl<F: Form> TaskWindow<F> {
 			Some(Ok(task)) => {
 				self.set_busy(true);
 				self.progress.start(task);
+				// Stop pressed as the task before ended stopped nothing.
+				self.cancel.set_enabled(true);
 				Ok(())
 			}
 			Some(Err(error)) => self.end(&Ending::Failed(messages::error(&error))),
