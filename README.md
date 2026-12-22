@@ -4,8 +4,10 @@ A fast file archiver for Windows, with its own `.paka` format built on [zstd](ht
 [LZMA2](https://tukaani.org/xz/). It packs on every processor core, and works out by itself how to compress each
 part of the data.
 
-<img src="docs/packing.png" width="289" alt="The window that packs, once it is done: the speed, a map of the blocks and what each setting packed">
-<img src="docs/archive.png" width="527" alt="The main window with an archive open: its folders, how it was compressed and the types of its files">
+<p>
+<img src="docs/packing.png" width="34.6%" alt="The window that packs, once it is done: the speed, a map of the blocks and what each setting packed">
+<img src="docs/archive.png" width="63%" alt="The main window with an archive open: its folders, how it was compressed and the types of its files">
+</p>
 
 ## Why Paka
 
