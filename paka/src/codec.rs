@@ -11,7 +11,6 @@ use zstd::zstd_safe::{CParameter, compress_bound};
 
 use crate::error::{Error, IoAction};
 use crate::format::Codec;
-use crate::progress::Progress;
 
 /// Zstandard levels: from fastest to strongest.
 pub const ZSTD_LEVELS: RangeInclusive<i32> = -7..=22;
@@ -225,14 +224,14 @@ pub(crate) fn packed_bound(block_len: usize) -> usize {
 /// Compresses blocks on one thread, reusing what it can from block to block.
 pub(crate) struct Encoder<'a> {
 	zstd: Compressor<'static>,
-	/// The operation whose cancellation stops a block midway.
-	progress: &'a Progress,
+	/// Whether the operation is over, which stops a block midway.
+	is_stopped: Box<dyn Fn() -> bool + 'a>,
 }
 
 impl<'a> Encoder<'a> {
-	/// An encoder of blocks of up to `largest_block` bytes for the operation of
-	/// `progress`.
-	pub fn new(largest_block: usize, progress: &'a Progress) -> Result<Self, Error> {
+	/// An encoder of blocks of up to `largest_block` bytes for an operation that
+	/// `is_stopped` tells the end of.
+	pub fn new(largest_block: usize, is_stopped: impl Fn() -> bool + 'a) -> Result<Self, Error> {
 		let mut zstd = Compressor::new(0).map_err(cannot_start)?;
 		// The frames carry a checksum, verified on decompression.
 		zstd.set_parameter(CParameter::ChecksumFlag(true))
@@ -243,7 +242,10 @@ impl<'a> Encoder<'a> {
 			.map_err(cannot_start)?;
 		zstd.set_parameter(CParameter::EnableLongDistanceMatching(true))
 			.map_err(cannot_start)?;
-		Ok(Encoder { zstd, progress })
+		Ok(Encoder {
+			zstd,
+			is_stopped: Box::new(is_stopped),
+		})
 	}
 
 	/// Compresses a block into `packed`, which holds [`packed_bound`] bytes of it;
@@ -269,7 +271,7 @@ impl<'a> Encoder<'a> {
 	}
 
 	/// LZMA2 takes seconds over a large block, so it is fed a step at a time, and
-	/// stops between steps once the operation is cancelled.
+	/// stops between steps once the operation is over.
 	fn encode_lzma2(
 		&self,
 		level: Lzma2Level,
@@ -281,7 +283,7 @@ impl<'a> Encoder<'a> {
 		let mut stream = Stream::new_stream_encoder(&filters, Check::Crc64)
 			.map_err(|error| compression_failed(error.into()))?;
 		for step_end in (LZMA2_STEP..raw.len()).step_by(LZMA2_STEP) {
-			if self.progress.is_cancelled() {
+			if (self.is_stopped)() {
 				return Err(Error::Cancelled);
 			}
 			feed(&mut stream, &raw[..step_end], packed).map_err(compression_failed)?;
@@ -397,8 +399,7 @@ mod tests {
 	fn round_trip(setting: CodecSetting) -> Vec<u8> {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
-		let progress = Progress::new();
-		let mut encoder = Encoder::new(raw.len(), &progress).unwrap();
+		let mut encoder = Encoder::new(raw.len(), || false).unwrap();
 		let packed_len = encoder.encode(setting, &raw, &mut packed).unwrap();
 		assert!(packed_len < raw.len() / 4, "{setting:?} hardly compresses");
 		let mut unpacked = vec![0; raw.len()];
@@ -428,8 +429,7 @@ mod tests {
 	fn an_encoder_switches_between_settings_from_block_to_block() {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
-		let progress = Progress::new();
-		let mut encoder = Encoder::new(raw.len(), &progress).unwrap();
+		let mut encoder = Encoder::new(raw.len(), || false).unwrap();
 		let strong = CodecSetting::Zstd { level: 9 };
 		let fast = CodecSetting::Zstd { level: 1 };
 		let first = encoder.encode(strong, &raw, &mut packed).unwrap();
@@ -441,12 +441,10 @@ mod tests {
 	}
 
 	#[test]
-	fn a_cancelled_operation_stops_an_lzma2_block_midway() {
+	fn a_stopped_operation_stops_an_lzma2_block_midway() {
 		let raw = sample().repeat(2);
 		let mut packed = vec![0; packed_bound(raw.len())];
-		let progress = Progress::new();
-		progress.cancel();
-		let encoded = Encoder::new(raw.len(), &progress).unwrap().encode(
+		let encoded = Encoder::new(raw.len(), || true).unwrap().encode(
 			CodecSetting::Lzma2(Lzma2Level::Fast),
 			&raw,
 			&mut packed,
@@ -459,7 +457,7 @@ mod tests {
 		let raw = sample();
 		let mut packed = vec![0; packed_bound(raw.len())];
 		let setting = CodecSetting::Lzma2(Lzma2Level::Fast);
-		let len = Encoder::new(raw.len(), &Progress::new())
+		let len = Encoder::new(raw.len(), || false)
 			.unwrap()
 			.encode(setting, &raw, &mut packed)
 			.unwrap();

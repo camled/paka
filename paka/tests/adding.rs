@@ -2,12 +2,14 @@
 
 mod common;
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use common::{DEFAULT_CODEC, Fixture, MEBIBYTE, data, fixed_codec};
-use paka::{Archive, Codec, CodecSetting, Error, Lzma2Level, PackOptions, Progress};
+use common::{DEFAULT_CODEC, Fixture, MEBIBYTE, data, fixed, fixed_codec};
+use paka::{Archive, Codec, CodecSetting, Error, IoAction, Lzma2Level, PackOptions, Progress};
+use windows_sys::Win32::Storage::FileSystem::LockFile;
 
 fn add(fixture: &Fixture, sources: &[&str]) {
 	fixture
@@ -253,6 +255,47 @@ fn a_cancelled_addition_leaves_the_archive_as_it_was() {
 
 	assert!(matches!(added, Err(Error::Cancelled)));
 	assert_eq!(fs::read(fixture.archive()).unwrap(), archived);
+}
+
+#[test]
+fn a_failed_write_stops_the_blocks_still_compressed_and_leaves_the_archive_as_it_was() {
+	let fixture = Fixture::new();
+	let slow = CodecSetting::Lzma2(Lzma2Level::Maximum);
+	let options = fixed(slow, 8 * MEBIBYTE as u32);
+	fixture.write("source\\kept.txt", b"kept");
+	fixture.pack_with(&options);
+	let archived = fs::read(fixture.archive()).unwrap();
+	fixture.write("extra\\large.bin", &data(16 * MEBIBYTE, 1));
+	fixture.write("extra\\small.txt", b"small");
+	let progress = Progress::new();
+
+	let locked = lock_end(&fixture.archive());
+	let added = fixture.add_sources_with(&["extra"], &options, &progress);
+	drop(locked);
+
+	let is_failed_write = |error: &Error| {
+		matches!(
+			error,
+			Error::Io {
+				action: IoAction::Write(_),
+				..
+			}
+		)
+	};
+	assert!(added.is_err_and(|error| is_failed_write(&error)));
+	let compressed: u32 = progress.settings().iter().map(|used| used.blocks).sum();
+	assert_eq!(compressed, 1, "only the block that was not written");
+	assert_eq!(fs::read(fixture.archive()).unwrap(), archived);
+}
+
+/// Keeps everyone else from writing after the end of the file until it is dropped.
+fn lock_end(path: &Path) -> File {
+	let file = File::open(path).unwrap();
+	let end = file.metadata().unwrap().len() as u32;
+	// SAFETY: the handle is open.
+	let is_locked = unsafe { LockFile(file.as_raw_handle(), end, 0, u32::MAX, 0) };
+	assert_ne!(is_locked, 0);
+	file
 }
 
 #[test]

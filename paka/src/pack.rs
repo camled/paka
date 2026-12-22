@@ -809,11 +809,13 @@ impl<'a> Packer<'a> {
 
 	fn run(&self, workers: usize) -> Result<(), Error> {
 		let results = workers::run(workers, "a packing thread panicked", |_| self.work());
-		results.into_iter().collect::<Result<(), Error>>()?;
-		if self.progress.is_cancelled() {
-			return Err(Error::Cancelled);
+		let mut errors = results.into_iter().filter_map(Result::err);
+		// The threads that the failure of another stopped midway end as cancelled.
+		match errors.find(|error| !matches!(error, Error::Cancelled)) {
+			Some(failure) => Err(failure),
+			None if self.progress.is_cancelled() => Err(Error::Cancelled),
+			None => Ok(()),
 		}
-		Ok(())
 	}
 
 	fn work(&self) -> Result<(), Error> {
@@ -996,7 +998,7 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 		Ok(BlockPacker {
 			packer,
 			probe: Probe::new()?,
-			encoder: Encoder::new(largest_block, packer.progress)?,
+			encoder: Encoder::new(largest_block, || packer.is_stopped())?,
 			raw: vec![0; largest_block],
 			packed: vec![0; packed_bound(largest_block)],
 		})

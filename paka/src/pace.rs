@@ -35,7 +35,7 @@ fn compress_timed(raw: &[u8], rung: &Rung, progress: &Progress) -> Option<(f64, 
 		return Some((0.0, 0.0));
 	}
 	let compressibility = Probe::new().ok()?.compressibility(raw).ok()?;
-	let mut encoder = Encoder::new(raw.len(), progress).ok()?;
+	let mut encoder = Encoder::new(raw.len(), || progress.is_cancelled()).ok()?;
 	let mut packed = vec![0; packed_bound(raw.len())];
 	let started = Instant::now();
 	encoder.encode(rung.setting, raw, &mut packed).ok()?;
