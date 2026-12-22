@@ -63,7 +63,8 @@ impl CodecRibbon {
 	pub fn follow(&mut self, counters: &Counters, settings: Vec<SettingUse>) {
 		// Writing the index goes on with the work of packing; every other stage
 		// counts its work anew.
-		if counters.stage != self.stage && counters.stage != Stage::Indexing {
+		let goes_on = self.stage == Stage::Packing && counters.stage == Stage::Indexing;
+		if counters.stage != self.stage && !goes_on {
 			self.stage = counters.stage;
 			self.stretches.clear();
 		}
@@ -330,6 +331,27 @@ mod tests {
 		};
 
 		ribbon.follow(&packing, vec![used(ZSTD, 100)]);
+		ribbon.follow(&indexing, vec![used(ZSTD, 100)]);
+
+		assert_eq!(settings_by_tenths(&ribbon), [Some(ZSTD); 10]);
+	}
+
+	#[test]
+	fn packing_that_no_reading_saw_does_not_go_on_from_the_stage_before() {
+		let mut ribbon = CodecRibbon::default();
+		let arranging = Counters {
+			stage: Stage::Arranging,
+			arranging: work(100),
+			..Progress::new().counters()
+		};
+		let indexing = Counters {
+			stage: Stage::Indexing,
+			bytes_done: 100,
+			bytes_total: 100,
+			..arranging
+		};
+
+		ribbon.follow(&arranging, Vec::new());
 		ribbon.follow(&indexing, vec![used(ZSTD, 100)]);
 
 		assert_eq!(settings_by_tenths(&ribbon), [Some(ZSTD); 10]);
