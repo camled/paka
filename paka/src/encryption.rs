@@ -96,8 +96,11 @@ impl Seal {
 pub(crate) struct Key([u8; KEY_LEN]);
 
 impl Key {
-	fn random() -> io::Result<Self> {
-		random_bytes().map(Key)
+	/// A new random key, for a new archive.
+	pub fn random() -> Result<Self, Error> {
+		random_bytes()
+			.map(Key)
+			.map_err(|error| Error::io(IoAction::Encrypt, error))
 	}
 
 	fn from_password(password: &Password, salt: &[u8; SALT_LEN]) -> io::Result<Self> {
@@ -205,20 +208,18 @@ pub(crate) struct LockedKey {
 }
 
 impl LockedKey {
-	/// A new random key, and the same key locked with the password.
-	pub fn create(password: &Password) -> Result<(Key, Self), Error> {
+	/// The key locked with the password; takes long, as every try of a password does.
+	pub fn lock(key: &Key, password: &Password) -> Result<Self, Error> {
 		let cannot_encrypt = |error| Error::io(IoAction::Encrypt, error);
-		let key = Key::random().map_err(cannot_encrypt)?;
 		let salt = random_bytes().map_err(cannot_encrypt)?;
 		let locking = Key::from_password(password, &salt).map_err(cannot_encrypt)?;
 		let mut locked = key.0;
 		let seal = locking.encrypt(Purpose::Key, &mut locked)?;
-		let locked = LockedKey {
+		Ok(LockedKey {
 			salt,
 			seal,
 			key: locked,
-		};
-		Ok((key, locked))
+		})
 	}
 
 	/// The key, if the password is the one it was locked with.
@@ -432,7 +433,8 @@ mod tests {
 
 	#[test]
 	fn only_the_password_of_a_key_unlocks_it() {
-		let (key, locked) = LockedKey::create(&password("right")).unwrap();
+		let key = Key::random().unwrap();
+		let locked = LockedKey::lock(&key, &password("right")).unwrap();
 		let read = LockedKey::decode(&locked.encode());
 
 		assert_eq!(read.unlock(&password("right")).unwrap().0, key.0);

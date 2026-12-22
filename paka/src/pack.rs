@@ -22,7 +22,7 @@ use crate::archive_path::ArchivePath;
 use crate::choice::{Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, Lzma2Level, packed_bound};
 use crate::duplicates::{Candidates, Comparing, Verdict};
-use crate::encryption::{Key, LockedKey, Password, Purpose, Seal};
+use crate::encryption::{Key, LOCKED_KEY_LEN, LockedKey, Password, Purpose, Seal};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{
 	Codec, Footer, HEADER_LEN, Header, Index, MAX_BLOCK_LEN, NO_BLOCK, Repeat, Repeats,
@@ -266,21 +266,34 @@ impl Scan {
 		progress: &Progress,
 	) -> Result<PackSummary, Error> {
 		options.validate()?;
-		let locked = options.password.as_ref().map(LockedKey::create);
-		let (key, locked_key) = locked.transpose()?.unzip();
-		let mut writer = ArchiveWriter::create(archive, key)?;
-		writer.append(&writer.header(0))?;
-		if let Some(locked_key) = locked_key {
-			writer.append(&locked_key.encode())?;
-		}
-		let blocks = BlockSizes::equal(self.block_size(options)?);
-		let written = self.write_current_blocks(&mut writer, options, blocks, progress)?;
-		write_index(&mut writer, &written.index)?;
-		writer.seal()?;
-		// Packing succeeds only once the archive is on the disk.
-		writer.flush_to_disk()?;
-		writer.keep()?;
-		Ok(written.summary(writer.position))
+		let password = options.password.as_ref();
+		let key = password.map(|_| Key::random()).transpose()?;
+		thread::scope(|scope| {
+			// Locking the key takes long on purpose, so the blocks do not wait for it.
+			let locking = key
+				.as_ref()
+				.zip(password)
+				.map(|(key, password)| scope.spawn(|| LockedKey::lock(key, password)));
+			let mut writer = ArchiveWriter::create(archive, key.clone())?;
+			writer.append(&writer.header(0))?;
+			if locking.is_some() {
+				writer.append(&[0; LOCKED_KEY_LEN])?;
+			}
+			let blocks = BlockSizes::equal(self.block_size(options)?);
+			let written = self.write_current_blocks(&mut writer, options, blocks, progress)?;
+			write_index(&mut writer, &written.index)?;
+			if let Some(locking) = locking {
+				let locked = locking
+					.join()
+					.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+				writer.overwrite(HEADER_LEN as u64, &locked?.encode())?;
+			}
+			writer.seal()?;
+			// Packing succeeds only once the archive is on the disk.
+			writer.flush_to_disk()?;
+			writer.keep()?;
+			Ok(written.summary(writer.position))
+		})
 	}
 
 	/// Appends the scanned files to an existing archive. A file with the path of one
@@ -703,11 +716,15 @@ impl ArchiveWriter {
 
 	/// Writes the header with the length of everything written: from now on the
 	/// archive holds it. Nothing may be appended after.
-	fn seal(&mut self) -> Result<(), Error> {
-		let header = self.header(self.position);
-		self.file
-			.seek(SeekFrom::Start(0))
-			.and_then(|_| self.file.write_all(&header))
+	fn seal(&self) -> Result<(), Error> {
+		self.overwrite(0, &self.header(self.position))
+	}
+
+	/// Writes over what lies at `position`. Nothing may be appended after.
+	fn overwrite(&self, position: u64, bytes: &[u8]) -> Result<(), Error> {
+		let mut file = &self.file;
+		file.seek(SeekFrom::Start(position))
+			.and_then(|_| file.write_all(bytes))
 			.map_err(|error| self.cannot_write(error))
 	}
 
