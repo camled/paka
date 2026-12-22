@@ -139,11 +139,17 @@ impl Command for Prioritized {
 	}
 }
 
-/// Opens an archive, with its password if it is encrypted.
-fn open(path: &Path) -> Result<Archive, Error> {
+/// Opens an archive, with its password if it is encrypted; tells when opening it
+/// began, once the password was given.
+fn open(path: &Path) -> Result<(Archive, Instant), Error> {
+	let started = Instant::now();
 	match Archive::open(path) {
-		Err(Error::PasswordNeeded) => Archive::open_with(path, Some(&password::existing()?)),
-		opened => opened,
+		Err(Error::PasswordNeeded) => {
+			let password = password::existing()?;
+			let started = Instant::now();
+			Ok((Archive::open_with(path, Some(&password))?, started))
+		}
+		opened => Ok((opened?, started)),
 	}
 }
 
@@ -155,8 +161,7 @@ pub struct List {
 
 impl Command for List {
 	fn run(&self) -> Result<Completion, Error> {
-		let started = Instant::now();
-		let archive = open(&self.archive)?;
+		let (archive, started) = open(&self.archive)?;
 		let files = match &self.directory {
 			Some(directory) => archive.directory(directory),
 			None => 0..archive.file_count(),
@@ -175,8 +180,7 @@ pub struct Find {
 
 impl Command for Find {
 	fn run(&self) -> Result<Completion, Error> {
-		let started = Instant::now();
-		let archive = open(&self.archive)?;
+		let (archive, started) = open(&self.archive)?;
 		print_entries(&archive, archive.find(&self.fragment), started)
 	}
 }
@@ -201,7 +205,8 @@ impl Extract {
 
 impl Command for Extract {
 	fn run(&self) -> Result<Completion, Error> {
-		let archive = Arc::new(open(&self.archive)?);
+		let (archive, _) = open(&self.archive)?;
+		let archive = Arc::new(archive);
 		let selection = self.selection(&archive)?;
 		run_watched(&ExtractTask::new(archive, selection, self.options.clone()))
 	}
