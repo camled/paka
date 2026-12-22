@@ -4,7 +4,7 @@
 //! the program ends when its last top-level window is closed and nothing else
 //! keeps it running.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
@@ -16,16 +16,20 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW};
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NMCUSTOMDRAW};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+	EnableWindow, GetFocus, IsWindowEnabled, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
 	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
 	DispatchMessageW, GA_ROOT, GWLP_USERDATA, GetAncestor, GetMessageW, GetPropW,
-	GetWindowLongPtrW, HACCEL, IDC_ARROW, IsDialogMessageW, IsWindowVisible, LoadAcceleratorsW,
-	LoadCursorW, LoadIconW, MINMAXINFO, MSG, PostThreadMessageW, RegisterClassExW, RemovePropW,
-	SetPropW, SetWindowLongPtrW, TranslateAcceleratorW, TranslateMessage, WINDOW_STYLE, WM_DESTROY,
-	WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW,
-	WS_CAPTION, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_SYSMENU,
+	GetWindowLongPtrW, HACCEL, IDC_ARROW, IsChild, IsDialogMessageW, IsWindowVisible,
+	LoadAcceleratorsW, LoadCursorW, LoadIconW, MINMAXINFO, MSG, PostThreadMessageW,
+	RegisterClassExW, RemovePropW, SetPropW, SetWindowLongPtrW, TranslateAcceleratorW,
+	TranslateMessage, WA_INACTIVE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DRAWITEM,
+	WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY, WM_QUIT, WM_SETCURSOR, WM_SETFOCUS,
+	WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
+	WS_OVERLAPPEDWINDOW, WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -226,6 +230,8 @@ pub struct Blueprint<'a> {
 struct Window<H> {
 	handler: H,
 	theme: RefCell<Theme>,
+	/// The control that had the keyboard when another window took it.
+	focused: Cell<HWND>,
 	scale: Scale,
 	/// The smallest size, in pixels.
 	minimum: POINT,
@@ -277,6 +283,7 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 	let state = Box::new(Window {
 		handler: make(window),
 		theme: RefCell::new(Theme::new(Palette::of_system(), scale)),
+		focused: Cell::default(),
 		scale,
 		minimum: POINT {
 			x: scale.pixels(blueprint.minimum_width),
@@ -312,6 +319,19 @@ impl<H: Handler> Window<H> {
 		if message == WM_SETTINGCHANGE && theme::is_color_set_change(lparam) {
 			self.follow_system_theme(window);
 		}
+		// SAFETY: the function only reads the window handle.
+		if message == WM_CLOSE && !unsafe { IsWindowEnabled(window) }.as_bool() {
+			// Another program asks for it while a dialog over the window is open, and
+			// what opened the dialog still needs the window.
+			return Some(LRESULT(0));
+		}
+		if message == WM_ACTIVATE && wparam.0 as u16 == WA_INACTIVE as u16 {
+			// SAFETY: the function only reads what has the keyboard.
+			self.focused.set(unsafe { GetFocus() });
+		}
+		if message == WM_SETFOCUS && self.focus_again(window) {
+			return Some(LRESULT(0));
+		}
 		if message == WM_DESTROY {
 			if let Kind::Main(_) = self.kind {
 				placement::remember(window, &self.class_name);
@@ -331,22 +351,26 @@ impl<H: Handler> Window<H> {
 			let is_drawn = self.handler.draw(item, &self.theme.borrow());
 			return is_drawn.then_some(LRESULT(1));
 		}
-		if message == WM_NOTIFY {
-			// SAFETY: the parameter of WM_NOTIFY points to a notification header, and a
-			// custom draw notification begins an NMCUSTOMDRAW.
-			let draw = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
-			if draw.hdr.code == NM_CUSTOMDRAW
-				&& let Some(answer) = self.handler.draw_custom(draw, &self.theme.borrow())
-			{
-				return Some(answer);
-			}
+		if message == WM_NOTIFY
+			// SAFETY: the parameter is that of WM_NOTIFY.
+			&& let Some(draw) = unsafe { theme::custom_draw(lparam) }
+			&& let Some(answer) = self.handler.draw_custom(draw, &self.theme.borrow())
+		{
+			return Some(answer);
 		}
 		let painted = self.theme.borrow().answer(window, message, wparam, lparam);
 		painted.or_else(|| {
 			self.handler
 				.handle(message, wparam, lparam)
-				.then_some(LRESULT(0))
+				.then_some(answer_to(message))
 		})
+	}
+
+	/// Gives the keyboard back to the control that had it; whether there is one.
+	fn focus_again(&self, window: HWND) -> bool {
+		let focused = self.focused.get();
+		// SAFETY: the functions check that the control is a live child of the window.
+		unsafe { IsChild(window, focused).as_bool() && SetFocus(Some(focused)).is_ok() }
 	}
 
 	fn follow_system_theme(&self, window: HWND) {
@@ -357,6 +381,15 @@ impl<H: Handler> Window<H> {
 		let everything = RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN;
 		// SAFETY: the window is live and belongs to this thread.
 		let _redrawn = unsafe { RedrawWindow(Some(window), None, None, everything) };
+	}
+}
+
+/// The answer that says the window handled the message.
+fn answer_to(message: u32) -> LRESULT {
+	match message {
+		// Otherwise the control under the mouse sets a cursor of its own.
+		WM_SETCURSOR => LRESULT(1),
+		_ => LRESULT(0),
 	}
 }
 

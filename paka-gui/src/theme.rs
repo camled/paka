@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::{
 	CDDS_ITEMPREPAINT, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_HOT, CDIS_SELECTED,
 	CDRF_DODEFAULT, CDRF_NOTIFYITEMDRAW, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, LVM_SETBKCOLOR,
-	LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, NM_CUSTOMDRAW, NMCUSTOMDRAW, SetWindowTheme,
+	LVM_SETTEXTBKCOLOR, LVM_SETTEXTCOLOR, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, SetWindowTheme,
 	TTM_SETTIPBKCOLOR, TTM_SETTIPTEXTCOLOR,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -266,6 +266,20 @@ pub struct Theme {
 	field_brush: Brush,
 }
 
+/// The custom draw notification among those of a control; none for the others.
+///
+/// # Safety
+///
+/// `lparam` is the parameter of a `WM_NOTIFY` message being handled.
+pub unsafe fn custom_draw<'a>(lparam: LPARAM) -> Option<&'a NMCUSTOMDRAW> {
+	// SAFETY: every notification begins with the header, and one with this code
+	// begins with an NMCUSTOMDRAW.
+	unsafe {
+		let header = &*(lparam.0 as *const NMHDR);
+		(header.code == NM_CUSTOMDRAW).then(|| &*(lparam.0 as *const NMCUSTOMDRAW))
+	}
+}
+
 impl Theme {
 	pub fn new(palette: Palette, scale: Scale) -> Self {
 		Theme {
@@ -317,11 +331,9 @@ impl Theme {
 			}
 			WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => Some(self.color_field(hdc)),
 			WM_NOTIFY => {
-				// SAFETY: the parameter of WM_NOTIFY points to a notification header,
-				// and a custom draw notification begins an NMCUSTOMDRAW.
-				let draw = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
-				(draw.hdr.code == NM_CUSTOMDRAW && is_button(draw.hdr.hwndFrom))
-					.then(|| self.draw_any_button(draw))
+				// SAFETY: the parameter is that of WM_NOTIFY.
+				let draw = unsafe { custom_draw(lparam) }?;
+				is_button(draw.hdr.hwndFrom).then(|| self.draw_any_button(draw))
 			}
 			_ => None,
 		}
@@ -993,19 +1005,18 @@ unsafe extern "system" fn color_header_text(
 		let _removed =
 			unsafe { RemoveWindowSubclass(list, Some(color_header_text), HEADER_TEXT_SUBCLASS) };
 	}
-	if message == WM_NOTIFY {
-		// SAFETY: the parameter of WM_NOTIFY points to a notification header, and a
-		// custom draw notification begins an NMCUSTOMDRAW.
-		let draw = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
-		if draw.hdr.code == NM_CUSTOMDRAW && class_name(draw.hdr.hwndFrom) == "SysHeader32" {
-			if draw.dwDrawStage == CDDS_PREPAINT {
-				return LRESULT(CDRF_NOTIFYITEMDRAW as isize);
-			}
-			if draw.dwDrawStage == CDDS_ITEMPREPAINT {
-				// SAFETY: the device context is the one the header draws the title with.
-				unsafe { SetTextColor(draw.hdc, COLORREF(text as u32)) };
-				return LRESULT(CDRF_DODEFAULT as isize);
-			}
+	if message == WM_NOTIFY
+		// SAFETY: the parameter is that of WM_NOTIFY.
+		&& let Some(draw) = unsafe { custom_draw(lparam) }
+		&& class_name(draw.hdr.hwndFrom) == "SysHeader32"
+	{
+		if draw.dwDrawStage == CDDS_PREPAINT {
+			return LRESULT(CDRF_NOTIFYITEMDRAW as isize);
+		}
+		if draw.dwDrawStage == CDDS_ITEMPREPAINT {
+			// SAFETY: the device context is the one the header draws the title with.
+			unsafe { SetTextColor(draw.hdc, COLORREF(text as u32)) };
+			return LRESULT(CDRF_DODEFAULT as isize);
 		}
 	}
 	// SAFETY: the message goes on to the list view as it came.
