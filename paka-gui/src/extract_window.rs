@@ -6,7 +6,9 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{Archive, ExistingFiles, ExtractMemory, ExtractOptions, ExtractTask, Selection, Task};
+use paka::{
+	Archive, ExistingFiles, ExtractMemory, ExtractOptions, ExtractTask, Password, Selection, Task,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{BN_CLICKED, CBN_SELCHANGE};
 use windows::core::w;
@@ -18,11 +20,12 @@ use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
 use crate::figures::user_format;
 use crate::layout::{Frame, ROW_HEIGHT, SECTION_GAP};
 use crate::naming;
+use crate::password_window;
 use crate::placement::Memory;
 use crate::registry;
 use crate::strings::Text;
 use crate::task_window::{self, Form, Tasks};
-use crate::top_window::{self, Blueprint};
+use crate::top_window::{self, Blueprint, Kind};
 
 const ID_BROWSE: u16 = 100;
 const ID_THREADS: u16 = 101;
@@ -30,11 +33,15 @@ const ID_EXISTING: u16 = 102;
 /// The registry value that keeps what becomes of existing files.
 const EXISTING_VALUE: &str = "ExistingFiles";
 
+/// The window opened, or why there is none: the user may give up the password of an
+/// encrypted archive.
+type Opened = Result<HWND, Box<dyn Error>>;
+
 /// Where each archive goes, given the destination in the window.
 type Placement = fn(&Path, &[PathBuf]) -> Vec<(PathBuf, PathBuf)>;
 
 /// Opens the window for extracting `archives`, suggesting where to.
-pub fn open(archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
+pub fn open(archives: Vec<PathBuf>) -> Opened {
 	let destination = naming::suggested_destination(&archives);
 	open_whole(&destination, archives, naming::extraction_targets)
 }
@@ -51,34 +58,51 @@ pub fn open_selection(
 
 /// Extracts every archive straight into `folder` without asking, in the window
 /// that shows how.
-pub fn extract_here(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	task_window::confirmed(open_whole(folder, archives, naming::shared_targets)?)
+pub fn extract_here(folder: &Path, archives: Vec<PathBuf>) -> Opened {
+	let window = open_whole(folder, archives, naming::shared_targets)?;
+	Ok(task_window::confirmed(window)?)
 }
 
 /// Extracts each archive into a folder named after it in `folder` without
 /// asking, in the window that shows how.
-pub fn extract_into_folders(folder: &Path, archives: Vec<PathBuf>) -> windows::core::Result<HWND> {
+pub fn extract_into_folders(folder: &Path, archives: Vec<PathBuf>) -> Opened {
 	let destination = naming::named_destination(folder, &archives);
 	let window = open_whole(&destination, archives, naming::extraction_targets)?;
-	task_window::confirmed(window)
+	Ok(task_window::confirmed(window)?)
 }
 
 /// Opens the window for extracting whole archives, placed as `placement` says. An
 /// archive that is the only one goes straight into the destination, and is opened
 /// once for both the memory and the extraction.
-fn open_whole(
-	destination: &Path,
-	archives: Vec<PathBuf>,
-	placement: Placement,
-) -> windows::core::Result<HWND> {
+fn open_whole(destination: &Path, archives: Vec<PathBuf>, placement: Placement) -> Opened {
 	if let [path] = archives.as_slice()
-		&& let Ok(archive) = Archive::open(path)
+		&& let Some((archive, _)) = unlocked(path, None)?
 	{
 		let selection = archive.select_all();
 		let whole = ArchivePart::new(path, Arc::new(archive), selection);
-		return open_for(destination, whole);
+		return Ok(open_for(destination, whole)?);
 	}
-	open_for(destination, WholeArchives::new(archives, placement))
+	let whole = WholeArchives::new(archives, placement)?;
+	Ok(open_for(destination, whole)?)
+}
+
+/// Opens an archive, asking for its password if it takes another than `known`; tells
+/// the password it took. `None` for an archive that does not open, which its task
+/// reports.
+fn unlocked(
+	path: &Path,
+	known: Option<Password>,
+) -> Result<Option<(Archive, Option<Password>)>, paka::Error> {
+	let open = |password: Option<&Password>| Archive::open_with(path, password);
+	match password_window::unlock(None, path, known, open) {
+		Err(paka::Error::Cancelled) => Err(paka::Error::Cancelled),
+		Err(error) => {
+			let path = path.display();
+			debug_log::write(&format!("cannot open {path} to extract it: {error}"));
+			Ok(None)
+		}
+		opened => opened.map(Some),
+	}
 }
 
 fn open_for(
@@ -92,7 +116,7 @@ fn open_for(
 		height: task_window::HEIGHT,
 		minimum_width: task_window::WIDTH,
 		minimum_height: task_window::HEIGHT,
-		memory: Memory::Size,
+		kind: Kind::Main(Memory::Size),
 	};
 	task_window::open(&blueprint, |window| {
 		let form = ExtractForm {
@@ -126,6 +150,8 @@ trait Extraction {
 /// Whole archives, each placed as `placement` says.
 struct WholeArchives {
 	archives: Vec<PathBuf>,
+	/// The password of each archive that takes one.
+	passwords: Vec<Option<Password>>,
 	placement: Placement,
 	/// The memory extracting each archive that opens takes; they are extracted one
 	/// after another.
@@ -133,30 +159,24 @@ struct WholeArchives {
 }
 
 impl WholeArchives {
-	fn new(archives: Vec<PathBuf>, placement: Placement) -> Self {
-		WholeArchives {
-			memories: archives
-				.iter()
-				.filter_map(|archive| whole_memory(archive))
-				.collect(),
+	/// Asks for the passwords of the encrypted archives; one that opens several is
+	/// asked for once.
+	fn new(archives: Vec<PathBuf>, placement: Placement) -> Result<Self, paka::Error> {
+		let mut passwords: Vec<Option<Password>> = Vec::with_capacity(archives.len());
+		let mut memories = Vec::new();
+		for path in &archives {
+			let last = passwords.iter().rev().flatten().next().cloned();
+			let opened = unlocked(path, last)?;
+			let (archive, password) = opened.unzip();
+			memories.extend(archive.map(|archive| archive.extract_memory(&archive.select_all())));
+			passwords.push(password.flatten());
+		}
+		Ok(WholeArchives {
 			archives,
+			passwords,
 			placement,
-		}
-	}
-}
-
-/// The memory extracting all of an archive takes; nothing for an archive that does
-/// not open, which its task reports.
-fn whole_memory(path: &Path) -> Option<ExtractMemory> {
-	match Archive::open(path) {
-		Ok(archive) => Some(archive.extract_memory(&archive.select_all())),
-		Err(error) => {
-			let path = path.display();
-			debug_log::write(&format!(
-				"cannot tell the memory extracting {path} takes: {error}"
-			));
-			None
-		}
+			memories,
+		})
 	}
 }
 
@@ -167,8 +187,9 @@ impl Extraction for WholeArchives {
 
 	fn tasks(&self, options: ExtractOptions) -> Tasks {
 		let targets = (self.placement)(&options.destination, &self.archives);
-		let tasks = targets.into_iter().map(move |(archive, destination)| {
-			let archive = Arc::new(Archive::open(&archive)?);
+		let targets = targets.into_iter().zip(self.passwords.clone());
+		let tasks = targets.map(move |((archive, destination), password)| {
+			let archive = Arc::new(Archive::open_with(&archive, password.as_ref())?);
 			let selection = archive.select_all();
 			let options = ExtractOptions {
 				destination,

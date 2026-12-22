@@ -219,6 +219,22 @@ pub enum Text {
 	NoArchiveAtPath = 171,
 	/// The name of a link in the list: %1 is its name, %2 where it leads.
 	LinkName = 172,
+	/// Beside the box for the password of an archive.
+	Password = 173,
+	/// Beside the box where the user types the password once more.
+	RepeatPassword = 174,
+	PasswordsDiffer = 175,
+	/// The archive opens only with a password; also asks for it.
+	PasswordNeeded = 176,
+	/// Also asks for another password.
+	WrongPassword = 177,
+	CannotEncrypt = 178,
+	CannotDecrypt = 179,
+	/// Why nothing was added: a password was given for an archive without one.
+	NotEncrypted = 180,
+	/// The button that accepts what the user typed.
+	Ok = 181,
+	CannotAskPassword = 182,
 }
 
 impl Text {

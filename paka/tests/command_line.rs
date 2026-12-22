@@ -477,3 +477,52 @@ fn killing_the_program_while_it_packs_leaves_no_archive() {
 
 	assert!(wait_until(|| !is_listed(&archive)));
 }
+
+/// The program with the password in the environment.
+fn paka_with_password(password: &str) -> Command {
+	let mut command = Command::new(PAKA);
+	command.env("PAKA_PASSWORD", password);
+	command
+}
+
+/// Packs the `source` directory of the fixture encrypted.
+fn pack_encrypted(fixture: &Fixture, password: &str) -> Output {
+	let pack = paka_with_password(password)
+		.arg("pack")
+		.args([fixture.archive(), fixture.path("source")])
+		.arg("--encrypt")
+		.output();
+	pack.expect("paka can be started")
+}
+
+#[test]
+fn an_archive_is_encrypted_with_the_password_from_the_environment() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", b"contents");
+
+	assert!(pack_encrypted(&fixture, "secret").status.success());
+	let list = |password: &str| {
+		let list = paka_with_password(password)
+			.arg("list")
+			.arg(fixture.archive())
+			.output();
+		list.expect("paka can be started")
+	};
+
+	assert!(stdout(&list("secret")).contains("source\\file.txt"));
+	let refused = list("another");
+	assert_eq!(refused.status.code(), Some(2));
+	assert!(stderr(&refused).contains("Wrong password"));
+}
+
+#[test]
+fn encrypting_with_an_empty_password_is_refused() {
+	let fixture = Fixture::new();
+	fixture.write("source\\file.txt", b"contents");
+
+	let packed = pack_encrypted(&fixture, "");
+
+	assert_eq!(packed.status.code(), Some(2));
+	assert!(stderr(&packed).contains("The password is empty"));
+	assert!(!fixture.archive().exists());
+}

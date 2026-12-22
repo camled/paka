@@ -18,6 +18,8 @@ part of the data.
   share, such as two versions of one log, however far apart they lie in the archive.
 - **Large archives open at once.** Listing and searching read only the index, and extracting one file reads only
   the blocks that hold it. New files are added without rewriting the archive.
+- **Encryption with a password.** It covers the names, sizes and dates of the files as well as their contents; see
+  [Encryption](#encryption).
 - **At home in Windows.** The Explorer menus pack and extract, also by dragging with the right mouse button. The
   window browses and searches an archive, and files dragged out of it come straight from the archive, with no
   temporary copy. It speaks English and Polish, and follows the light or dark theme of the system.
@@ -140,6 +142,26 @@ as well.
 The fixed levels pack every block with one setting: 1 and 2 with zstd 5 and 9, in blocks of 64 MB; 3, 4 and 5 with
 LZMA2 fast, normal and max, in blocks of 128 MB.
 
+## Encryption
+
+An archive packed with a password is encrypted whole with AES-256-GCM, with a random key of its own. The password
+unlocks that key through Argon2id, which takes 256 MiB of memory for every try, so that guessing is expensive. A
+change to any part of the archive is found when that part is read. The cipher and the random numbers are those of
+Windows.
+
+- **The password is the weakest part.** Take six random words or twelve random characters: a short or guessable
+  one can be found by trying. A lost password cannot be recovered.
+- **Without the password** one can still see that the file is an encrypted Paka archive, how large it is, and about
+  how it is split into blocks.
+- **An older copy** of the archive put in its place is not noticed: it is a true archive with the same password.
+- **A file opened from the window** lies unencrypted in the temporary folder until the window is closed, and stays
+  there if a program still has it open then.
+- Files added to an encrypted archive are encrypted with it. An archive packed without a password cannot be
+  encrypted later; pack it anew.
+- Paka 0.5.5 and older do not open encrypted archives.
+
+The encryption has not been audited by anyone independent.
+
 ## Command line
 
 ```text
@@ -155,6 +177,7 @@ paka extract <archive> <destination> [path]... [options]
 | `--min-speed SIZE`  | with an adaptive level: keep packing at SIZE a second at least, at the cost of the size of the archive |
 | `-c, --codec C[:L]` | instead of a level: one codec for every block, `zstd` from -7 (fastest) to 22 (strongest), default 5, or `lzma` (LZMA2) at `fast`, `normal`, `strong` or `max`, default `normal`; for example `zstd:9` |
 | `-b, --block SIZE`  | with a fixed level or a codec: the largest block, from 4K to 1G, default 4M with a codec; smaller blocks make one file faster to extract, larger ones compress better |
+| `--encrypt`         | pack only: encrypt the archive with a password, which is asked for twice |
 | `--existing E`      | extract only: `skip` leaves the files already at the destination and reports them as skipped, `replace` puts the extracted files in their place once they are written whole; default `skip` |
 | `-t, --threads N`   | worker threads; default: one per logical processor |
 | `-p, --priority P`  | `low` lets other programs have the processor first, `normal` competes with them; default `low` |
@@ -162,6 +185,9 @@ paka extract <archive> <destination> [path]... [options]
 | `--version`         | show the version of Paka |
 
 SIZE is a number of bytes, or of the unit that follows it: `256K`, `4M`, `1G`.
+
+The password of an encrypted archive is asked for when a command needs it. Scripts give it in the environment
+variable `PAKA_PASSWORD`; there is no option for it, as other programs can read the command line.
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed.
 

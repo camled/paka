@@ -9,7 +9,7 @@ use lexopt::prelude::*;
 use lexopt::{Error, Parser};
 use paka::{
 	AutoCompression, CodecSetting, Compression, ExistingFiles, ExtractOptions, FixedCompression,
-	Lzma2Level, PackOptions, PackTask, Preference, Priority, default_threads,
+	Lzma2Level, PackOptions, Preference, Priority, default_threads,
 };
 
 use crate::commands::{Command, Extract, Find, Help, List, Pack, Prioritized, Version};
@@ -59,6 +59,7 @@ fn asks_for_help(parser: &mut Parser) -> Result<bool, Error> {
 fn pack(mut parser: Parser) -> Parsed {
 	let mut options = PackOptions::default();
 	let mut priority = Priority::default();
+	let mut is_encrypted = false;
 	let mut values = Vec::new();
 	let mut compression = CompressionArguments::default();
 	while let Some(argument) = parser.next()? {
@@ -66,6 +67,7 @@ fn pack(mut parser: Parser) -> Parsed {
 			Short('l') | Long("level") => compression.level = Some(parser.value()?.parse()?),
 			Long("min-speed") => compression.min_speed = Some(size(&mut parser)?),
 			Short('c') | Long("codec") => compression.codec = Some(parser.value()?.string()?),
+			Long("encrypt") => is_encrypted = true,
 			Short('b') | Long("block") => compression.block_size = Some(size(&mut parser)?),
 			Short('t') | Long("threads") => options.threads = parser.value()?.parse()?,
 			Short('p') | Long("priority") => priority = parser.value()?.parse()?,
@@ -80,7 +82,12 @@ fn pack(mut parser: Parser) -> Parsed {
 	if sources.is_empty() {
 		return Err(missing("source"));
 	}
-	let command = Box::new(Pack(PackTask::new(archive, sources, options)));
+	let command = Box::new(Pack {
+		archive,
+		sources,
+		options,
+		is_encrypted,
+	});
 	Ok(Box::new(Prioritized { priority, command }))
 }
 

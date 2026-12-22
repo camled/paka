@@ -173,6 +173,16 @@ BEGIN
 	170, "The archive has no folder %1."
 	171, "No archive is at %1."
 	172, "%1 → %2"
+	173, "Password"
+	174, "Repeat password"
+	175, "The passwords differ."
+	176, "The archive is encrypted. Enter its password."
+	177, "Wrong password. Try again."
+	178, "Cannot encrypt the archive"
+	179, "Cannot decrypt the archive"
+	180, "The archive is not encrypted. To add files to it, leave the password empty."
+	181, "OK"
+	182, "Cannot ask for the password"
 END
 
 // LANG_POLISH, SUBLANG_POLISH_POLAND
@@ -327,4 +337,14 @@ BEGIN
 	170, "W archiwum nie ma folderu %1."
 	171, "W %1 nie ma archiwum."
 	172, "%1 → %2"
+	173, "Hasło"
+	174, "Powtórz hasło"
+	175, "Hasła się różnią."
+	176, "Archiwum jest zaszyfrowane. Podaj hasło."
+	177, "Złe hasło. Spróbuj jeszcze raz."
+	178, "Nie da się zaszyfrować archiwum"
+	179, "Nie da się odszyfrować archiwum"
+	180, "Archiwum nie jest zaszyfrowane. Żeby dodać do niego pliki, zostaw hasło puste."
+	181, "OK"
+	182, "Nie da się zapytać o hasło"
 END

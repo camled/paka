@@ -4,6 +4,12 @@
 //! [header][block][block]...[index][footer]
 //! ```
 //!
+//! An encrypted archive, of [`ENCRYPTED_VERSION`], has its key, locked with the
+//! password, after the header. Its blocks and its index are encrypted once they are
+//! compressed. The seal of the index lies before it; those of the blocks are a
+//! section of the index, so that no block can be changed or put in the place of
+//! another.
+//!
 //! The header ends with the length of the archive, written once everything before
 //! it is: bytes after that length are left by adding files that was interrupted,
 //! and a reader ignores them.
@@ -21,7 +27,7 @@
 //!   Zstandard, which needs nothing more; what it needs from outside them, such as
 //!   a shared dictionary, goes into a section of the index, which a reader that
 //!   does not know the codec skips, refusing its blocks anyway;
-//! - a feature that a reader must not ignore, such as encryption, raises the version
+//! - a feature that a reader must not ignore, as encryption is, raises the version
 //!   in the header, and a reader refuses a version it does not know; a writer gives
 //!   the lowest version that describes the archive, so that a reader that knows less
 //!   still reads archives that use nothing new;
@@ -36,11 +42,12 @@ use std::mem;
 use std::ops::Range;
 
 use crate::archive_path::{ArchivePath, SEPARATOR};
+use crate::encryption::{SEAL_LEN, Seal};
 use crate::error::{Error, InvalidInput};
 use crate::path_key::{PathKey, TakenPaths};
 use crate::win32::Stamp;
 
-/// Length of the header: [`MAGIC`], [`VERSION`] as a 32-bit number and the length
+/// Length of the header: [`MAGIC`], the version as a 32-bit number and the length
 /// of the archive as a 64-bit number.
 pub(crate) const HEADER_LEN: usize = 16;
 pub(crate) const FOOTER_LEN: usize = 24;
@@ -49,6 +56,10 @@ pub(crate) const NO_BLOCK: u32 = u32::MAX;
 
 const MAGIC: [u8; 4] = *b"PAKA";
 const VERSION: u32 = 1;
+/// The version of an archive that is encrypted.
+const ENCRYPTED_VERSION: u32 = 2;
+/// The tag of the section of the index that holds the seals of the blocks.
+const SEALS_SECTION: u32 = 1;
 /// Stands for the owner of a block that no file has claimed.
 const NO_FILE: u32 = u32::MAX;
 const FOOTER_MAGIC: [u8; 8] = *b"\0\0\0\x01AKAP";
@@ -63,27 +74,45 @@ const BLOCK_RECORD_LEN: usize = 8 + 4 + 4 + 1;
 const DIRECTORY_RECORD_LEN: usize = 4 + 4 + 8 + 8 + 4;
 const LINK_RECORD_LEN: usize = 4 + 4 + 1 + 1;
 const REPEAT_RECORD_LEN: usize = 5 * 4;
+const SECTION_HEADER_LEN: usize = 2 * 4;
 
-/// The header of an archive of `len` bytes that this version writes.
-pub(crate) fn encode_header(len: u64) -> [u8; HEADER_LEN] {
-	let mut bytes = [0; HEADER_LEN];
-	bytes[..4].copy_from_slice(&MAGIC);
-	bytes[4..8].copy_from_slice(&VERSION.to_le_bytes());
-	bytes[8..].copy_from_slice(&len.to_le_bytes());
-	bytes
+/// The start of an archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Header {
+	pub is_encrypted: bool,
+	/// The length of the archive in bytes.
+	pub archive_len: u64,
 }
 
-/// Checks that the header starts a Paka archive that this version can read;
-/// returns the length of the archive.
-pub(crate) fn decode_header(bytes: &[u8]) -> Result<u64, Error> {
-	let mut reader = Reader { bytes };
-	if reader.take(MAGIC.len())? != MAGIC {
-		return Err(not_an_archive());
+impl Header {
+	pub fn encode(self) -> [u8; HEADER_LEN] {
+		let version = match self.is_encrypted {
+			true => ENCRYPTED_VERSION,
+			false => VERSION,
+		};
+		let mut bytes = [0; HEADER_LEN];
+		bytes[..4].copy_from_slice(&MAGIC);
+		bytes[4..8].copy_from_slice(&version.to_le_bytes());
+		bytes[8..].copy_from_slice(&self.archive_len.to_le_bytes());
+		bytes
 	}
-	match reader.number(u32::from_le_bytes)? {
-		VERSION => reader.number(u64::from_le_bytes),
-		version if version > VERSION => Err(needs_newer_version()),
-		_ => Err(not_an_archive()),
+
+	/// Checks that the header starts a Paka archive that this version can read.
+	pub fn decode(bytes: &[u8; HEADER_LEN]) -> Result<Self, Error> {
+		let mut reader = Reader { bytes };
+		if reader.take(MAGIC.len())? != MAGIC {
+			return Err(not_an_archive());
+		}
+		let is_encrypted = match reader.number(u32::from_le_bytes)? {
+			VERSION => false,
+			ENCRYPTED_VERSION => true,
+			version if version > ENCRYPTED_VERSION => return Err(needs_newer_version()),
+			_ => return Err(not_an_archive()),
+		};
+		Ok(Header {
+			is_encrypted,
+			archive_len: reader.number(u64::from_le_bytes)?,
+		})
 	}
 }
 
@@ -668,6 +697,8 @@ pub(crate) struct Index {
 	pub block_packed: Vec<u32>,
 	pub block_raw: Vec<u32>,
 	pub block_codec: Vec<Codec>,
+	/// The seal of every block of an encrypted archive; none of any other.
+	pub block_seal: Vec<Seal>,
 	/// The parts of blocks that other blocks store.
 	pub repeats: Repeats,
 	pub directories: Directories,
@@ -690,6 +721,7 @@ impl Index {
 			block_packed: Vec::new(),
 			block_raw: Vec::new(),
 			block_codec: Vec::new(),
+			block_seal: Vec::new(),
 			repeats: Repeats::default(),
 			directories: Directories::default(),
 			links: Links::default(),
@@ -768,6 +800,7 @@ impl Index {
 		merged.block_packed = [&self.block_packed[..], &added.block_packed].concat();
 		merged.block_raw = [&self.block_raw[..], &added.block_raw].concat();
 		merged.block_codec = [&self.block_codec[..], &added.block_codec].concat();
+		merged.block_seal = [&self.block_seal[..], &added.block_seal].concat();
 		let first_added_block = self.block_count();
 		merged.repeats = self.repeats.followed_by(&added.repeats, first_added_block);
 		let directories: HashSet<PathKey> =
@@ -888,7 +921,9 @@ impl Index {
 				+ self.repeats.items.len() * REPEAT_RECORD_LEN
 				+ self.directories.len() * DIRECTORY_RECORD_LEN
 				+ self.links.len() * LINK_RECORD_LEN
-				+ texts.iter().map(|text| text.len()).sum::<usize>(),
+				+ texts.iter().map(|text| text.len()).sum::<usize>()
+				+ SECTION_HEADER_LEN
+				+ self.block_seal.len() * SEAL_LEN,
 		);
 		put(
 			&mut out,
@@ -932,6 +967,11 @@ impl Index {
 		});
 		for text in texts {
 			out.extend_from_slice(text.as_bytes());
+		}
+		if !self.block_seal.is_empty() {
+			let len = self.block_seal.len() * SEAL_LEN;
+			put(&mut out, &[SEALS_SECTION, len as u32], u32::to_le_bytes);
+			put(&mut out, &self.block_seal, Seal::encode);
 		}
 		out
 	}
@@ -1005,6 +1045,7 @@ impl Index {
 				.into_iter()
 				.map(Codec::decode)
 				.collect::<Result<_, _>>()?,
+			block_seal: Vec::new(),
 			repeats,
 			directories: Directories {
 				paths: directory_paths,
@@ -1031,9 +1072,37 @@ impl Index {
 			index.file_offset[file] =
 				index.file_offset[file].wrapping_add(index.offset_after_previous(file));
 		}
-		index.has_unknown_sections = skip_sections(&mut reader)?;
+		index.read_sections(&mut reader)?;
 		index.validate(data_end)?;
 		Ok(index)
+	}
+
+	/// Reads the sections after the fixed part of the index, each a 32-bit tag and a
+	/// 32-bit length followed by its data, and skips those this version does not
+	/// know.
+	fn read_sections(&mut self, reader: &mut Reader) -> Result<(), Error> {
+		while !reader.bytes.is_empty() {
+			let tag = reader.number(u32::from_le_bytes)?;
+			let len = reader.number(u32::from_le_bytes)?;
+			let data = reader.take(len as usize)?;
+			match tag {
+				SEALS_SECTION => {
+					let (seals, rest) = data.as_chunks();
+					ensure(rest.is_empty(), "invalid seals of blocks")?;
+					self.block_seal = seals.iter().copied().map(Seal::decode).collect();
+				}
+				_ => self.has_unknown_sections = true,
+			}
+		}
+		Ok(())
+	}
+
+	/// Checks that every block has a seal, as in an encrypted archive.
+	pub fn ensure_sealed(&self) -> Result<(), Error> {
+		ensure(
+			self.block_seal.len() == self.block_raw.len(),
+			"a block has no seal",
+		)
 	}
 
 	fn validate(&self, data_end: u64) -> Result<(), Error> {
@@ -1142,19 +1211,6 @@ impl Index {
 					&& u64::from(self.block_raw[block]) == (len - chunk * chunk_len).min(chunk_len)
 			})
 	}
-}
-
-/// Skips the sections after the fixed part of the index, each a 32-bit tag and a
-/// 32-bit length followed by its data. This version knows none of them; returns
-/// whether there were any.
-fn skip_sections(reader: &mut Reader) -> Result<bool, Error> {
-	let has_sections = !reader.bytes.is_empty();
-	while !reader.bytes.is_empty() {
-		let _tag = reader.number(u32::from_le_bytes)?;
-		let len = reader.number(u32::from_le_bytes)?;
-		reader.take(len as usize)?;
-	}
-	Ok(has_sections)
 }
 
 fn ensure(condition: bool, problem: &str) -> Result<(), Error> {
@@ -1285,15 +1341,25 @@ mod tests {
 
 	#[test]
 	fn the_header_written_can_be_read() {
-		assert_eq!(decode_header(&encode_header(1234)).unwrap(), 1234);
+		for is_encrypted in [false, true] {
+			let header = Header {
+				is_encrypted,
+				archive_len: 1234,
+			};
+			assert_eq!(Header::decode(&header.encode()).unwrap(), header);
+		}
 	}
 
 	#[test]
 	fn a_header_of_version_zero_is_not_of_an_archive() {
-		let mut header = encode_header(1234);
-		header[MAGIC.len()] = 0;
+		let header = Header {
+			is_encrypted: false,
+			archive_len: 1234,
+		};
+		let mut encoded = header.encode();
+		encoded[MAGIC.len()] = 0;
 
-		assert!(matches!(decode_header(&header), Err(Error::Corrupt(_))));
+		assert!(matches!(Header::decode(&encoded), Err(Error::Corrupt(_))));
 	}
 
 	#[test]
@@ -1307,6 +1373,24 @@ mod tests {
 		let decoded = Index::decode(&encoded, DATA_END).unwrap();
 
 		assert!(decoded.has_unknown_sections);
+	}
+
+	#[test]
+	fn the_seals_of_blocks_survive_encoding() {
+		let mut index = index_with_one_file("file.txt");
+		index.block_seal = vec![Seal::decode(std::array::from_fn(|at| at as u8))];
+
+		let decoded = decode(&index).unwrap();
+
+		assert_eq!(decoded.block_seal, index.block_seal);
+		assert!(!decoded.has_unknown_sections);
+	}
+
+	#[test]
+	fn a_block_without_a_seal_is_told_apart() {
+		let index = index_with_one_file("file.txt");
+
+		assert!(matches!(index.ensure_sealed(), Err(Error::Corrupt(_))));
 	}
 
 	#[test]

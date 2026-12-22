@@ -25,10 +25,11 @@ pub const TITLE: &str = "Paka";
 /// What a handler of a user action returns: a failure is shown to the user.
 pub type Handled = std::result::Result<(), Box<dyn Error>>;
 
-/// Tells the user why an action failed.
+/// Tells the user why an action failed, unless they gave it up themselves.
 pub fn show_failure(owner: HWND, handled: Handled) {
 	if let Err(error) = handled {
 		let message = match error.downcast_ref::<paka::Error>() {
+			Some(paka::Error::Cancelled) => return,
 			Some(error) => messages::error(error),
 			None => error.to_string(),
 		};

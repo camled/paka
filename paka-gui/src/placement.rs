@@ -65,7 +65,7 @@ fn remembered(name: &str) -> Option<Placement> {
 
 /// Shows the window `size` big, or as big as fits, in the middle of the work area
 /// of the monitor with the mouse.
-fn show_centered(window: HWND, size: POINT) -> Result<()> {
+pub fn show_centered(window: HWND, size: POINT) -> Result<()> {
 	let area = work_area_under_cursor()?;
 	let (area_width, area_height) = (area.right - area.left, area.bottom - area.top);
 	let (width, height) = (size.x.min(area_width), size.y.min(area_height));

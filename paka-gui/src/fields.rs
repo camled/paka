@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-use paka::default_threads;
+use paka::{Password, default_threads};
 use windows::Win32::Foundation::HWND;
 
 use crate::controls::{
@@ -18,6 +18,7 @@ const CHOICE_WIDTH: i32 = 60;
 /// Room for the arrow of a drop-down list and the margins around its value.
 const CHOICE_ARROW_ROOM: i32 = 32;
 const BROWSE_WIDTH: i32 = 28;
+const PASSWORD_WIDTH: i32 = 160;
 const BROWSE_TEXT: &str = "…";
 
 /// Values to pick one of, by their names.
@@ -204,6 +205,50 @@ impl PathField {
 
 	pub fn set_path(self, path: &Path) {
 		self.edit.set_text(&path.to_string_lossy());
+	}
+}
+
+/// A label and a box right of it for a password, which is not shown.
+#[derive(Clone, Copy)]
+pub struct PasswordField {
+	label: Control,
+	edit: Control,
+}
+
+impl PasswordField {
+	pub fn new(window: HWND, label: Text) -> Self {
+		PasswordField {
+			label: Control::label(window, &label.load()),
+			edit: Control::password(window),
+		}
+	}
+
+	pub fn set_fonts(self, fonts: &Fonts) {
+		self.label.set_font(fonts.text);
+		self.edit.set_font(fonts.text);
+	}
+
+	pub fn set_enabled(self, is_enabled: bool) {
+		self.edit.set_enabled(is_enabled);
+	}
+
+	/// The width of the label with the gap before the box.
+	pub fn label_width(self, frame: &Frame) -> i32 {
+		frame.label_width(self.label)
+	}
+
+	/// Places the field in the row at `y` with its box at `box_x`, in line with the
+	/// fields above, and its label right before it; returns where the next field goes.
+	pub fn place_box_at(self, frame: &Frame, box_x: i32, y: i32) -> i32 {
+		frame.place_label_before(self.label, box_x, y);
+		let width = frame.pixels(PASSWORD_WIDTH);
+		self.edit.place(frame.cell(box_x, y, width));
+		box_x + width + frame.pixels(SECTION_GAP)
+	}
+
+	/// The password typed; `None` while the box is empty.
+	pub fn password(self) -> Option<Password> {
+		Password::new(self.edit.text())
 	}
 }
 

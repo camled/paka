@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::archive::Archive;
 use crate::codec::{Decoder, decoding_memory};
+use crate::encryption::Purpose;
 use crate::error::{Error, IoAction};
 use crate::format::{Index, Repeat};
 use crate::positional::read_exact_at;
@@ -133,8 +134,8 @@ impl Decoding {
 		Ok(Stored::Own(&self.stored[..len as usize]))
 	}
 
-	/// Reads the block from the archive and decompresses what it stores into `out`,
-	/// which is as long as that.
+	/// Reads the block from the archive, decrypts it if the archive is encrypted, and
+	/// decompresses what it stores into `out`, which is as long as that.
 	fn decode(
 		&mut self,
 		archive: &Archive,
@@ -148,9 +149,15 @@ impl Decoding {
 		read_exact_at(&archive.file, index.block_position[block as usize], packed)
 			.map_err(|error| Error::io(IoAction::ReadArchive, error))?;
 		let decompress_started = Instant::now();
+		let damaged = || Error::Corrupt(format!("block {block} is damaged"));
+		if let Some(key) = &archive.key
+			&& !key.decrypt(Purpose::Block, index.block_seal[block as usize], packed)?
+		{
+			return Err(damaged());
+		}
 		let codec = index.block_codec[block as usize];
 		if self.decoder.decode(codec, packed, out).ok() != Some(out.len()) {
-			return Err(Error::Corrupt(format!("block {block} is damaged")));
+			return Err(damaged());
 		}
 		times.read += decompress_started - read_started;
 		times.decompression += decompress_started.elapsed();

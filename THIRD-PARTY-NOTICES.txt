@@ -101,9 +101,28 @@ https://creativecommons.org/publicdomain/zero/1.0/
 Libraries under the MIT License
 ==============================================================================
 
+argon2
+https://github.com/RustCrypto/password-hashes
+Copyright (c) 2021-2026 The RustCrypto Project Developers
+
 arrayvec
 https://github.com/bluss/arrayvec
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
+
+base64ct
+https://github.com/RustCrypto/formats
+Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
+Copyright (c) 2021-2025 The RustCrypto Project Developers
+
+blake2
+https://github.com/RustCrypto/hashes
+Copyright (c) 2017-2026 The RustCrypto Project Developers
+Copyright (c) 2017 Artyom Pavlov
+Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
+
+block-buffer, cmov and ctutils
+https://github.com/RustCrypto/utils
+Copyright (c) 2018-2026 The RustCrypto Project Developers
 
 cfg-if
 https://github.com/rust-lang/cfg-if
@@ -112,6 +131,15 @@ Copyright (c) 2014 Alex Crichton
 cpufeatures
 https://github.com/RustCrypto/utils
 Copyright (c) 2020-2026 The RustCrypto Project Developers
+
+digest and crypto-common
+https://github.com/RustCrypto/traits
+Copyright (c) 2017-2026 RustCrypto Developers
+Copyright (c) 2017 Artyom Pavlov
+
+hybrid-array
+https://github.com/RustCrypto/hybrid-array
+Copyright (c) 2022-2026 The RustCrypto Project Developers
 
 lexopt
 https://github.com/blyxxyz/lexopt
@@ -128,6 +156,10 @@ Copyright (c) 2016-2023 Alex Crichton and Portable-Network-Archive Developers
 memchr
 https://github.com/BurntSushi/memchr
 Copyright (c) 2015 Andrew Gallant
+
+typenum
+https://github.com/paholg/typenum
+Copyright (c) 2014 Paho Lurie-Gregg
 
 windows, windows-sys and the other windows-* crates
 https://github.com/microsoft/windows-rs

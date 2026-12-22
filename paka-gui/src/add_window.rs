@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use paka::{
-	CodecSetting, Compression, FixedCompression, Lzma2Level, PackMemory, PackOptions, PackTask,
-	Preference, Task,
+	Archive, CodecSetting, Compression, FixedCompression, Lzma2Level, PackMemory, PackOptions,
+	PackTask, Password, Preference, Task,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{BN_CLICKED, CBN_SELCHANGE};
@@ -19,15 +19,16 @@ use crate::compression_choice::CompressionChoice;
 use crate::controls::{Control, Fonts};
 use crate::debug_log;
 use crate::dialogs::{self, Handled};
-use crate::fields::{CheckBoxField, ChoiceField, Choices, PathField};
+use crate::fields::{CheckBoxField, ChoiceField, Choices, PasswordField, PathField};
 use crate::figures::user_format;
 use crate::layout::{Frame, ROW_HEIGHT, SECTION_GAP};
 use crate::naming;
+use crate::password_window;
 use crate::placement::Memory;
 use crate::preset::{self, CUSTOM, Preset};
 use crate::strings::Text;
 use crate::task_window::{self, Form, Tasks};
-use crate::top_window::{self, Blueprint};
+use crate::top_window::{self, Blueprint, Kind};
 
 const ID_BROWSE: u16 = 100;
 const ID_ADD_FILES: u16 = 101;
@@ -53,31 +54,59 @@ const FIRST_CHOICE: CompressionChoice = CompressionChoice {
 /// Opens the window for packing `sources`, suggesting an archive in `folder`.
 pub fn open(folder: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let archive = naming::archive_suggestion(folder, &sources);
-	open_for(&archive, Some(archive.clone()), sources)
+	open_for(Target::Suggested(archive), sources)
 }
 
 /// Opens the window with nothing to pack yet.
 pub fn open_empty() -> windows::core::Result<HWND> {
-	open_for(Path::new(""), Some(PathBuf::new()), Vec::new())
+	open_for(Target::Suggested(PathBuf::new()), Vec::new())
 }
 
-/// Opens the window for adding `sources` to an existing archive.
-pub fn add_to(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	open_for(archive, None, sources)
+/// Opens the window for adding `sources` to an existing archive, whose password is
+/// given if it is known.
+pub fn add_to(
+	archive: PathBuf,
+	password: Option<Password>,
+	sources: Vec<PathBuf>,
+) -> windows::core::Result<HWND> {
+	open_for(Target::Existing { archive, password }, sources)
 }
 
 /// Packs `sources` into `archive` without asking, in the window that shows how.
-pub fn pack_into(archive: &Path, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
-	task_window::confirmed(open_for(archive, None, sources)?)
+pub fn pack_into(archive: PathBuf, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
+	task_window::confirmed(add_to(archive, None, sources)?)
 }
 
-/// Opens the window for packing `sources` into `archive`, which is `suggestion`
-/// when the window suggested it.
-fn open_for(
-	archive: &Path,
-	suggestion: Option<PathBuf>,
-	sources: Vec<PathBuf>,
-) -> windows::core::Result<HWND> {
+/// The archive the window opens with.
+enum Target {
+	/// Suggested by the window; replaced by a new suggestion until the user names
+	/// another.
+	Suggested(PathBuf),
+	/// Named before the window opened, with its password if it is known.
+	Existing {
+		archive: PathBuf,
+		password: Option<Password>,
+	},
+}
+
+impl Target {
+	fn archive(&self) -> &Path {
+		match self {
+			Target::Suggested(archive) | Target::Existing { archive, .. } => archive,
+		}
+	}
+
+	/// The password of the archive at `path`, if it is this one and it is known.
+	fn password_of(&self, path: &Path) -> Option<Password> {
+		match self {
+			Target::Existing { archive, password } if archive == path => password.clone(),
+			_ => None,
+		}
+	}
+}
+
+/// Opens the window for packing `sources` into the target.
+fn open_for(target: Target, sources: Vec<PathBuf>) -> windows::core::Result<HWND> {
 	let blueprint = Blueprint {
 		class: w!("PakaAddWindow"),
 		title: &top_window::task_title(Text::AddTitle),
@@ -85,7 +114,7 @@ fn open_for(
 		height: task_window::HEIGHT,
 		minimum_width: task_window::WIDTH,
 		minimum_height: task_window::HEIGHT,
-		memory: Memory::Size,
+		kind: Kind::Main(Memory::Size),
 	};
 	let choice = remembered_choice();
 	task_window::open(&blueprint, |window| {
@@ -94,16 +123,18 @@ fn open_for(
 		let block_choices = block_choices().picking(choice.block_size);
 		let form = AddForm {
 			window,
-			archive: PathField::new(window, Text::ArchiveLabel, archive, ID_BROWSE),
+			archive: PathField::new(window, Text::ArchiveLabel, target.archive(), ID_BROWSE),
 			preset: ChoiceField::new(window, Text::Preset, preset_choices, ID_PRESET),
 			codec: ChoiceField::new(window, Text::Codec, codec_choices, ID_CODEC),
 			block_size: ChoiceField::new(window, Text::BlockSize, block_choices, ID_BLOCK_SIZE),
 			threads: ChoiceField::new(window, Text::Threads, Choices::threads(), ID_THREADS),
 			memory: Control::muted_label(window, ""),
+			password: PasswordField::new(window, Text::Password),
+			repeated_password: PasswordField::new(window, Text::RepeatPassword),
 			add_files: Control::button(window, &Text::AddFiles.load(), ID_ADD_FILES),
 			add_folder: Control::button(window, &Text::AddFolder.load(), ID_ADD_FOLDER),
 			sources: RefCell::new(sources),
-			suggestion: RefCell::new(suggestion),
+			target: RefCell::new(target),
 		};
 		form.enable_fixed_settings(true);
 		form.show_fixed_settings();
@@ -165,13 +196,13 @@ struct AddForm {
 	threads: ChoiceField<usize>,
 	/// The memory packing with the settings picked takes.
 	memory: Control,
+	/// Encrypts a new archive, if one is typed, or opens an encrypted one to add to.
+	password: PasswordField,
+	repeated_password: PasswordField,
 	add_files: Control,
 	add_folder: Control,
 	sources: RefCell<Vec<PathBuf>>,
-	/// The archive the window suggested last; replaced by a new suggestion
-	/// until the user names another archive. `None` for an archive named before
-	/// the window opened.
-	suggestion: RefCell<Option<PathBuf>>,
+	target: RefCell<Target>,
 }
 
 impl AddForm {
@@ -181,10 +212,14 @@ impl AddForm {
 		let Some(folder) = sources.first().and_then(|first| first.parent()) else {
 			return;
 		};
-		if self.suggestion.borrow().as_ref() == Some(&self.archive.path()) {
+		let is_suggested = matches!(
+			&*self.target.borrow(),
+			Target::Suggested(suggestion) if *suggestion == self.archive.path()
+		);
+		if is_suggested {
 			let suggestion = naming::archive_suggestion(folder, &sources);
 			self.archive.set_path(&suggestion);
-			self.suggestion.replace(Some(suggestion));
+			self.target.replace(Target::Suggested(suggestion));
 		}
 	}
 
@@ -224,6 +259,7 @@ impl AddForm {
 		let options = PackOptions {
 			compression: self.compression(),
 			threads,
+			password: None,
 		};
 		let text = match options.memory() {
 			Ok(memory) => memory_text(&memory, threads),
@@ -233,6 +269,31 @@ impl AddForm {
 			}
 		};
 		self.memory.set_text(&text);
+	}
+
+	/// The password typed, if any, the same both times.
+	fn typed_password(&self) -> Result<Option<Password>, Box<dyn Error>> {
+		let password = self.password.password();
+		match password == self.repeated_password.password() {
+			true => Ok(password),
+			false => Err(Text::PasswordsDiffer.load().into()),
+		}
+	}
+
+	/// The password that adding to an existing archive takes: the one typed, or else
+	/// the one known already or one the user is asked for.
+	fn password_to_add_to(&self, archive: &Path) -> Result<Option<Password>, Box<dyn Error>> {
+		let typed = self.typed_password()?;
+		if typed.is_some() {
+			Archive::check_password(archive, typed.as_ref())?;
+			return Ok(typed);
+		}
+		let known = self.target.borrow().password_of(archive);
+		let ((), password) =
+			password_window::unlock(Some(self.window), archive, known, |password| {
+				Archive::check_password(archive, password)
+			})?;
+		Ok(password)
 	}
 
 	fn choice(&self) -> CompressionChoice {
@@ -261,6 +322,8 @@ impl Form for AddForm {
 		self.block_size.set_fonts(fonts);
 		self.threads.set_fonts(fonts);
 		self.memory.set_font(fonts.text);
+		self.password.set_fonts(fonts);
+		self.repeated_password.set_fonts(fonts);
 		self.add_files.set_font(fonts.text);
 		self.add_folder.set_font(fonts.text);
 	}
@@ -270,12 +333,14 @@ impl Form for AddForm {
 		self.preset.set_enabled(is_enabled);
 		self.enable_fixed_settings(is_enabled);
 		self.threads.set_enabled(is_enabled);
+		self.password.set_enabled(is_enabled);
+		self.repeated_password.set_enabled(is_enabled);
 		self.add_files.set_enabled(is_enabled);
 		self.add_folder.set_enabled(is_enabled);
 	}
 
 	/// From the top: the archive; a row of how to compress it; a row of how to run:
-	/// the threads with their priority, then the memory they take.
+	/// the threads with their priority, then the memory they take; the password.
 	fn lay_out(&self, frame: &Frame, priority: CheckBoxField) -> i32 {
 		let [row, section_gap] = [ROW_HEIGHT, SECTION_GAP].map(|size| frame.pixels(size));
 		let lists_x = frame.left
@@ -283,7 +348,8 @@ impl Form for AddForm {
 				.archive
 				.label_width(frame)
 				.max(self.preset.label_width(frame))
-				.max(self.threads.label_width(frame));
+				.max(self.threads.label_width(frame))
+				.max(self.password.label_width(frame));
 		self.archive.place(frame, lists_x, frame.top);
 		let compression_top = frame.top + row + section_gap;
 		let x = self.preset.place_list_at(frame, lists_x, compression_top);
@@ -294,7 +360,12 @@ impl Form for AddForm {
 		let x = priority.place(frame, x, running_top);
 		self.memory
 			.place(frame.label_in_row(x, running_top, frame.right - x));
-		running_top + row
+		let password_top = running_top + row + section_gap;
+		let x = self.password.place_box_at(frame, lists_x, password_top);
+		let repeated_x = x + self.repeated_password.label_width(frame);
+		self.repeated_password
+			.place_box_at(frame, repeated_x, password_top);
+		password_top + row
 	}
 
 	fn place_buttons(&self, frame: &Frame, y: i32) {
@@ -346,15 +417,19 @@ impl Form for AddForm {
 		if sources.is_empty() {
 			return Err(Text::NothingToPack.load().into());
 		}
-		let options = PackOptions {
+		let archive = self.archive.path();
+		let options = |password| PackOptions {
 			compression: self.compression(),
 			threads: self.threads.value(),
+			password,
 		};
-		let archive = self.archive.path();
 		// Packing into an archive that exists adds to it, as in other archivers.
 		let task = match archive.exists() {
-			true => PackTask::add_to(archive, sources, options),
-			false => PackTask::new(archive, sources, options),
+			true => {
+				let password = self.password_to_add_to(&archive)?;
+				PackTask::add_to(archive, sources, options(password))
+			}
+			false => PackTask::new(archive, sources, options(self.typed_password()?)),
 		};
 		let task: Arc<dyn Task> = Arc::new(task);
 		Ok(Box::new(iter::once(Ok(task))))

@@ -22,9 +22,10 @@ use crate::archive_path::ArchivePath;
 use crate::choice::{Policy, Preference};
 use crate::codec::{CodecSetting, Encoder, Lzma2Level, packed_bound};
 use crate::duplicates::{Candidates, Comparing, Verdict};
+use crate::encryption::{Key, LockedKey, Password, Purpose, Seal};
 use crate::error::{Error, Failure, InvalidInput, IoAction, SkipReason};
 use crate::format::{
-	Codec, Footer, Index, MAX_BLOCK_LEN, NO_BLOCK, Repeat, Repeats, encode_header,
+	Codec, Footer, HEADER_LEN, Header, Index, MAX_BLOCK_LEN, NO_BLOCK, Repeat, Repeats,
 };
 use crate::ladder::LADDER;
 use crate::layout::{Piece, Plan, PlannedBlock};
@@ -37,7 +38,7 @@ use crate::scan::{Scan, SourceFile};
 use crate::tuner::{Measurement, Tuner};
 use crate::{default_threads, disk_gauge, duplicates, pace, report, win32, workers};
 
-/// Block sizes accepted by [`PackOptions::block_size`], in bytes.
+/// Block sizes accepted by [`FixedCompression::block_size`], in bytes.
 pub const BLOCK_SIZES: RangeInclusive<u32> = (4 << 10)..=MAX_BLOCK_LEN;
 
 /// The index is small, so its level is fixed instead of following the data level.
@@ -67,12 +68,15 @@ impl BlockSizes {
 }
 
 /// How to pack.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PackOptions {
 	/// How the blocks are compressed.
 	pub compression: Compression,
 	/// Number of worker threads, at least one.
 	pub threads: usize,
+	/// The password to encrypt a new archive with, if any, or that of the encrypted
+	/// archive to add to.
+	pub password: Option<Password>,
 }
 
 /// How the blocks of an archive are compressed.
@@ -115,6 +119,7 @@ impl Default for PackOptions {
 				min_speed: None,
 			}),
 			threads: default_threads(),
+			password: None,
 		}
 	}
 }
@@ -261,8 +266,13 @@ impl Scan {
 		progress: &Progress,
 	) -> Result<PackSummary, Error> {
 		options.validate()?;
-		let mut writer = ArchiveWriter::create(archive)?;
-		writer.append(&encode_header(0))?;
+		let locked = options.password.as_ref().map(LockedKey::create);
+		let (key, locked_key) = locked.transpose()?.unzip();
+		let mut writer = ArchiveWriter::create(archive, key)?;
+		writer.append(&writer.header(0))?;
+		if let Some(locked_key) = locked_key {
+			writer.append(&locked_key.encode())?;
+		}
 		let blocks = BlockSizes::equal(self.block_size(options)?);
 		let written = self.write_current_blocks(&mut writer, options, blocks, progress)?;
 		write_index(&mut writer, &written.index)?;
@@ -277,7 +287,8 @@ impl Scan {
 	/// in the archive takes its place; the data of the replaced file stays in the
 	/// archive, unused.
 	///
-	/// The archive keeps its own block sizes, whatever the options say. A file that
+	/// The archive keeps its own block sizes, whatever the options say, and what is
+	/// added to an encrypted one is encrypted with its key. A file that
 	/// cannot be read is left out and reported in [`PackSummary::failures`]. If
 	/// adding fails, is cancelled or is interrupted, the archive is left as it was.
 	/// Adding is refused while another program writes the archive, when a path
@@ -296,14 +307,16 @@ impl Scan {
 		let Archive {
 			index: existing,
 			len: original_len,
+			key,
 			..
-		} = Archive::open(archive)?;
+		} = Archive::open_with(archive, options.password.as_ref())?;
 		if existing.has_unknown_sections {
 			return Err(Error::Unsupported(
 				"adding files would lose data that this version of Paka does not know".into(),
 			));
 		}
 		self.validate_addition(&existing)?;
+		writer.key = key;
 		writer.start_after(original_len)?;
 		let added = self.extend_archive(&mut writer, &existing, options, progress);
 		match added {
@@ -426,6 +439,7 @@ impl Scan {
 		}
 		let packer = Packer {
 			scan: self,
+			key: writer.key.clone(),
 			policy,
 			largest_block,
 			codec_memory: CodecMemory::new(memory.codec_memory),
@@ -446,6 +460,7 @@ impl Scan {
 		index.block_position = packed.block_position;
 		index.block_packed = packed.block_packed;
 		index.block_codec = packed.block_codec;
+		index.block_seal = packed.block_seal;
 		index.repeats = packed.repeats;
 		let settings = progress.settings();
 		progress.enter(Stage::Indexing);
@@ -555,9 +570,13 @@ fn skipped_failures(index: &Index, skipped: BTreeMap<u32, SkipReason>) -> Vec<Fa
 
 fn write_index(writer: &mut ArchiveWriter, index: &Index) -> Result<(), Error> {
 	let raw = index.encode();
-	let packed = index_compressor()
+	let mut packed = index_compressor()
 		.and_then(|mut compressor| compressor.compress(&raw))
 		.map_err(|error| Error::io(IoAction::CompressIndex, error))?;
+	if let Some(key) = &writer.key {
+		let seal = key.encrypt(Purpose::Index, &mut packed)?;
+		packed.splice(..0, seal.encode());
+	}
 	let too_large = |_| Error::Invalid(InvalidInput::IndexTooLarge);
 	let footer = Footer {
 		index_position: writer.position,
@@ -619,21 +638,24 @@ struct ArchiveWriter {
 	file: File,
 	path: PathBuf,
 	position: u64,
+	/// What encrypts the archive; none for one that is not encrypted.
+	key: Option<Key>,
 }
 
 impl ArchiveWriter {
-	fn create(path: &Path) -> Result<Self, Error> {
+	fn create(path: &Path, key: Option<Key>) -> Result<Self, Error> {
 		let file = win32::create_pending(path)
 			.map_err(|error| Error::io(IoAction::Create(path.to_owned()), error))?;
 		Ok(ArchiveWriter {
 			file,
 			path: path.to_owned(),
 			position: 0,
+			key,
 		})
 	}
 
 	/// Opens an archive for writing, which other programs may read meanwhile but
-	/// not write.
+	/// not write; whoever reads it sets its key.
 	fn open_exclusive(path: &Path) -> Result<Self, Error> {
 		let file = OpenOptions::new()
 			.write(true)
@@ -644,6 +666,7 @@ impl ArchiveWriter {
 			file,
 			path: path.to_owned(),
 			position: 0,
+			key: None,
 		})
 	}
 
@@ -681,11 +704,20 @@ impl ArchiveWriter {
 	/// Writes the header with the length of everything written: from now on the
 	/// archive holds it. Nothing may be appended after.
 	fn seal(&mut self) -> Result<(), Error> {
-		let header = encode_header(self.position);
+		let header = self.header(self.position);
 		self.file
 			.seek(SeekFrom::Start(0))
 			.and_then(|_| self.file.write_all(&header))
 			.map_err(|error| self.cannot_write(error))
+	}
+
+	/// The header of the archive once it is `archive_len` bytes long.
+	fn header(&self, archive_len: u64) -> [u8; HEADER_LEN] {
+		let header = Header {
+			is_encrypted: self.key.is_some(),
+			archive_len,
+		};
+		header.encode()
 	}
 
 	fn keep(&self) -> Result<(), Error> {
@@ -703,6 +735,7 @@ struct Output<'a> {
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
 	block_codec: Vec<Codec>,
+	block_seal: Vec<Seal>,
 	/// For every block, its parts that other blocks store.
 	block_repeats: Vec<Vec<Repeat>>,
 }
@@ -712,16 +745,19 @@ struct Packed {
 	block_position: Vec<u64>,
 	block_packed: Vec<u32>,
 	block_codec: Vec<Codec>,
+	/// The seals of the blocks of an encrypted archive; none of any other.
+	block_seal: Vec<Seal>,
 	repeats: Repeats,
 	/// Unreadable files and why, by file number.
 	skipped: BTreeMap<u32, SkipReason>,
 }
 
 /// What a block stores itself: its length before compression, and the bytes it
-/// was compressed to.
+/// was compressed to, with their seal if they are encrypted.
 struct Stored<'a> {
 	raw_len: usize,
 	packed: &'a [u8],
+	seal: Option<Seal>,
 }
 
 /// The blocks planned for good that no packing thread has taken yet.
@@ -734,6 +770,8 @@ struct Planned {
 /// State shared by the packing threads.
 struct Packer<'a> {
 	scan: &'a Scan,
+	/// What encrypts the blocks; none for an archive that is not encrypted.
+	key: Option<Key>,
 	/// Sets the codec of each block.
 	policy: Policy,
 	largest_block: usize,
@@ -759,17 +797,19 @@ impl<'a> Output<'a> {
 			block_position: Vec::new(),
 			block_packed: Vec::new(),
 			block_codec: Vec::new(),
+			block_seal: Vec::new(),
 			block_repeats: Vec::new(),
 		}
 	}
 
 	/// Notes where a block lands, how it was packed and which of its parts other
 	/// blocks store; the blocks come in any order.
-	fn record(&mut self, block: usize, packed_len: u32, codec: Codec, repeats: Vec<Repeat>) {
+	fn record(&mut self, block: usize, stored: &Stored, codec: Codec, repeats: Vec<Repeat>) {
 		self.cover(block + 1);
 		self.block_position[block] = self.writer.position;
-		self.block_packed[block] = packed_len;
+		self.block_packed[block] = stored.packed.len() as u32;
 		self.block_codec[block] = codec;
+		self.block_seal[block] = stored.seal.unwrap_or_default();
 		self.block_repeats[block] = repeats;
 	}
 
@@ -779,6 +819,7 @@ impl<'a> Output<'a> {
 			self.block_position.resize(blocks, 0);
 			self.block_packed.resize(blocks, 0);
 			self.block_codec.resize(blocks, Codec::Zstd);
+			self.block_seal.resize(blocks, Seal::default());
 			self.block_repeats.resize_with(blocks, Vec::new);
 		}
 	}
@@ -935,22 +976,16 @@ impl<'a> Packer<'a> {
 		stored: Stored<'_>,
 		repeats: Vec<Repeat>,
 	) -> Result<Duration, Error> {
-		let Stored { raw_len, packed } = stored;
 		let mut output = self.output.lock().expect(POISONED);
-		output.record(
-			block as usize,
-			packed.len() as u32,
-			setting.codec(),
-			repeats,
-		);
+		output.record(block as usize, &stored, setting.codec(), repeats);
 		self.progress.count_blocks(SettingUse {
 			setting,
 			blocks: 1,
-			bytes: raw_len as u64,
-			packed_bytes: packed.len() as u64,
+			bytes: stored.raw_len as u64,
+			packed_bytes: stored.packed.len() as u64,
 		});
 		let started = Instant::now();
-		output.writer.append(packed)?;
+		output.writer.append(stored.packed)?;
 		Ok(started.elapsed())
 	}
 
@@ -962,6 +997,10 @@ impl<'a> Packer<'a> {
 			block_position: output.block_position,
 			block_packed: output.block_packed,
 			block_codec: output.block_codec,
+			block_seal: match self.key {
+				Some(_) => output.block_seal,
+				None => Vec::new(),
+			},
 			repeats: Repeats::new(output.block_repeats.into_iter().flatten().collect()),
 			skipped: self.skipped.into_inner().expect(POISONED),
 		}
@@ -1065,18 +1104,23 @@ impl<'p, 'a> BlockPacker<'p, 'a> {
 			}
 			None => None,
 		};
-		let packed_len = kept.packed_bytes as usize;
+		let packed = &mut self.packed[..kept.packed_bytes as usize];
+		let seal = match &packer.key {
+			Some(key) => Some(key.encrypt(Purpose::Block, packed)?),
+			None => None,
+		};
 		let write_started = Instant::now();
 		let stored = Stored {
 			raw_len: stored_len,
-			packed: &self.packed[..packed_len],
+			packed,
+			seal,
 		};
 		let own_write_time = packer.append(block.number, setting, stored, repeats)?;
 		let report = BlockReport {
 			files: block.files_ending,
 			bytes: u64::from(block.raw_len),
 			coded_bytes: stored_len as u64,
-			packed_bytes: packed_len as u64,
+			packed_bytes: kept.packed_bytes,
 			read_time,
 			codec_time: write_started - compress_started,
 			write_time: write_started.elapsed(),

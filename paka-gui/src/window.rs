@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::Arc;
 
-use paka::Selection;
+use paka::{Password, Selection};
 use paka_naming::is_archive;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HGDIOBJ, ScreenToClient};
@@ -43,15 +43,16 @@ use crate::drag_out;
 use crate::extract_window;
 use crate::file_icons::FileIcons;
 use crate::layout::{Frame, GAP, LABEL_GAP, MARGIN, ROW_HEIGHT, SECTION_GAP};
-use crate::listing::{self, COLUMN_COUNT, Listing, Place, Sorting, columns};
+use crate::listing::{self, COLUMN_COUNT, Listing, Place, Sorting, View, columns};
 use crate::opened_files::{self, OpenedFiles, WM_FILE_COPIED};
+use crate::password_window;
 use crate::placement::Memory;
 use crate::popup_menu::{self, Choice};
 use crate::rows::Row;
 use crate::shown_columns::{ALWAYS_SHOWN, ShownColumns};
 use crate::strings::Text;
 use crate::theme::{ChartView, Theme};
-use crate::top_window::{self, Blueprint, Handler, SHORTCUT};
+use crate::top_window::{self, Blueprint, Handler, Kind, SHORTCUT};
 
 /// The part of the WM_ACTIVATE parameter that says whether the window is active.
 const ACTIVATION_STATE: u32 = 0xFFFF;
@@ -141,7 +142,7 @@ fn open_main(prepare: impl FnOnce(&MainWindow)) -> windows::core::Result<HWND> {
 		height: INITIAL_HEIGHT,
 		minimum_width: MINIMUM_WIDTH,
 		minimum_height: MINIMUM_HEIGHT,
-		memory: Memory::Place,
+		kind: Kind::Main(Memory::Place),
 	};
 	let window = top_window::open(&blueprint, |window| {
 		let main_window = MainWindow::new(window);
@@ -303,11 +304,13 @@ impl MainWindow {
 			.listing
 			.borrow()
 			.as_ref()
-			.map(|listing| listing.path().to_owned());
+			.map(|listing| (listing.path().to_owned(), listing.password().cloned()));
 		match (paths.as_slice(), open_archive) {
 			([archive], _) if is_archive(archive) => return self.show_archive(archive),
 			([], _) => {}
-			(_, Some(archive)) => _ = add_window::add_to(&archive, paths)?,
+			(_, Some((archive, password))) => {
+				add_window::add_to(archive, password, paths)?;
+			}
 			([first, ..], None) => {
 				let folder = first.parent().unwrap_or(Path::new("")).to_owned();
 				add_window::open(&folder, paths)?;
@@ -343,17 +346,21 @@ impl MainWindow {
 	}
 
 	/// Opens an archive and lists it in the order of the archive shown before; the
-	/// same archive, opened again, shows the folder it showed.
+	/// same archive, opened again, shows the folder it showed. Asks for the password
+	/// of an encrypted one.
 	fn show_archive(&self, path: &Path) -> Handled {
 		let shown = self.listing.borrow().as_ref().map(|shown| {
-			let folder = match shown.path() == path {
-				true => shown.folder().to_owned(),
-				false => String::new(),
+			let sorting = shown.sorting();
+			let (folder, password) = match shown.path() == path {
+				true => (shown.folder().to_owned(), shown.password().cloned()),
+				false => (String::new(), None),
 			};
-			(shown.sorting(), folder)
+			(View { sorting, folder }, password)
 		});
-		let (sorting, folder) = shown.unwrap_or_default();
-		let listing = Listing::open(path, sorting, folder)?;
+		let (view, password) = shown.unwrap_or_default();
+		let sorting = view.sorting;
+		let open = |password: Option<&Password>| Listing::open(path, password, view.clone());
+		let (listing, _) = password_window::unlock(Some(self.window), path, password, open)?;
 		Control::from(self.window).set_text(&top_window::title_of(&listing.name()));
 		self.chart.replace(listing.chart());
 		self.listing.replace(Some(listing));

@@ -98,7 +98,7 @@ impl Task for PackTask {
 		let report = PackReport {
 			summary: &summary,
 			counters: self.progress.counters(),
-			options: self.options,
+			options: &self.options,
 			skipped: failures.len(),
 			time: started.elapsed(),
 			tuning: self.progress.tuning(),

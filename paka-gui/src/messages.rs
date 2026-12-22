@@ -15,6 +15,8 @@ pub fn error(error: &Error) -> String {
 		Error::Io { action, source } => format!("{}: {}", io_action(action), io_error(source)),
 		Error::Corrupt(_) => Text::CorruptArchive.load(),
 		Error::Unsupported(_) => Text::NewerVersionNeeded.load(),
+		Error::PasswordNeeded => Text::PasswordNeeded.load(),
+		Error::WrongPassword => Text::WrongPassword.load(),
 		Error::Invalid(input) => invalid_input(input),
 		Error::Cancelled => Text::Cancelled.load(),
 	}
@@ -50,6 +52,9 @@ fn io_action(action: &IoAction) -> String {
 		}
 		// Only the command line lists files.
 		IoAction::WriteList => return action.to_string(),
+		IoAction::AskPassword => Text::CannotAskPassword,
+		IoAction::Encrypt => Text::CannotEncrypt,
+		IoAction::Decrypt => Text::CannotDecrypt,
 		IoAction::ReadArchive => Text::CannotReadArchive,
 		IoAction::ExtractBlock => Text::CannotExtractBlock,
 		IoAction::StartDecompressor => Text::CannotStartDecompressor,
@@ -83,6 +88,7 @@ fn invalid_input(input: &InvalidInput) -> String {
 		InvalidInput::SamePath(path) => with_path(Text::SamePath, path),
 		InvalidInput::NotUnicode(source) => with_source(Text::NotUnicode, source),
 		InvalidInput::UnstorableName(source) => with_source(Text::UnstorableName, source),
+		InvalidInput::NotEncrypted => Text::NotEncrypted.load(),
 		InvalidInput::PathsTooLong => Text::PathsTooLong.load(),
 		InvalidInput::IndexTooLarge => Text::IndexTooLarge.load(),
 		InvalidInput::TooManyFiles => Text::TooManyFiles.load(),

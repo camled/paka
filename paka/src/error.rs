@@ -16,6 +16,10 @@ pub enum Error {
 	Corrupt(String),
 	/// The archive needs a version of Paka other than this one.
 	Unsupported(String),
+	/// The archive is encrypted, and no password was given.
+	PasswordNeeded,
+	/// The archive is encrypted with another password than the one given.
+	WrongPassword,
 	/// Invalid input supplied by the caller.
 	Invalid(InvalidInput),
 	/// The operation was stopped through [`Progress::cancel`](crate::Progress::cancel).
@@ -38,6 +42,10 @@ impl fmt::Display for Error {
 			Error::Io { action, source } => write!(formatter, "{action}: {source}"),
 			Error::Corrupt(detail) => write!(formatter, "Corrupt archive: {detail}"),
 			Error::Unsupported(detail) => write!(formatter, "Unsupported archive: {detail}"),
+			Error::PasswordNeeded => {
+				formatter.write_str("The archive is encrypted: a password is needed")
+			}
+			Error::WrongPassword => formatter.write_str("Wrong password"),
 			Error::Invalid(input) => input.fmt(formatter),
 			Error::Cancelled => formatter.write_str("Cancelled"),
 		}
@@ -61,6 +69,10 @@ pub enum IoAction {
 	Compress,
 	/// Compressing the index of the archive.
 	CompressIndex,
+	/// Encrypting the archive.
+	Encrypt,
+	/// Decrypting the archive.
+	Decrypt,
 	/// Creating this file or folder.
 	Create(PathBuf),
 	/// Opening this archive for writing.
@@ -82,6 +94,8 @@ pub enum IoAction {
 	LearnMemory,
 	/// Writing the list of files.
 	WriteList,
+	/// Asking for the password of an archive.
+	AskPassword,
 }
 
 impl fmt::Display for IoAction {
@@ -94,6 +108,8 @@ impl fmt::Display for IoAction {
 			IoAction::StartCompressor => formatter.write_str("Cannot start the compressor"),
 			IoAction::Compress => formatter.write_str("Compression failed"),
 			IoAction::CompressIndex => formatter.write_str("Cannot compress the index"),
+			IoAction::Encrypt => formatter.write_str("Cannot encrypt the archive"),
+			IoAction::Decrypt => formatter.write_str("Cannot decrypt the archive"),
 			IoAction::Create(path) => write!(formatter, "Cannot create {}", path.display()),
 			IoAction::Open(path) => write!(formatter, "Cannot open {}", path.display()),
 			IoAction::Write(path) => write!(formatter, "Cannot write {}", path.display()),
@@ -108,6 +124,7 @@ impl fmt::Display for IoAction {
 			IoAction::SetPriority => formatter.write_str("Cannot set the process priority"),
 			IoAction::LearnMemory => formatter.write_str("Cannot learn the available memory"),
 			IoAction::WriteList => formatter.write_str("Cannot write the list"),
+			IoAction::AskPassword => formatter.write_str("Cannot ask for the password"),
 		}
 	}
 }
@@ -124,6 +141,8 @@ pub enum InvalidInput {
 	PathsTooLong,
 	/// The index of the archive would exceed 4 GiB.
 	IndexTooLarge,
+	/// A password was given for an archive that is not encrypted.
+	NotEncrypted,
 	/// This added path would take the place of a path in the archive.
 	TakesPlaceInArchive(String),
 	/// Two added entries would be stored under this path.
@@ -148,6 +167,9 @@ impl fmt::Display for InvalidInput {
 			}
 			InvalidInput::IndexTooLarge => {
 				formatter.write_str("The index of the archive exceeds 4 GiB")
+			}
+			InvalidInput::NotEncrypted => {
+				formatter.write_str("The archive is not encrypted; it takes no password")
 			}
 			InvalidInput::TakesPlaceInArchive(path) => {
 				write!(

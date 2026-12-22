@@ -17,13 +17,15 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW};
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, GWLP_USERDATA,
-	GetPropW, GetWindowLongPtrW, HACCEL, IDC_ARROW, LoadAcceleratorsW, LoadCursorW, LoadIconW,
-	MINMAXINFO, MSG, PostThreadMessageW, RegisterClassExW, RemovePropW, SetPropW,
-	SetWindowLongPtrW, TranslateAcceleratorW, WM_DESTROY, WM_DRAWITEM, WM_GETMINMAXINFO,
-	WM_NCDESTROY, WM_NOTIFY, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN,
-	WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+	CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+	DispatchMessageW, GA_ROOT, GWLP_USERDATA, GetAncestor, GetMessageW, GetPropW,
+	GetWindowLongPtrW, HACCEL, IDC_ARROW, IsDialogMessageW, IsWindowVisible, LoadAcceleratorsW,
+	LoadCursorW, LoadIconW, MINMAXINFO, MSG, PostThreadMessageW, RegisterClassExW, RemovePropW,
+	SetPropW, SetWindowLongPtrW, TranslateAcceleratorW, TranslateMessage, WINDOW_STYLE, WM_DESTROY,
+	WM_DRAWITEM, WM_GETMINMAXINFO, WM_NCDESTROY, WM_NOTIFY, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW,
+	WS_CAPTION, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -135,11 +137,75 @@ pub fn add_shortcuts(window: HWND, resource: PCWSTR) -> Result<()> {
 
 /// Sends `window` the command of the shortcut that the message presses, if the
 /// window has shortcuts and the message presses one; whether it did.
-pub fn send_shortcut(window: HWND, message: &MSG) -> bool {
+fn send_shortcut(window: HWND, message: &MSG) -> bool {
 	// SAFETY: the property, when the window has it, is a table `add_shortcuts` loaded.
 	unsafe {
 		let table = GetPropW(window, SHORTCUTS_PROPERTY);
 		!table.is_invalid() && TranslateAcceleratorW(window, HACCEL(table.0), message) != 0
+	}
+}
+
+/// Hands a message to the window it is for.
+pub fn dispatch(message: &MSG) {
+	// SAFETY: the message came from the queue of this thread.
+	unsafe {
+		// Lets Tab move between the controls of the window.
+		let window = GetAncestor(message.hwnd, GA_ROOT);
+		if !send_shortcut(window, message) && !IsDialogMessageW(window, message).as_bool() {
+			let _translated = TranslateMessage(message);
+			DispatchMessageW(message);
+		}
+	}
+}
+
+/// Runs a [`Kind::Dialog`] over its owner until it is answered, and closes it.
+pub fn run_dialog(window: HWND, owner: Option<HWND>, is_answered: impl Fn() -> bool) -> Result<()> {
+	let enable_owner = |is_enabled: bool| {
+		if let Some(owner) = owner {
+			// SAFETY: the owner is a live window of this thread.
+			let _was_disabled = unsafe { EnableWindow(owner, is_enabled) };
+		}
+	};
+	enable_owner(false);
+	let mut message = MSG::default();
+	// SAFETY: the message structure is a live variable.
+	while !is_answered() && unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+		dispatch(&message);
+	}
+	// Before the dialog closes, so that the owner is what gets active then.
+	enable_owner(true);
+	// SAFETY: the window is live and belongs to this thread.
+	unsafe { DestroyWindow(window) }
+}
+
+/// How a window stands to the others.
+#[derive(Clone, Copy)]
+pub enum Kind {
+	/// It stands on its own, and opens where the memory says.
+	Main(Memory),
+	/// It is of a fixed size and lies over its owner, if it has one; it opens in the
+	/// middle of the screen the mouse is on.
+	Dialog { owner: Option<HWND> },
+}
+
+impl Kind {
+	fn style(self) -> WINDOW_STYLE {
+		match self {
+			Kind::Main(_) => WS_OVERLAPPEDWINDOW,
+			Kind::Dialog { .. } => WS_CAPTION | WS_SYSMENU,
+		}
+	}
+
+	/// The window to lie over. One that is not shown yet would keep the dialog off
+	/// the taskbar.
+	fn shown_owner(self) -> Option<HWND> {
+		match self {
+			Kind::Main(_) => None,
+			Kind::Dialog { owner } => {
+				// SAFETY: the function only reads the window handle.
+				owner.filter(|&owner| unsafe { IsWindowVisible(owner) }.as_bool())
+			}
+		}
 	}
 }
 
@@ -153,7 +219,7 @@ pub struct Blueprint<'a> {
 	/// The smallest size the user can make it, at the design resolution.
 	pub minimum_width: i32,
 	pub minimum_height: i32,
-	pub memory: Memory,
+	pub kind: Kind,
 }
 
 /// The handler of a window and the theme it is painted in.
@@ -165,6 +231,7 @@ struct Window<H> {
 	minimum: POINT,
 	/// The name of the class, under which the place of the window is kept.
 	class_name: String,
+	kind: Kind,
 	_kept_running: KeptRunning,
 }
 
@@ -192,12 +259,12 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			WS_EX_CONTROLPARENT,
 			blueprint.class,
 			&HSTRING::from(blueprint.title),
-			WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+			blueprint.kind.style() | WS_CLIPCHILDREN,
 			CW_USEDEFAULT,
 			CW_USEDEFAULT,
 			CW_USEDEFAULT,
 			CW_USEDEFAULT,
-			None,
+			blueprint.kind.shown_owner(),
 			None,
 			Some(instance),
 			None,
@@ -216,6 +283,7 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 			y: scale.pixels(blueprint.minimum_height),
 		},
 		class_name: class_name.clone(),
+		kind: blueprint.kind,
 		_kept_running: kept_running,
 	});
 	let size = POINT {
@@ -226,7 +294,10 @@ pub fn open<H: Handler>(blueprint: &Blueprint, make: impl FnOnce(HWND) -> H) -> 
 	// SAFETY: the window is live and owned by this thread. The state is freed by the
 	// window procedure when the window is destroyed.
 	unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(state) as isize) };
-	placement::show(window, &class_name, blueprint.memory, size)?;
+	match blueprint.kind {
+		Kind::Main(memory) => placement::show(window, &class_name, memory, size)?,
+		Kind::Dialog { .. } => placement::show_centered(window, size)?,
+	}
 	Ok(window)
 }
 
@@ -242,7 +313,9 @@ impl<H: Handler> Window<H> {
 			self.follow_system_theme(window);
 		}
 		if message == WM_DESTROY {
-			placement::remember(window, &self.class_name);
+			if let Kind::Main(_) = self.kind {
+				placement::remember(window, &self.class_name);
+			}
 			// SAFETY: the window is live; it may have no such property.
 			let _removed = unsafe { RemovePropW(window, SHORTCUTS_PROPERTY) };
 		}

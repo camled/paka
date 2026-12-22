@@ -36,7 +36,7 @@ pub const WIDTH: i32 = 600;
 /// The height a window of tasks opens at and cannot be made lower than, at the
 /// design resolution: the form, the pictures, the figures every task has, the
 /// least of the files and the buttons fit in it.
-pub const HEIGHT: i32 = 600;
+pub const HEIGHT: i32 = 634;
 /// `BM_SETSTYLE` redraws the button when told so.
 const REDRAW: isize = 1;
 /// The identifier of the low priority check box; the forms use identifiers from 100.

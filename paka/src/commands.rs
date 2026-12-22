@@ -1,18 +1,19 @@
 //! What each command of the command line does.
 
 use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use paka::report;
 use paka::{
-	Archive, BLOCK_SIZES, Error, ExtractOptions, ExtractTask, IoAction, Link, PackTask, Priority,
-	Selection, Task, ZSTD_LEVELS,
+	Archive, BLOCK_SIZES, Error, ExtractOptions, ExtractTask, IoAction, Link, PackOptions,
+	PackTask, Priority, Selection, Task, ZSTD_LEVELS,
 };
 
 use crate::arguments::DEFAULT_FIXED_BLOCK_SIZE;
 use crate::panel::{print_summary, watch};
+use crate::password::{self, PASSWORD_VARIABLE};
 
 /// Whether a command that ran to its end did all of its work.
 pub enum Completion {
@@ -48,6 +49,9 @@ Options:
   -h, --help               show this text
       --version            show the version of Paka
 
+The password of an encrypted archive is asked for, or taken from the environment
+variable {PASSWORD_VARIABLE}.
+
 Options of extract:
       --existing E         what becomes of the files already at the destination:
                            skip leaves them and reports them as skipped, replace
@@ -69,6 +73,8 @@ Options of pack:
                            blocks of SIZE; smaller blocks make one file faster to
                            extract, larger ones compress better; from {} to {},
                            default {} for a codec of one's own
+      --encrypt            encrypt the archive, the names of the files included,
+                           with a password; one that is lost cannot be recovered
   SIZE is a number of bytes, or of the unit that follows it: 256K, 4M, 1G
 
 Exit codes: 0 done, 1 done but some files were skipped, 2 failed",
@@ -101,11 +107,22 @@ impl Command for Version {
 }
 
 /// `paka pack`
-pub struct Pack(pub PackTask);
+pub struct Pack {
+	pub archive: PathBuf,
+	pub sources: Vec<PathBuf>,
+	/// How to pack, but for the password.
+	pub options: PackOptions,
+	pub is_encrypted: bool,
+}
 
 impl Command for Pack {
 	fn run(&self) -> Result<Completion, Error> {
-		run_watched(&self.0)
+		let mut options = self.options.clone();
+		if self.is_encrypted {
+			options.password = Some(password::new()?);
+		}
+		let task = PackTask::new(self.archive.clone(), self.sources.clone(), options);
+		run_watched(&task)
 	}
 }
 
@@ -122,6 +139,14 @@ impl Command for Prioritized {
 	}
 }
 
+/// Opens an archive, with its password if it is encrypted.
+fn open(path: &Path) -> Result<Archive, Error> {
+	match Archive::open(path) {
+		Err(Error::PasswordNeeded) => Archive::open_with(path, Some(&password::existing()?)),
+		opened => opened,
+	}
+}
+
 /// `paka list`
 pub struct List {
 	pub archive: PathBuf,
@@ -131,7 +156,7 @@ pub struct List {
 impl Command for List {
 	fn run(&self) -> Result<Completion, Error> {
 		let started = Instant::now();
-		let archive = Archive::open(&self.archive)?;
+		let archive = open(&self.archive)?;
 		let files = match &self.directory {
 			Some(directory) => archive.directory(directory),
 			None => 0..archive.file_count(),
@@ -151,7 +176,7 @@ pub struct Find {
 impl Command for Find {
 	fn run(&self) -> Result<Completion, Error> {
 		let started = Instant::now();
-		let archive = Archive::open(&self.archive)?;
+		let archive = open(&self.archive)?;
 		print_entries(&archive, archive.find(&self.fragment), started)
 	}
 }
@@ -176,7 +201,7 @@ impl Extract {
 
 impl Command for Extract {
 	fn run(&self) -> Result<Completion, Error> {
-		let archive = Arc::new(Archive::open(&self.archive)?);
+		let archive = Arc::new(open(&self.archive)?);
 		let selection = self.selection(&archive)?;
 		run_watched(&ExtractTask::new(archive, selection, self.options.clone()))
 	}

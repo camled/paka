@@ -8,7 +8,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use paka::{Archive, ArchivePath, Error, Selection, Statistics, default_threads, report};
+use paka::{Archive, ArchivePath, Error, Password, Selection, Statistics, default_threads, report};
 use windows::Win32::Storage::FileSystem::{
 	FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
 	FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES,
@@ -134,6 +134,8 @@ pub struct Listing {
 	/// opened or when it was last noted.
 	stamp: Option<FileStamp>,
 	archive: Arc<Archive>,
+	/// What the archive was opened with, to open it again.
+	password: Option<Password>,
 	statistics: Statistics,
 	/// The sizes of the files, to tell what a folder comes to.
 	sizes: RunningSums,
@@ -151,12 +153,20 @@ pub struct Listing {
 	rows: Vec<Row>,
 }
 
+/// What of an archive a listing shows, and in which order.
+#[derive(Clone, Default)]
+pub struct View {
+	pub sorting: Sorting,
+	/// The folder shown; empty for the top one.
+	pub folder: String,
+}
+
 impl Listing {
-	/// Opens an archive at one of its folders; it has no rows until it is searched
+	/// Opens an archive in the view given; it has no rows until it is searched
 	/// or shows a folder.
-	pub fn open(path: &Path, sorting: Sorting, folder: String) -> Result<Self, Error> {
+	pub fn open(path: &Path, password: Option<&Password>, view: View) -> Result<Self, Error> {
 		let stamp = file_stamp(path);
-		let archive = Arc::new(Archive::open(path)?);
+		let archive = Arc::new(Archive::open_with(path, password)?);
 		let statistics = archive.statistics();
 		let files = 0..archive.file_count();
 		let sizes = RunningSums::of(files.clone().map(|file| archive.entry(file).size));
@@ -165,11 +175,12 @@ impl Listing {
 			path: path.to_owned(),
 			stamp,
 			archive,
+			password: password.cloned(),
 			statistics,
 			sizes,
 			packed_sizes,
-			sorting,
-			folder,
+			sorting: view.sorting,
+			folder: view.folder,
 			searched: String::new(),
 			empty_folders: Vec::new(),
 			links: Vec::new(),
@@ -199,6 +210,11 @@ impl Listing {
 
 	pub fn path(&self) -> &Path {
 		&self.path
+	}
+
+	/// The password the archive was opened with, if any.
+	pub fn password(&self) -> Option<&Password> {
+		self.password.as_ref()
 	}
 
 	pub fn archive(&self) -> &Arc<Archive> {

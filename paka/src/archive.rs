@@ -10,10 +10,11 @@ use std::sync::OnceLock;
 use zstd::bulk::Decompressor;
 
 use crate::archive_path::ArchivePath;
+use crate::encryption::{Key, LOCKED_KEY_LEN, LockedKey, Password, Purpose, SEAL_LEN, Seal};
 use crate::error::{Error, Failure, InvalidInput, IoAction};
 use crate::extract::{self, ExtractMemory, ExtractOptions};
 use crate::format::{
-	FOOTER_LEN, Footer, HEADER_LEN, Index, NO_BLOCK, PathPool, decode_header, not_an_archive,
+	FOOTER_LEN, Footer, HEADER_LEN, Header, Index, NO_BLOCK, PathPool, not_an_archive,
 };
 use crate::positional::read_exact_at;
 use crate::progress::Progress;
@@ -27,6 +28,8 @@ pub struct Archive {
 	/// Size of the archive in bytes, as its header gives it; the file may be
 	/// longer.
 	pub(crate) len: u64,
+	/// What decrypts the blocks; none for an archive that is not encrypted.
+	pub(crate) key: Option<Key>,
 	/// Built on the first search.
 	folded_paths: OnceLock<FoldedPaths>,
 	/// For every file, the first file in path order with the same data; built on
@@ -99,19 +102,38 @@ impl Selection {
 }
 
 impl Archive {
-	/// Opens an archive and loads its index.
+	/// Opens an archive that is not encrypted and loads its index; an encrypted one
+	/// gives [`Error::PasswordNeeded`].
 	pub fn open(path: &Path) -> Result<Self, Error> {
+		Self::open_with(path, None)
+	}
+
+	/// Opens an archive and loads its index, with its password if it is encrypted;
+	/// another password gives [`Error::WrongPassword`], and any for an archive that is
+	/// not encrypted [`InvalidInput::NotEncrypted`].
+	pub fn open_with(path: &Path, password: Option<&Password>) -> Result<Self, Error> {
 		let file = File::open(path).map_err(|error| cannot_read(path, error))?;
 		let loader = IndexLoader { file: &file, path };
-		let len = loader.archive_len()?;
-		let index = loader.load(len)?;
+		let header = loader.header()?;
+		let len = header.archive_len;
+		let key = loader.key(header, password)?;
+		let index = loader.load(len, key.as_ref())?;
 		Ok(Archive {
 			file,
 			index,
 			len,
+			key,
 			folded_paths: OnceLock::new(),
 			originals: OnceLock::new(),
 		})
+	}
+
+	/// Checks that the archive at `path` takes the password, or none, as
+	/// [`Archive::open_with`] does, without loading its index.
+	pub fn check_password(path: &Path, password: Option<&Password>) -> Result<(), Error> {
+		let file = File::open(path).map_err(|error| cannot_read(path, error))?;
+		let loader = IndexLoader { file: &file, path };
+		loader.key(loader.header()?, password).map(|_| ())
 	}
 
 	/// Whether the file at `path` goes on after the end of its archive: files are
@@ -120,7 +142,7 @@ impl Archive {
 	pub fn has_unfinished_addition(path: &Path) -> Result<bool, Error> {
 		let file = File::open(path).map_err(|error| cannot_read(path, error))?;
 		let loader = IndexLoader { file: &file, path };
-		Ok(loader.archive_len()? < loader.file_len()?)
+		Ok(loader.header()?.archive_len < loader.file_len()?)
 	}
 
 	/// Number of files in the archive. Files are numbered from zero in path order.
@@ -438,24 +460,36 @@ fn footer_position(len: u64) -> Result<u64, Error> {
 		.ok_or_else(not_an_archive)
 }
 
+/// The compressed index of an encrypted archive, decrypted in place after its seal.
+fn decrypted_index<'a>(key: &Key, stored: &'a mut [u8]) -> Result<&'a [u8], Error> {
+	let damaged = || Error::Corrupt("the index is damaged".into());
+	let (seal, packed) = stored
+		.split_first_chunk_mut::<SEAL_LEN>()
+		.ok_or_else(damaged)?;
+	match key.decrypt(Purpose::Index, Seal::decode(*seal), packed)? {
+		true => Ok(packed),
+		false => Err(damaged()),
+	}
+}
+
 struct IndexLoader<'a> {
 	file: &'a File,
 	path: &'a Path,
 }
 
 impl IndexLoader<'_> {
-	/// Size of the archive in bytes, as its header gives it.
-	fn archive_len(&self) -> Result<u64, Error> {
+	/// The header, which gives an archive no longer than the file.
+	fn header(&self) -> Result<Header, Error> {
 		let mut header = [0; HEADER_LEN];
 		match read_exact_at(self.file, 0, &mut header) {
 			Err(error) if error.kind() == ErrorKind::UnexpectedEof => Err(not_an_archive()),
 			read => read.map_err(|error| cannot_read(self.path, error)),
 		}?;
-		let len = decode_header(&header)?;
+		let header = Header::decode(&header)?;
 		// The size after the header: adding files writes the header last, so a file
 		// read in this order is never shorter than its header says.
-		match len <= self.file_len()? {
-			true => Ok(len),
+		match header.archive_len <= self.file_len()? {
+			true => Ok(header),
 			false => Err(Error::Corrupt("the archive is incomplete".into())),
 		}
 	}
@@ -467,7 +501,25 @@ impl IndexLoader<'_> {
 			.map_err(|error| cannot_read(self.path, error))
 	}
 
-	fn load(&self, len: u64) -> Result<Index, Error> {
+	/// The key of an encrypted archive, which lies after the header; `None` for an
+	/// archive that is not encrypted.
+	fn key(&self, header: Header, password: Option<&Password>) -> Result<Option<Key>, Error> {
+		let password = match (header.is_encrypted, password) {
+			(true, Some(password)) => password,
+			(true, None) => return Err(Error::PasswordNeeded),
+			(false, Some(_)) => return Err(Error::Invalid(InvalidInput::NotEncrypted)),
+			(false, None) => return Ok(None),
+		};
+		if header.archive_len < (HEADER_LEN + LOCKED_KEY_LEN) as u64 {
+			return Err(not_an_archive());
+		}
+		let locked = self.read(HEADER_LEN as u64, LOCKED_KEY_LEN)?;
+		LockedKey::decode(locked.as_slice().try_into().expect("read fills the buffer"))
+			.unlock(password)
+			.map(Some)
+	}
+
+	fn load(&self, len: u64, key: Option<&Key>) -> Result<Index, Error> {
 		let footer_position = footer_position(len)?;
 		let footer = self.read(footer_position, FOOTER_LEN)?;
 		let footer = Footer::decode(footer.as_slice().try_into().expect("read fills the buffer"))?;
@@ -477,14 +529,22 @@ impl IndexLoader<'_> {
 		if index_end != Some(footer_position) {
 			return Err(Error::Corrupt("the index is misplaced".into()));
 		}
-		let packed = self.read(footer.index_position, footer.index_packed_len as usize)?;
+		let mut stored = self.read(footer.index_position, footer.index_packed_len as usize)?;
+		let packed = match key {
+			Some(key) => decrypted_index(key, &mut stored)?,
+			None => &stored,
+		};
 		let mut raw = Vec::new();
 		raw.try_reserve_exact(footer.index_raw_len as usize)
 			.map_err(|_| cannot_read(self.path, ErrorKind::OutOfMemory.into()))?;
 		Decompressor::new()
-			.and_then(|mut decompressor| decompressor.decompress_to_buffer(&packed, &mut raw))
+			.and_then(|mut decompressor| decompressor.decompress_to_buffer(packed, &mut raw))
 			.map_err(|error| Error::Corrupt(format!("the index cannot be read: {error}")))?;
-		Index::decode(&raw, footer.index_position)
+		let index = Index::decode(&raw, footer.index_position)?;
+		if key.is_some() {
+			index.ensure_sealed()?;
+		}
+		Ok(index)
 	}
 
 	fn read(&self, position: u64, len: usize) -> Result<Vec<u8>, Error> {

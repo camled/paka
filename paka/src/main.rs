@@ -3,6 +3,7 @@
 mod arguments;
 mod commands;
 mod panel;
+mod password;
 
 use std::process::ExitCode;
 

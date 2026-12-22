@@ -30,11 +30,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 	BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CB_ADDSTRING,
 	CB_DELETESTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_GETLBTEXT, CB_GETLBTEXTLEN,
 	CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CW_USEDEFAULT, CreateWindowExW,
-	ES_AUTOHSCROLL, GWL_STYLE, GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect,
-	GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW, SBM_SETSCROLLINFO,
-	SBS_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW,
-	SendMessageW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETFONT,
-	WM_NCDESTROY, WM_NOTIFY, WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
+	ES_AUTOHSCROLL, ES_PASSWORD, GWL_STYLE, GetClientRect, GetParent, GetWindowLongPtrW,
+	GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HMENU, MoveWindow, NONCLIENTMETRICSW,
+	SBM_SETSCROLLINFO, SBS_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SPI_GETNONCLIENTMETRICS,
+	SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+	WM_GETFONT, WM_NCDESTROY, WM_NOTIFY, WM_SETFONT, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
 	WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
@@ -370,10 +370,26 @@ impl Control {
 
 	pub fn edit(parent: HWND, text: &str, id: u16) -> Self {
 		let recipe = Recipe {
-			style: WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
-			ex_style: WS_EX_CLIENTEDGE,
 			id,
 			..Recipe::new(w!("EDIT"), text)
+		};
+		Self::edit_box(parent, recipe)
+	}
+
+	/// An empty edit box that does not show what the user types.
+	pub fn password(parent: HWND) -> Self {
+		let recipe = Recipe {
+			style: ES_PASSWORD as u32,
+			..Recipe::new(w!("EDIT"), "")
+		};
+		Self::edit_box(parent, recipe)
+	}
+
+	fn edit_box(parent: HWND, recipe: Recipe) -> Self {
+		let recipe = Recipe {
+			style: WS_TABSTOP.0 | ES_AUTOHSCROLL as u32 | recipe.style,
+			ex_style: WS_EX_CLIENTEDGE,
+			..recipe
 		};
 		let edit = Self::create(parent, &recipe);
 		// An edit control deletes a word on Ctrl+Backspace only once the shell

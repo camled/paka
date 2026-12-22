@@ -25,6 +25,7 @@ mod messages;
 mod naming;
 mod opened_files;
 mod operation_report;
+mod password_window;
 mod placement;
 mod popup_menu;
 mod posted;
@@ -50,6 +51,7 @@ use std::error::Error;
 use launch::{Launch, take_list};
 use paka::Priority;
 use strings::Text;
+use top_window::KeptRunning;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::Controls::{
@@ -59,9 +61,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::HiDpi::{
 	DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-	DispatchMessageW, GA_ROOT, GetAncestor, GetMessageW, IsDialogMessageW, MSG, TranslateMessage,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG};
 
 fn main() {
 	dialogs::show_failure(HWND::default(), run());
@@ -83,21 +83,18 @@ fn run() -> Result<(), Box<dyn Error>> {
 		let _registered = InitCommonControlsEx(&controls);
 	}
 	menu_theme::follow_system();
-	open_window()?;
+	{
+		// A window that asks for a password closes before the one that needs it
+		// opens; if none opens, the program ends.
+		let _starting = KeptRunning::new();
+		open_window()?;
+	}
 	let mut message = MSG::default();
 	// SAFETY: the message structure is a live variable; the loop ends when the
 	// last window posts the quit message, or on an error (a negative result).
 	unsafe {
 		while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-			// Lets Tab move between the controls of the window the message is for.
-			let window = GetAncestor(message.hwnd, GA_ROOT);
-			if top_window::send_shortcut(window, &message) {
-				continue;
-			}
-			if !IsDialogMessageW(window, &message).as_bool() {
-				let _translated = TranslateMessage(&message);
-				DispatchMessageW(&message);
-			}
+			top_window::dispatch(&message);
 		}
 	}
 	Ok(())
@@ -111,7 +108,7 @@ fn open_window() -> Result<HWND, Box<dyn Error>> {
 		Launch::Window => window::open()?,
 		Launch::Archive(archive) => window::open_with_archive(&archive)?,
 		Launch::Add { folder, list } => add_window::open(&folder, take_list(&list)?)?,
-		Launch::AddTo { archive, list } => add_window::pack_into(&archive, take_list(&list)?)?,
+		Launch::AddTo { archive, list } => add_window::pack_into(archive, take_list(&list)?)?,
 		Launch::Extract { list } => extract_window::open(take_list(&list)?)?,
 		Launch::ExtractHere { folder, list } => {
 			extract_window::extract_here(&folder, take_list(&list)?)?

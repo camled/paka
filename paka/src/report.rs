@@ -238,7 +238,7 @@ pub(crate) struct PackReport<'a> {
 	/// The counters read after packing.
 	pub counters: Counters,
 	/// The options packing ran with.
-	pub options: PackOptions,
+	pub options: &'a PackOptions,
 	/// How many files and folders packing skipped.
 	pub skipped: usize,
 	/// Duration of scanning and packing, index included.
