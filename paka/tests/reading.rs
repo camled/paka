@@ -239,6 +239,20 @@ fn a_directory_spans_the_files_below_it_and_no_others() {
 }
 
 #[test]
+fn the_empty_directory_path_stands_for_the_whole_archive() {
+	let fixture = Fixture::new();
+	fixture.write("source\\a.txt", b"x");
+	fixture.write("source\\deep\\b.txt", b"x");
+	fixture.pack();
+
+	let archive = fixture.open();
+
+	assert_eq!(archive.directory("\\"), 0..archive.file_count());
+	let selection = archive.select_paths(&["\\"]).unwrap();
+	assert_eq!(selection, archive.select_all());
+}
+
+#[test]
 fn a_directory_that_is_not_archived_spans_nothing() {
 	let fixture = Fixture::new();
 	fixture.write("source\\a.txt", b"x");

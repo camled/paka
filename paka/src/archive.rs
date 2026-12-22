@@ -77,7 +77,7 @@ pub struct Link<'a> {
 }
 
 /// The part of an archive to extract.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
 	/// File numbers, ascending and unique.
 	pub(crate) files: Vec<u32>,
@@ -238,9 +238,13 @@ impl Archive {
 			.get_or_init(|| FoldedPaths::new(&self.index))
 	}
 
-	/// The files below a directory, at any depth.
+	/// The files below a directory, at any depth; all of them for an empty path.
 	pub fn directory(&self, directory: &str) -> Range<u32> {
-		let prefix = format!("{}\\", normalized(directory));
+		let directory = normalized(directory);
+		if directory.is_empty() {
+			return 0..self.file_count();
+		}
+		let prefix = format!("{directory}\\");
 		let is_before = |path: ArchivePath| path.compared_to(&prefix).is_lt();
 		let start = self.first_file_not(is_before);
 		let end = self.first_file_not(|path| is_before(path) || path.starts_with(&prefix));
@@ -305,8 +309,8 @@ impl Archive {
 			let selected_before = files.len() + directories.len() + links.len();
 			files.extend(self.file(&path));
 			files.extend(self.directory(&path));
-			directories.extend(numbers_at(&self.index.directories.paths, &path));
-			links.extend(numbers_at(&self.index.links.paths, &path));
+			directories.extend(numbers_in(&self.index.directories.paths, &path));
+			links.extend(numbers_in(&self.index.links.paths, &path));
 			if files.len() + directories.len() + links.len() == selected_before {
 				return Err(Error::Invalid(InvalidInput::NotInArchive(path)));
 			}
@@ -360,32 +364,31 @@ impl Archive {
 	/// The number of the first file whose path does not satisfy a predicate that
 	/// holds for a leading part of the files.
 	fn first_file_not(&self, is_before: impl Fn(ArchivePath) -> bool) -> u32 {
-		let (mut low, mut high) = (0, self.file_count());
-		while low < high {
-			let middle = low + (high - low) / 2;
-			if is_before(self.index.path(middle)) {
-				low = middle + 1;
-			} else {
-				high = middle;
-			}
-		}
-		low
+		first_not(self.file_count() as usize, |file| {
+			is_before(self.index.path(file as u32))
+		}) as u32
 	}
 }
 
 /// The number of a path in a pool of sorted paths.
 fn number_of(pool: &PathPool, path: &str) -> Option<usize> {
-	let number = first_not(pool, |candidate| candidate < path);
+	let number = first_path_not(pool, |candidate| candidate < path);
 	(number < pool.len() && pool.get(number) == path).then_some(number)
 }
 
 /// The number of the first path of a pool that does not satisfy a predicate that
 /// holds for a leading part of its sorted paths.
-fn first_not(pool: &PathPool, is_before: impl Fn(&str) -> bool) -> usize {
-	let (mut low, mut high) = (0, pool.len());
+fn first_path_not(pool: &PathPool, is_before: impl Fn(&str) -> bool) -> usize {
+	first_not(pool.len(), |number| is_before(pool.get(number)))
+}
+
+/// The first of the numbers below `count` that does not satisfy a predicate that
+/// holds for a leading part of them; `count` when all do.
+fn first_not(count: usize, is_before: impl Fn(usize) -> bool) -> usize {
+	let (mut low, mut high) = (0, count);
 	while low < high {
 		let middle = low + (high - low) / 2;
-		if is_before(pool.get(middle)) {
+		if is_before(middle) {
 			low = middle + 1;
 		} else {
 			high = middle;
@@ -411,8 +414,8 @@ fn numbers_in(pool: &PathPool, path: &str) -> Numbers {
 fn numbers_at(pool: &PathPool, path: &str) -> Numbers {
 	let prefix = format!("{path}\\");
 	let is_before = |candidate: &str| candidate < prefix.as_str();
-	let start = first_not(pool, is_before);
-	let end = first_not(pool, |candidate| {
+	let start = first_path_not(pool, is_before);
+	let end = first_path_not(pool, |candidate| {
 		is_before(candidate) || candidate.starts_with(&prefix)
 	});
 	let at = number_of(pool, path).map(|number| number as u32);
