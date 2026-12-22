@@ -407,7 +407,7 @@ pub fn duplicates(count: u64, bytes: u64) -> String {
 }
 
 /// The values under one label, one a row.
-pub fn lines(label: Text, values: impl IntoIterator<Item = String>) -> Vec<Row> {
+fn lines(label: Text, values: impl IntoIterator<Item = String>) -> Vec<Row> {
 	let labels = iter::once(label.load()).chain(iter::repeat(String::new()));
 	labels.zip(values).collect()
 }

@@ -39,12 +39,12 @@ use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
 
 use crate::debug_log;
 use crate::dialogs::Handled;
+use crate::rows::SEPARATOR;
 use crate::strings::Text;
 use crate::top_window::KeptRunning;
 
 /// The longest name a file descriptor holds, in UTF-16 units, without the NUL.
 const LONGEST_NAME: usize = 259;
-const SEPARATOR: char = '\\';
 
 /// What is dragged out of an archive.
 pub struct Dragged {

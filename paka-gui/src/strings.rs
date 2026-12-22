@@ -76,8 +76,6 @@ pub enum Text {
 	BlocksLabel = 65,
 	ArchiveFileLabel = 66,
 	UnstoredLabel = 67,
-	/// `%1` is the files listed, `%2` all the files, `%3` their size, `%4` their
-	/// packed size, `%5` its percent of their size.
 	LowPriority = 69,
 	SkippedColumn = 73,
 	ReasonColumn = 74,
