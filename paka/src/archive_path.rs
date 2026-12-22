@@ -67,6 +67,10 @@ impl<'a> ArchivePath<'a> {
 		}
 	}
 
+	pub(crate) fn is_ascii(self) -> bool {
+		self.directory.is_ascii() && self.name.is_ascii()
+	}
+
 	pub(crate) fn chars(self) -> impl Iterator<Item = char> + 'a {
 		let separator = (!self.directory.is_empty()).then_some(SEPARATOR);
 		let directory = self.directory.chars().chain(separator);

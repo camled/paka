@@ -1,7 +1,7 @@
 //! Archive paths as Windows compares them, and paths that would clash when they
 //! are extracted.
 
-use crate::archive_path::ArchivePath;
+use crate::archive_path::{ArchivePath, SEPARATOR};
 
 /// Ends a component of a [`PathKey`]: it sorts before every character of a name,
 /// so a path sorts right before the paths below it.
@@ -14,7 +14,16 @@ pub(crate) struct PathKey(String);
 
 impl PathKey {
 	pub(crate) fn of<'a>(path: impl Into<ArchivePath<'a>>) -> Self {
-		PathKey(key_characters(path.into()).collect())
+		let path = path.into();
+		if !path.is_ascii() {
+			return PathKey(key_characters(path).collect());
+		}
+		// Most paths are ASCII, and folding them whole takes a fraction of the time.
+		let mut key = path
+			.to_string()
+			.replace(SEPARATOR, COMPONENT_END.encode_utf8(&mut [0]));
+		key.make_ascii_uppercase();
+		PathKey(key)
 	}
 
 	/// Whether the path lies here or below.
@@ -142,6 +151,14 @@ mod tests {
 	#[test]
 	fn names_differing_in_case_are_the_same() {
 		assert_eq!(PathKey::of(r"Dir\File.TXT"), PathKey::of(r"dir\file.txt"));
+	}
+
+	#[test]
+	fn an_ascii_path_has_the_key_of_its_characters() {
+		let path = r"Dir\sub dir\File_1.txt";
+		let by_character: String = key_characters(path.into()).collect();
+
+		assert_eq!(PathKey::of(path).0, by_character);
 	}
 
 	#[test]

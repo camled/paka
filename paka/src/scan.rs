@@ -267,12 +267,12 @@ impl Found {
 		merged
 	}
 
-	/// Threads find things in an order that changes from run to run.
+	/// Threads find things in an order that changes from run to run. The stable sort
+	/// merges parts sorted already instead of sorting them anew.
 	fn sort(&mut self) {
-		self.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-		self.directories
-			.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-		self.links.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+		self.files.sort_by(|a, b| a.path.cmp(&b.path));
+		self.directories.sort_by(|a, b| a.path.cmp(&b.path));
+		self.links.sort_by(|a, b| a.path.cmp(&b.path));
 		self.failures.sort_by(|a, b| a.path.cmp(&b.path));
 	}
 }
@@ -446,6 +446,8 @@ impl<'a> Walker<'a> {
 			}
 			queue.finish(&mut self.subdirectories);
 		}
+		// Sorted here, on every thread at once, what is left is to merge the parts.
+		self.found.sort();
 		self.found
 	}
 

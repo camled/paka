@@ -166,27 +166,25 @@ fn keys_of(file: &File, size: u64, buffer: &mut [u8]) -> io::Result<Vec<PieceKey
 /// For every file, the files that share a piece with it or are most likely the
 /// same, by their places among the files.
 fn links(contents: &[Contents]) -> Vec<Vec<usize>> {
-	let mut holders: HashMap<PieceKey, Vec<usize>> = HashMap::new();
+	let mut holders: Vec<(PieceKey, usize)> = Vec::new();
 	let mut links = vec![Vec::new(); contents.len()];
 	for (at, found) in contents.iter().enumerate() {
 		match found {
-			Contents::Pieces(keys) => {
-				for &key in keys {
-					holders.entry(key).or_default().push(at);
-				}
-			}
+			Contents::Pieces(keys) => holders.extend(keys.iter().map(|&key| (key, at))),
 			&Contents::LikeThatOf(first) => {
 				links[at].push(first);
 				links[first].push(at);
 			}
 		}
 	}
+	holders.sort_unstable();
 	for files in holders
-		.values()
+		.chunk_by(|one, other| one.0 == other.0)
 		.filter(|files| (2..=MOST_SHARING).contains(&files.len()))
 	{
-		for &at in files {
-			links[at].extend(files.iter().filter(|&&other| other != at));
+		for &(_, at) in files {
+			let others = files.iter().map(|&(_, other)| other);
+			links[at].extend(others.filter(|&other| other != at));
 		}
 	}
 	for linked in &mut links {
